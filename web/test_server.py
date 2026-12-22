@@ -1,0 +1,850 @@
+"""Run with .venv/bin/python -m unittest discover -s web -p 'test_*.py' -v."""
+
+import hashlib
+from io import BytesIO
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from scripts.prepare_reference_logos import prepare
+from web import intake_translator as intake
+from web import server
+
+
+SVG = b'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 2400">
+<rect width="1200" height="1800" fill="blue"/></svg>'''
+
+
+def make_draft(draft_id, album, references):
+    return dict(draft_id=draft_id, event="Demo", album_dir=str(album),
+                sponsors=[dict(name="AMD", aliases=["Advanced Micro Devices"], products=["Ryzen"], opt_out=False),
+                          dict(name="SFU Club", aliases=[], products=[], opt_out=True)],
+                host_names=["SFU"], event_facts=["  One stage. "], generic_ocr_stop=["HELLO", "hello", ""],
+                project_mappings={"Team": "AMD"}, partner_display_mappings={}, event_stations=["Stage"],
+                references=references)
+
+
+def make_snapshot(root, weights=("model.safetensors",)):
+    revision = root / "local-revision"
+    revision.mkdir(parents=True)
+    for name in ("config.json", "tokenizer.json"):
+        (revision / name).write_text("{}")
+    if len(weights) > 1:
+        (revision / "model.safetensors.index.json").write_text(json.dumps({
+            "weight_map": {str(i): name for i, name in enumerate(weights)},
+        }))
+    for name in weights:
+        (revision / name).touch()
+    return revision
+
+
+class TranslationTests(unittest.TestCase):
+    def test_parse_sponsor_text(self):
+        text = """Our Sponsors:
+        Platinum
+        - Major League Hacking (MLH) — Gold
+        • AMD (Silver Sponsor)
+        * amd
+        1. IBM
+        ## Partners
+        | Sponsor | Tier |
+        | :--- | ---: |
+        | **AWS** | In-Kind |
+        | IBM | Gold |
+        Tier,Name,Website
+        Silver,"Widgets, Inc.",https://example.test
+        Community
+        RBC\tBronze
+        n8n,EA,TD
+        """
+        parsed = TestClient(server.app).post("/api/intake/parse-text", json={"raw_text": text}).json()
+        self.assertEqual(parsed["sponsors"],
+                         ["Major League Hacking", "AMD", "IBM", "AWS", "Widgets, Inc.", "RBC", "n8n", "EA", "TD"])
+        self.assertEqual(parsed["name_equivalents"], {"MLH": "Major League Hacking"})
+        self.assertIn("Platinum", parsed["skipped_lines"])
+        self.assertIn("* amd", parsed["skipped_lines"])
+
+    def test_infer_sponsor_from_filename(self):
+        for name in "AMD MLH EA SFU SFSS CDM T1 AWS IBM RBC TD HUION n8n".split():
+            with self.subTest(name=name):
+                self.assertEqual(intake.infer_sponsor_from_filename(name.lower() + "-logo_RGB.wht.svg"), name)
+        self.assertEqual(intake.infer_sponsor_from_filename("XYZ_Red-Bull_full_stacked_highres.png"), "XYZ Red Bull")
+        self.assertEqual(intake.infer_sponsor_from_filename("OpenAI-logo_blk.jpeg"), "OpenAI")
+
+    def test_build_context_matches_pipeline(self):
+        context = intake.build_context_json(make_draft("unused", "", []))
+        compact = server.stage2.compact_context(context)
+        self.assertEqual(compact, dict(context, sponsors=["AMD", "SFU Club"]))
+        self.assertEqual(context["generic_ocr_stop"], ["hello"])
+        self.assertEqual(context["opt_out_sponsors"], ["SFU Club"])
+        self.assertEqual(context["product_mappings"], {"Ryzen": "AMD"})
+        self.assertEqual(context["name_equivalents"], {"Advanced Micro Devices": "AMD"})
+        self.assertEqual(context["event_facts"], ["One stage."])
+        self.assertNotIn("references", context)
+        self.assertNotIn("generic_ocr_stop", intake.build_context_json({}))
+
+    @patch.object(intake, "detect_low_power_mode", return_value=True)
+    def test_lint_intake(self, _):
+        album = Path(self.enterContext(TemporaryDirectory()))
+        bad = intake.lint_intake(album / "missing", {}, [])
+        self.assertFalse(bad["ready"])
+        self.assertEqual({i["code"] for i in bad["issues"] if i["severity"] == "error"},
+                         {"album_missing", "sponsors_missing", "references_missing"})
+        ctx = intake.build_context_json(make_draft("", album, []))
+        ctx["sponsors"].append({"name": "Demo Pizza"})
+        refs = [dict(kind="booth", name="AMD")]
+        self.assertFalse(intake.lint_intake(album, ctx, refs)["ready"])
+        (album / "sub").mkdir()
+        for name in ["1.JPG", "2.jpeg", "sub/3.HeIc", "sub/4.png", "5.webp", "ignored.txt"]:
+            (album / name).touch()
+        check = intake.lint_intake(album, ctx, refs)
+        self.assertTrue(check["ready"])
+        self.assertTrue(check["low_power_mode"])
+        self.assertEqual(check["photo_count"], 5)
+        self.assertEqual(check["estimated_minutes"], 2)  # 5 photos at 5.5 hours per 1,000 in Low Power Mode
+        issues = {i["code"]: i for i in check["issues"]}
+        self.assertEqual(issues["missing_logos"]["severity"], "info")
+        self.assertIn("SFU Club", issues["host_collision"]["message"])
+        self.assertIn("Demo Pizza", issues["product_mappings"]["message"])
+        self.assertNotIn("AMD", issues["product_mappings"]["message"])
+        self.assertIn("low_power_mode", issues)
+
+    def test_legacy_path_relocation(self):
+        base = Path(self.enterContext(TemporaryDirectory())).resolve()
+        repo = base / "repo"
+        repo.mkdir()
+        (repo / "photo.jpg").touch()
+        outside = base / "outside.jpg"
+        outside.touch()
+        (repo / "escape.jpg").symlink_to(outside)
+        legacy = Path("/legacy/kestrel-repo")
+        with patch.object(server, "REPO_ROOT", repo), patch.object(server, "LEGACY_ROOT", legacy):
+            self.assertEqual(server.relocate_path(legacy / "photo.jpg"), repo / "photo.jpg")
+            for path in [legacy, legacy / "missing.jpg", legacy / "escape.jpg", legacy / "../outside.jpg",
+                         legacy.parent / "kestrel-repo2/photo.jpg", outside]:
+                self.assertEqual(server.relocate_path(path), path)
+
+
+class StudioTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = Path(self.enterContext(TemporaryDirectory()))
+        self.album = self.temp / "album"
+        self.album.mkdir()
+        self.photo = self.album / "example.jpg"
+        exif = Image.Exif()
+        exif[274] = 6
+        Image.new("RGB", (80, 40), color="red").save(self.photo, exif=exif)
+        self.enterContext(patch.multiple(server, RUNS=self.temp / "runs", RESULTS=self.temp / "Results",
+                                         THUMB_CACHE=self.temp / "thumbs", DIST=self.temp / "dist",
+                                         SIGLIP_SNAPSHOTS=self.temp / "siglip", QWEN9B_SNAPSHOTS=self.temp / "9b",
+                                         _catalog={}, _jobs={}))
+        self.ps = self.enterContext(patch.object(server.subprocess, "check_output", return_value=""))
+        self.enterContext(patch.object(intake, "detect_low_power_mode", return_value=False))
+        self.client = self.enterContext(TestClient(server.app))
+
+    def upload(self, kind="logo", draft_id=None, image=SVG):
+        draft_id = draft_id or self.client.post("/api/intake/draft").json()["draft_id"]
+        result = self.client.post("/api/intake/upload-logos", data={"draft_id": draft_id, "kind": kind},
+                                  files=[("files", ("amd-logo.svg", image, "image/svg+xml")),
+                                         ("files", ("bad.png", b"bad", "image/png"))]).json()
+        self.assertEqual(result["draft_id"], draft_id)
+        self.assertEqual(len(result["errors"]), 1)
+        self.assertEqual(len(result["assets"]), 1)
+        return make_draft(draft_id, self.album, result["assets"])
+
+    def test_pick_folder_uses_prompt_argument_and_preserves_root(self):
+        endpoint = "/api/system/pick-folder"
+        prompt = '  Select\n"Album"\0' + "x" * 150
+        with patch.object(server.sys, "platform", "darwin"), patch.object(server.subprocess, "run") as picker:
+            picker.return_value = subprocess.CompletedProcess([], 0, stdout="/Users/me/My Photos/\n", stderr="")
+            response = self.client.post(endpoint, json={"prompt": prompt})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {"path": "/Users/me/My Photos", "cancelled": False})
+            argv = picker.call_args.args[0]
+            self.assertEqual(argv[:3], ["osascript", "-e",
+                "on run argv\nPOSIX path of (choose folder with prompt (item 1 of argv))\nend run"])
+            self.assertTrue(argv[3].startswith('Select "Album"'))
+            self.assertTrue(argv[3].isprintable())
+            self.assertEqual(len(argv[3]), 120)
+            self.assertEqual(picker.call_args.kwargs, dict(shell=False, capture_output=True, text=True, timeout=120))
+            picker.return_value = subprocess.CompletedProcess([], 0, stdout="/\n", stderr="")
+            self.assertEqual(self.client.post(endpoint).json(), {"path": "/", "cancelled": False})
+            self.assertEqual(picker.call_args.args[0][-1], "Select folder")
+
+    def test_pick_folder_cancel_and_unsupported_platform(self):
+        endpoint = "/api/system/pick-folder"
+        with patch.object(server.sys, "platform", "darwin"), patch.object(server.subprocess, "run") as picker:
+            for error in ("User canceled.", "execution error (-128)"):
+                picker.return_value = subprocess.CompletedProcess([], 1, stdout="", stderr=error)
+                response = self.client.post(endpoint, json={})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {"path": None, "cancelled": True})
+        with patch.object(server.sys, "platform", "linux"), patch.object(server.subprocess, "run") as picker:
+            self.assertEqual(self.client.post(endpoint).status_code, 501)
+            picker.assert_not_called()
+
+    def test_model_readiness_and_high_recall_escalation(self):
+        def argv(preset):
+            return server._pipeline_argv(server.Run("demo", self.temp, "managed"), self.album,
+                                         self.temp / "4b", preset, [{"kind": "logo"}])
+
+        health = self.client.get("/api/health").json()
+        self.assertFalse(health["siglip_available"])
+        self.assertFalse(health["qwen9b_available"])
+        self.assertNotIn("--escalation-model", argv("high_recall"))
+        make_snapshot(server.SIGLIP_SNAPSHOTS)
+        qwen = make_snapshot(server.QWEN9B_SNAPSHOTS, ("part1.safetensors", "part2.safetensors"))
+        health = self.client.get("/api/health").json()
+        self.assertTrue(health["siglip_available"])
+        self.assertTrue(health["qwen9b_available"])
+        args = argv("high_recall")
+        index = args.index("--escalation-model")
+        self.assertEqual(args[index:index + 4], ["--escalation-model", str(qwen),
+                                                "--escalation-budget-seconds", "1800"])
+        for preset in ("balanced", "fast_named"):
+            self.assertNotIn("--escalation-model", argv(preset))
+        (qwen / "part2.safetensors").unlink()
+        self.assertFalse(self.client.get("/api/health").json()["qwen9b_available"])
+        self.assertNotIn("--escalation-model", argv("high_recall"))
+
+    def test_preset_estimates_with_optional_9b_and_low_power_mode(self):
+        draft = self.upload()
+        for n in range(99):
+            (self.album / f"{n}.jpg").touch()
+        endpoint = "/api/intake/lint"
+        balanced = self.client.post(endpoint, json={"draft": draft}).json()
+        self.assertEqual(balanced["photo_count"], 100)
+        self.assertEqual(balanced["estimated_minutes"], 13)
+        self.assertEqual(balanced["preset_rates_hours_per_1k"],
+                         dict(balanced=2.2, high_recall=2.8, fast_named=2.0))
+        for preset, expected in (("fast_named", 12), ("high_recall", 17)):
+            result = self.client.post(endpoint, json=dict(draft=draft, preset=preset)).json()
+            self.assertEqual(result["estimated_minutes"], expected)
+        make_snapshot(server.QWEN9B_SNAPSHOTS)
+        request = dict(draft=draft, preset="high_recall")
+        high = self.client.post(endpoint, json=request).json()
+        self.assertEqual(high["estimated_minutes"], 20)
+        self.assertEqual(high["preset_rates_hours_per_1k"]["high_recall"], 3.3)
+        with patch.object(intake, "detect_low_power_mode", return_value=True):
+            slow = self.client.post(endpoint, json=request).json()
+        self.assertEqual(slow["estimated_minutes"], 50)
+        self.assertEqual(slow["preset_rates_hours_per_1k"],
+                         dict(balanced=5.5, high_recall=8.25, fast_named=5.0))
+        self.assertEqual(self.client.post(endpoint, json=dict(draft=draft, preset="other")).status_code, 422)
+
+    def launch_run(self, draft, **options):
+        with (patch.object(server, "_snapshot", return_value=self.temp / "model"),
+              patch.object(server, "OCR", Path(sys.executable)),
+              patch.object(server.subprocess, "Popen") as spawn):
+            spawn.return_value.pid = 123456
+            spawn.return_value.poll.return_value = None
+            result = self.client.post("/api/runs", json={"draft": draft, **options})
+            self.assertEqual(result.status_code, 200, result.text)
+            return server.RUNS / result.json()["run_id"], spawn.call_args.args[0]
+
+    def test_rep_face_rescue_defaults_on_for_balanced_without_booth(self):
+        _, argv = self.launch_run(self.upload(kind="logo"), preset="balanced")
+        self.assertEqual(argv.count("--enable-rep-face-rescue"), 1)
+
+    def test_rep_face_rescue_can_be_disabled_for_high_recall_with_booth(self):
+        _, argv = self.launch_run(self.upload(kind="booth"), preset="high_recall", enable_rep_face_rescue=False)
+        self.assertNotIn("--enable-rep-face-rescue", argv)
+
+    def test_product_upload_requires_main_gallery_and_splits_at_launch(self):
+        product_svg = SVG.replace(b"blue", b"purple")
+        draft = self.upload("product", image=product_svg)
+        product = draft["references"][0]
+        self.assertEqual(product["kind"], "product")
+        check = self.client.post("/api/intake/lint", json={"draft": draft}).json()
+        self.assertFalse(check["ready"])
+        self.assertIn("references_missing", {issue["code"] for issue in check["issues"]})
+        self.assertEqual(self.client.post("/api/runs", json={"draft": draft}).status_code, 400)
+        for kind in ("logo", "booth"):
+            draft["references"].extend(self.upload(kind, draft["draft_id"])["references"])
+        check = self.client.post("/api/intake/lint", json={"draft": draft}).json()
+        self.assertTrue(check["ready"], check)
+        info = next(i for i in check["issues"] if i["code"] == "product_references")
+        self.assertEqual(info["severity"], "info")
+        self.assertIn("1", info["message"])
+        root, args = self.launch_run(draft, preset="balanced")
+        gallery = json.loads((root / "gallery.json").read_text())
+        self.assertEqual([r["kind"] for r in gallery["references"]], ["logo", "booth"])
+        product_file = root / "product-gallery.json"
+        self.assertEqual(args[args.index("--product-gallery") + 1], str(product_file))
+        entry, = json.loads(product_file.read_text())["references"]
+        self.assertEqual(entry["kind"], "product")
+        self.assertFalse(Path(entry["file"]).is_absolute())
+        self.assertEqual((root / entry["file"]).resolve(strict=True), Path(product["file"]))
+        self.assertEqual(entry["sha256"], product["sha256"])
+        self.assertEqual(entry["source_sha256"], hashlib.sha256(product_svg).hexdigest())
+
+    def fixture(self):
+        root = server.RUNS / "demo" / "output" / "stage2-attribution"
+        root.mkdir(parents=True)
+        data = dict(schema="surge-stage2-attribution/v1", event="Demo", album_size=4, shortlist_count=3,
+                    auto_attributed=[], needs_review=[], rejected=[], invalid=[])
+        for pid, tier in (("a", "auto_attributed"), ("b", "needs_review"), ("c", "needs_review"), ("d", "rejected")):
+            row = dict(id=pid, tier=tier, route="sponsor", file=str(self.photo), folder="First",
+                       primary_sponsors=["First", "Second"])
+            if tier == "needs_review":
+                row.update(review_stack_id="stack_01", review_stack_representative=pid == "b")
+            data[tier].append(row)
+        path = root / server.MANIFEST
+        path.write_text(json.dumps(data))
+        return path
+
+    def test_result_ids_are_stable_across_discovery_order(self):
+        def add_result(parent):
+            directory = server.RESULTS / parent / "Same Name"
+            directory.mkdir(parents=True)
+            path = directory / server.MANIFEST
+            path.write_text(json.dumps(dict(event=parent, auto_attributed=[], needs_review=[], rejected=[])))
+            return str(path)
+
+        first = add_result("z/experiment")
+        original = self.client.get("/api/runs").json()[0]["run_id"]
+        self.assertRegex(original, r"^[a-z0-9_-]+-[a-f0-9]{8,16}$")
+        second = add_result("a/experiment")
+        runs = self.client.get("/api/runs").json()
+        by_path = {r["manifest_path"]: r["run_id"] for r in runs}
+        self.assertEqual(by_path[first], original)
+        self.assertNotEqual(by_path[second], original)
+        self.assertEqual(self.client.get(f"/api/runs/{original}/manifest").json()["event"], "z/experiment")
+
+    def test_display_label_keeps_event_and_folder_without_internal_id(self):
+        results = server.RESULTS / "experiments"
+        for event, folder in (("StormHacks 2024", "full-2024-orpo-v2-a05-jf-s3"),
+                              ("Event", "full-2026-orpo-v2-a05-jf"), ("", "no-event")):
+            root = results / folder
+            root.mkdir(parents=True)
+            (root / server.MANIFEST).write_text(json.dumps({"event": event, "auto_attributed": []}))
+        managed = server.RUNS / "demo-club-a0b1c2d3e4f5"
+        managed.mkdir(parents=True)
+        (managed / "run.json").write_text('{"event":"Demo","status":"idle"}')
+        summaries = self.client.get("/api/runs").json()
+        self.assertEqual(len(summaries), 4)
+        for summary in summaries:
+            name = Path(summary["manifest_path"]).parent.name
+            if summary["source"] == "managed":
+                expected = "Demo · demo-club"
+            else:
+                expected = "StormHacks 2024 · " + name if "2024" in name else name
+            self.assertEqual(summary["display_label"], expected)
+            detail = self.client.get("/api/runs/" + summary["run_id"]).json()
+            self.assertEqual(detail["display_label"], expected)
+
+    def test_corrupt_manifest_is_isolated_in_list_detail_and_terminal_stream(self):
+        self.fixture()
+        broken = server.RUNS / "broken"
+        broken.mkdir()
+        url = "/api/runs/broken"
+        for content in ('{"event":', 'null', '{"needs_review":[{}]}'):
+            with self.subTest(content=content):
+                (broken / server.MANIFEST).write_text(content)
+                runs = {r["run_id"]: r for r in self.client.get("/api/runs").json()}
+                self.assertTrue(runs["demo"]["has_manifest"])
+                self.assertFalse(runs["broken"]["has_manifest"])
+                self.assertFalse(self.client.get(url).json()["has_manifest"])
+                event = self.client.get(url + "/stream")
+                self.assertEqual(event.status_code, 200)
+                self.assertFalse(json.loads(event.text.removeprefix("data: "))["has_manifest"])
+                self.assertEqual(self.client.get(url + "/manifest").status_code, 409)
+
+    def test_whitespace_only_event_or_sponsor_blocks_lint_and_launch(self):
+        draft = self.upload()
+        for change in (dict(event=" \t "), dict(sponsors=[*draft["sponsors"], dict(draft["sponsors"][0], name="  ")])):
+            with self.subTest(change=change):
+                invalid = dict(draft, **change)
+                context = intake.build_context_json(invalid)
+                context["sponsors"] = invalid["sponsors"]
+                self.assertFalse(intake.lint_intake(self.album, context, invalid["references"])["ready"])
+                check = self.client.post("/api/intake/lint", json={"draft": invalid}).json()
+                self.assertFalse(check["ready"])
+                with patch.object(server.subprocess, "Popen") as spawn:
+                    launch = self.client.post("/api/runs", json={"draft": invalid, "preset": "balanced"})
+                    self.assertEqual(launch.status_code, 400)
+                    spawn.assert_not_called()
+
+    def test_svg_upload_preview_sha_and_lint(self):
+        draft = self.upload()
+        asset = draft["references"][0]
+        self.assertEqual(asset["name"], "AMD")
+        self.assertEqual(asset["kind"], "logo")
+        png = self.client.get(asset["preview_url"])
+        self.assertEqual(png.headers["content-type"], "image/png")
+        self.assertEqual(asset["sha256"], hashlib.sha256(png.content).hexdigest())
+        self.assertEqual(Path(asset["file"]).read_bytes(), png.content)
+        with Image.open(BytesIO(png.content)) as image:
+            self.assertEqual(image.size, (512, 1024))
+        check = self.client.post("/api/intake/lint", json={"draft": draft}).json()
+        self.assertTrue(check["ready"], check)
+        self.assertEqual(check["context_preview"], intake.build_context_json(draft))
+        draft["references"][0]["file"] = str(self.photo)
+        self.assertFalse(self.client.post("/api/intake/lint", json={"draft": draft}).json()["ready"])
+        self.assertEqual(self.client.get(asset["preview_url"].rsplit("/", 1)[0] + "/unknown.png").status_code, 404)
+        self.assertEqual(self.client.get("/api/runs").json(), [])
+
+    def test_media_allowlist_and_orientation(self):
+        self.fixture()
+        for endpoint in ("/api/media/thumb", "/api/media/full"):
+            for run, pid in [("missing", "a"), ("demo", "unknown"), ("demo", "../a"),
+                             ("../demo", "a"), ("demo", str(self.photo))]:
+                resp = self.client.get(endpoint, params=dict(run_id=run, photo_id=pid))
+                self.assertEqual(resp.status_code, 404)
+        url = "/api/media/thumb?run_id=demo&photo_id=a&size=16"
+        first = self.client.get(url)
+        self.assertEqual(first.headers["content-type"], "image/jpeg")
+        with Image.open(BytesIO(first.content)) as image:
+            self.assertEqual(image.size, (8, 16))
+        with patch.object(server.Image, "open", side_effect=AssertionError("Thumbnail cache missed")):
+            self.assertEqual(self.client.get(url).content, first.content)
+        self.assertEqual(self.client.get("/api/media/full?run_id=demo&photo_id=a").content, self.photo.read_bytes())
+
+    def test_replaced_photo_symlink_is_rejected_even_with_cached_thumb(self):
+        self.fixture()
+        params = dict(run_id="demo", photo_id="a")
+        thumb = "/api/media/thumb"
+        self.assertEqual(self.client.get(thumb, params=params).status_code, 200)
+        replacement = self.temp / "other.jpg"
+        Image.new("RGB", (8, 8), "blue").save(replacement)
+        self.photo.unlink()
+        self.photo.symlink_to(replacement)
+        for endpoint in (thumb, "/api/media/full"):
+            self.assertEqual(self.client.get(endpoint, params=params).status_code, 404)
+        self.assertFalse(self.client.get("/api/runs/demo/manifest").json()["items"][0]["file_exists"])
+        target = self.temp / "out"
+        request = dict(export_dir=str(target), link_mode="symlink", include_needs_review=False)
+        self.assertEqual(self.client.post("/api/runs/demo/export", json=request).status_code, 404)
+        self.assertFalse(target.exists())
+
+    def test_opt_out_blocks_options_overrides_and_export(self):
+        manifest = self.fixture()
+        root = server.RUNS / "demo"
+        (root / "context.json").write_text(json.dumps({
+            "sponsors": [{"name": "First"}, {"name": "Second"}, {"name": "Private"}],
+            "opt_out_sponsors": ["Second", "Private"], "name_equivalents": {"PVT": "Private"},
+        }))
+        manifest.with_name("config.json").write_text(json.dumps({
+            "compact_context": {"sponsors": ["First", "Second", "Private", "Old"], "opt_out_sponsors": ["Old"]},
+        }))
+        url = "/api/runs/demo"
+        self.assertEqual(self.client.get(url + "/manifest").json()["sponsors"], ["First"])
+        for folder in ("  pRivate ", "Second", "Old", "PVT"):
+            with self.subTest(folder=folder):
+                edit = dict(decision="approved", folder=folder)
+                self.assertEqual(self.client.put(url + "/overrides/d", json=edit).status_code, 400)
+                batch = dict(edit, photo_ids=["a", "b"])
+                self.assertEqual(self.client.post(url + "/overrides/batch", json=batch).status_code, 400)
+        # A plain approval inherits both primary sponsors, including the opted-out second one.
+        self.assertEqual(self.client.put(url + "/overrides/a", json={"decision": "approved"}).status_code, 400)
+        self.assertFalse(manifest.with_name(server.OVERRIDES).exists())
+        target = self.temp / "out"
+        request = dict(export_dir=str(target), link_mode="symlink", include_needs_review=False)
+        self.assertEqual(self.client.post(url + "/export", json=request).status_code, 400)
+        self.assertFalse(target.exists())
+        edit = dict(decision="approved", folder="First")
+        self.assertEqual(self.client.put(url + "/overrides/a", json=edit).status_code, 200)
+        # The event context can change after triage.
+        (root / "context.json").write_text('{"opt_out_sponsors":["First"]}')
+        self.assertEqual(self.client.post(url + "/export", json=request).status_code, 400)
+        self.assertFalse(target.exists())
+
+    def test_approval_and_batch_are_atomic(self):
+        path = self.fixture()
+        before = path.read_bytes()
+        override = path.with_name(server.OVERRIDES)
+        url = "/api/runs/demo"
+        self.assertEqual(self.client.get(url + "/manifest").json()["stack_sizes"], {"stack_01": 2})
+        with patch.object(server.os, "replace", wraps=server.os.replace) as replace:
+            saved = self.client.put(url + "/overrides/d", json={"decision": "approved", "folder": "New",
+                                                               "note": "Checked"}).json()
+            self.assertEqual(replace.call_args.args[1], override)
+        self.assertEqual(saved["photo_id"], "d")
+        self.assertEqual(saved["override"]["note"], "Checked")
+        batch = url + "/overrides/batch"
+        self.assertEqual(self.client.post(batch, json=dict(photo_ids=["b", "bad"], decision="rejected")).status_code, 404)
+        self.assertNotIn("b", json.loads(override.read_text())["overrides"])
+        response = self.client.post(batch, json=dict(photo_ids=["b", "c"], decision="rejected"))
+        self.assertEqual(response.json(), {"updated": 2})
+        disk = json.loads(override.read_text())
+        self.assertEqual(disk["schema"], "surge-triage-overrides/v1")
+        self.assertEqual(disk["overrides"]["d"], saved["override"])
+        manifest = self.client.get(url + "/manifest").json()
+        self.assertEqual(manifest["counts"], dict(auto_attributed=2, needs_review=0, approved=1, rejected=2, total=4))
+        self.assertEqual(manifest["needs_review_unique_stacks"], 0)
+        self.assertEqual(manifest["items"][-1]["effective_sponsors"], ["New"])
+        self.assertEqual(manifest["items"][-1]["tier"], "rejected")
+        self.assertEqual(self.client.get(url).json()["review_count"], 0)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_export_merges_relocated_paths_and_filters_tiers(self):
+        path = self.fixture()
+        data = json.loads(path.read_text())
+        legacy = Path("/legacy/kestrel-repo")
+        data["auto_attributed"][0]["file"] = str(legacy / "album/example.jpg")
+        path.write_text(json.dumps(data))
+        before = path.read_bytes()
+        photo_before = self.photo.read_bytes()
+        url = "/api/runs/demo"
+        self.client.put(url + "/overrides/a", json={"decision": "approved", "folder": "New"})
+        self.client.put(url + "/overrides/b", json={"decision": "rejected"})
+        with patch.object(server, "REPO_ROOT", self.temp), patch.object(server, "LEGACY_ROOT", legacy):
+            for include in (False, True):
+                dest = self.temp / f"export-{include}"
+                request = dict(export_dir=str(dest), link_mode="symlink", include_needs_review=include)
+                out = self.client.post(url + "/export", json=request)
+                self.assertEqual(out.status_code, 200, out.text)
+                self.assertEqual(out.json(), dict(export_dir=str(dest.resolve()), link_mode="symlink",
+                                                  auto_count=1, review_count=int(include),
+                                                  links_created=3 if include else 1))
+                self.assertEqual(self.client.post(url + "/export", json=request).status_code, 400)
+                self.assertEqual([p.name for p in (dest / "auto_attributed").iterdir()], ["New"])
+                links = list(dest.rglob("*.jpg"))
+                self.assertEqual(len(links), out.json()["links_created"])
+                self.assertTrue(all(p.is_symlink() and p.resolve() == self.photo.resolve() for p in links))
+                exported = json.loads((dest / "manifest.json").read_text())
+                self.assertEqual(exported["auto_attributed"][0]["file"], str(self.photo.resolve()))
+                self.assertEqual(exported["rejected"], [])
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.photo.read_bytes(), photo_before)
+
+    def test_staged_export_cleans_partial_output_and_reports_clone_fallback(self):
+        self.fixture()
+        target = self.temp / "out"
+        url = "/api/runs/demo/export"
+        request = dict(export_dir=str(target), link_mode="clone", include_needs_review=False)
+        before = set(self.temp.iterdir())
+
+        def fail_after_one_file(manifest, export_dir, link_mode):
+            self.assertFalse(target.exists())
+            export_dir.mkdir()
+            (export_dir / "partial").touch()
+            raise OSError("Disk full")
+
+        with patch.object(server.stage2, "export_symlink_folders", side_effect=fail_after_one_file):
+            self.assertEqual(self.client.post(url, json=request).status_code, 400)
+        self.assertEqual(set(self.temp.iterdir()), before)
+
+        def fallback(src, dest, mode):
+            self.assertEqual(mode, "clone")
+            self.assertFalse(target.exists())
+            dest.symlink_to(src)
+            return "symlink"
+
+        with patch.object(server.stage2, "_zero_copy_link", side_effect=fallback):
+            exported = self.client.post(url, json=request)
+        self.assertEqual(exported.status_code, 200, exported.text)
+        self.assertEqual(exported.json()["link_mode"], "symlink")
+        self.assertTrue((target / "manifest.json").is_file())
+        self.assertEqual(set(self.temp.iterdir()), before | {target})
+
+    def test_export_does_not_replace_a_destination_created_during_staging(self):
+        self.fixture()
+        target = self.temp / "out"
+        request = dict(export_dir=str(target), link_mode="symlink", include_needs_review=False)
+
+        def concurrent_export(manifest, export_dir, link_mode):
+            export_dir.mkdir()
+            (export_dir / "manifest.json").touch()
+            target.mkdir()
+            return 0
+
+        with patch.object(server.stage2, "export_symlink_folders", side_effect=concurrent_export):
+            self.assertEqual(self.client.post("/api/runs/demo/export", json=request).status_code, 400)
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_process_inspection_failure_preserves_running_state_and_blocks_gpu(self):
+        root = server.RUNS / "demo"
+        root.mkdir(parents=True)
+        metadata = root / "run.json"
+        metadata.write_text('{"status":"running","pid":123456}')
+        before = metadata.read_bytes()
+        self.ps.side_effect = subprocess.TimeoutExpired("ps", 3)
+        with (patch.object(server, "_snapshot", return_value=self.temp),
+              patch.object(server.subprocess, "run") as worker,
+              patch.object(server.os, "killpg") as kill):
+            response = self.client.post("/api/intake/extract-qwen", json={"raw_notes": "Notes"})
+            self.assertEqual(response.status_code, 503)
+            worker.assert_not_called()
+            self.assertEqual(self.client.get("/api/runs/demo").json()["status"], "running")
+            self.assertEqual(self.client.post("/api/runs/demo/cancel").status_code, 503)
+            kill.assert_not_called()
+        self.assertEqual(metadata.read_bytes(), before)
+
+    def test_launch_and_stream_and_cancel(self):
+        draft = self.upload(kind="booth")
+        req = dict(draft=draft, preset="high_recall", run_name="../Demo Club")
+        with (patch.object(server, "_snapshot", return_value=self.temp / "model"),
+              patch.object(server, "OCR", Path(sys.executable)),
+              patch.object(server.subprocess, "Popen") as spawn):
+            child = spawn.return_value
+            child.pid = 123456
+            child.poll.return_value = None
+            resp = self.client.post("/api/runs", json=req)
+            self.assertEqual(resp.status_code, 200, resp.text)
+            result = resp.json()
+            self.assertEqual(result["status"], "running")
+            argv = spawn.call_args.args[0]
+            self.assertEqual(argv[0], sys.executable)
+            self.assertIs(spawn.call_args.kwargs["shell"], False)
+            self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+            self.assertIn("--enable-rep-face-rescue", argv)
+            self.assertIn("--enum-escape", argv)
+            self.assertNotIn("--product-gallery", argv)
+            output = Path(argv[argv.index("--output") + 1])
+            self.assertFalse(output.exists())
+            self.assertFalse((output.parent / "product-gallery.json").exists())
+            gallery = output.parent / "gallery.json"
+            self.assertEqual(json.loads(gallery.read_text())["references"][0]["source_sha256"],
+                             hashlib.sha256(SVG).hexdigest())
+            prepare(gallery, self.temp.resolve() / "prepared")
+            self.assertEqual(self.client.post("/api/runs", json=req).status_code, 409)
+            self.assertEqual(self.client.post("/api/intake/extract-qwen", json={"raw_notes": "x"}).status_code, 409)
+            url = "/api/runs/" + result["run_id"]
+            output.mkdir()
+            (output / "stages.json").write_text('[{"stage":"evidence","status":"running"}]')
+            (output / "evidence.log").write_text("Loading")
+            with patch.object(server.os, "killpg", side_effect=[None, ProcessLookupError]) as kill:
+                cancelled = self.client.post(url + "/cancel")
+                self.assertEqual(cancelled.json()["status"], "cancelled")
+                self.assertEqual(kill.call_args_list[0].args, (child.pid, server.signal.SIGTERM))
+            event = self.client.get(url + "/stream")
+            self.assertTrue(event.headers["content-type"].startswith("text/event-stream"))
+            payload = json.loads(event.text.removeprefix("data: "))
+            self.assertEqual(payload["status"], "cancelled")
+            self.assertIn("Loading", payload["log_tail"])
+            self.assertEqual(payload["stages"][0]["stage"], "evidence")
+
+    def test_failed_worker_message_survives_restart(self):
+        output = server.RUNS / "demo" / "output"
+        output.mkdir(parents=True)
+        (output.parent / "run.json").write_text('{"status":"running","pid":123456}')
+        (output / "stages.json").write_text('[{"stage":"evidence","status":"failed_or_interrupted"}]')
+        (output / "failure.json").write_text('{"error":"CalledProcessError(1, ...)"}')
+        (output / "evidence.log").write_text("Traceback\nRuntimeError: interop threads already set\n")
+        response = self.client.get("/api/runs/demo/stream")
+        payload = json.loads(response.text.removeprefix("data: "))
+        self.assertEqual(payload["status"], "failed")
+        self.assertEqual(payload["error"], "RuntimeError: interop threads already set")
+        self.assertFalse(payload["has_manifest"])
+
+    def test_presets_and_missing_references(self):
+        draft = make_draft("", self.album, [])
+        self.assertEqual(self.client.post("/api/runs", json={"draft": draft, "preset": "balanced"}).status_code, 400)
+        for preset in ("balanced", "high_recall", "fast_named"):
+            argv = server._pipeline_argv(server.Run("demo", self.temp, "managed"), self.album,
+                                         self.temp / "model", preset, [{"kind": "logo"}])
+            self.assertIn("--enum-escape", argv)
+            self.assertEqual(argv[argv.index("--fusion-mode") + 1], "meta")
+            self.assertEqual("--named-only" in argv, preset == "fast_named")
+            self.assertEqual(argv.count("--enable-rep-face-rescue"), 1)
+            self.assertEqual("--review-fraction" in argv, preset == "high_recall")
+
+    def test_qwen_offline_and_isolated(self):
+        endpoint = "/api/intake/extract-qwen"
+        request = {"event_name": "Demo", "raw_notes": "Some notes"}
+        with patch.object(server, "SNAPSHOTS", self.temp / "absent"):
+            self.assertEqual(self.client.post(endpoint, json=request).status_code, 503)
+        fields = dict(sponsors=["Example (EX)"], name_equivalents={"Example (EX)": "Example (EX)"},
+                      product_mappings={}, host_names=[], event_facts=[], generic_ocr_stop=[], raw_warnings=[])
+        self.assertEqual(intake.QwenExtraction(**fields).normalized().name_equivalents, {"EX": "Example"})
+        with (patch.object(server, "_snapshot", return_value=self.temp),
+              patch.object(server.subprocess, "run", return_value=subprocess.CompletedProcess(
+                  [], 0, stdout=json.dumps(fields))) as worker):
+            self.assertEqual(self.client.post(endpoint, json=request).json(), fields)
+            self.assertEqual(worker.call_args.args[0][0], sys.executable)
+            self.assertIs(worker.call_args.kwargs["shell"], False)
+            self.assertEqual(json.loads(worker.call_args.kwargs["input"]), request)
+            self.assertEqual(worker.call_args.kwargs["env"]["HF_HUB_OFFLINE"], "1")
+
+    def test_spa_assets_and_fallback_exclude_api(self):
+        server.DIST.mkdir()
+        (server.DIST / "index.html").write_text("studio")
+        (server.DIST / "app.js").write_text("bundle")
+        self.assertEqual(self.client.get("/").text, "studio")
+        self.assertEqual(self.client.get("/review/demo").text, "studio")
+        self.assertEqual(self.client.get("/app.js").text, "bundle")
+        self.assertEqual(self.client.get("/api/missing").status_code, 404)
+
+
+class ModelSetupTests(unittest.TestCase):
+    endpoint = "/api/system/setup-models"
+
+    def setUp(self):
+        tmp = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.multiple(
+            server, HUB=tmp, SIGLIP_SNAPSHOTS=tmp / "siglip", SNAPSHOTS=tmp / "4b",
+            QWEN9B_SNAPSHOTS=tmp / "9b", OCR=tmp / "ocr",
+            ADAPTER=tmp / "adapter/lora-orpo-v2-r8-top8.safetensors",
+            _jobs={}, _extracting=False,
+            _model_setup_state=server._model_setup_state.copy(),
+        ))
+        self.client = self.enterContext(TestClient(server.app))
+        self.ps = self.enterContext(patch.object(server, "_pipeline_processes", return_value={}))
+        self.download = self.enterContext(patch("huggingface_hub.snapshot_download"))
+        self.adapter_download = self.enterContext(patch.object(server, "_download_adapter"))
+        self.compiler = self.enterContext(patch.object(server.subprocess, "run",
+                                          return_value=subprocess.CompletedProcess([], 0, stderr="")))
+        # Do not release the mocks until the background worker has finished.
+        self.addCleanup(self.wait_for_setup)
+
+    def wait_for_setup(self):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            state = self.client.get(self.endpoint).json()
+            if state["status"] != "running":
+                return state
+            time.sleep(0.01)
+        self.fail("Model setup did not finish in time.")
+
+    def test_initial_status_is_idle(self):
+        response = self.client.get(self.endpoint)
+        self.assertEqual(response.status_code, 200)
+        state = response.json()
+        self.assertEqual(set(state), {"status", "message", "current_step", "error"})
+        self.assertEqual(state["status"], "idle")
+        self.assertIsInstance(state["message"], str)
+        self.assertIsNone(state["current_step"])
+        self.assertIsNone(state["error"])
+
+    def test_setup_conflicts_with_pipeline_or_extraction(self):
+        self.ps.return_value = {1234: "python scripts/sponsor_album_pipeline.py album"}
+        self.assertEqual(self.client.post(self.endpoint).status_code, 409)
+        self.ps.return_value = {}
+        with patch.object(server, "_extracting", True):
+            self.assertEqual(self.client.post(self.endpoint).status_code, 409)
+        self.assertEqual(self.client.get(self.endpoint).json()["status"], "idle")
+        self.download.assert_not_called()
+        self.compiler.assert_not_called()
+
+    def test_setup_runs_once_in_background_with_optional_9b(self):
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        steps = []
+
+        def download(**kwargs):
+            steps.append((server.get_model_setup_status()["current_step"], threading.current_thread().daemon))
+            started.set()
+            if not release.wait(timeout=5):
+                raise TimeoutError("Test did not release the download")
+
+        self.download.side_effect = download
+        server.OCR.touch()  # A non-executable binary also needs rebuilding.
+        initial = self.client.post(self.endpoint, json={"include_9b": True})
+        self.assertEqual(initial.status_code, 200)
+        self.assertEqual(initial.json()["status"], "running")
+        self.assertTrue(started.wait(timeout=3))
+        progress = self.client.get(self.endpoint).json()
+        self.assertEqual(progress["current_step"], "SigLIP2")
+        self.assertEqual(self.client.post(self.endpoint).json(), progress)
+        self.assertEqual(self.download.call_count, 1)
+        self.assertEqual(self.client.post("/api/intake/extract-qwen", json={"raw_notes": "test"}).status_code, 409)
+        release.set()
+        state = self.wait_for_setup()
+        self.assertEqual(state["status"], "complete", state)
+        self.assertIsNone(state["error"])
+        self.assertIsNone(state["current_step"])
+        self.assertEqual(steps, [("SigLIP2", True), ("Qwen3.5-4B", True), ("Qwen3.5-9B", True)])
+        calls = [c.kwargs for c in self.download.call_args_list]
+        self.assertEqual([c["repo_id"] for c in calls], [
+            "google/siglip2-base-patch16-224", "mlx-community/Qwen3.5-4B-MLX-4bit",
+            "mlx-community/Qwen3.5-9B-MLX-4bit",
+        ])
+        self.assertEqual(calls[0]["revision"], server.reference_retrieval.REVISION)
+        self.assertTrue(all(c["local_files_only"] is False for c in calls))
+        self.compiler.assert_called_once()
+        self.assertEqual(self.compiler.call_args.args[0],
+                         ["swiftc", "-O", str(server.OCR.with_suffix(".swift")), "-o", str(server.OCR)])
+        self.assertIs(self.compiler.call_args.kwargs["shell"], False)
+        self.adapter_download.assert_called_once()
+
+    def test_cached_setup_requires_pinned_siglip_and_defaults_to_skipping_9b(self):
+        old = make_snapshot(server.SIGLIP_SNAPSHOTS)
+        make_snapshot(server.SNAPSHOTS)
+        server.ADAPTER.parent.mkdir(parents=True, exist_ok=True)
+        server.ADAPTER.touch()
+        server.ADAPTER.with_suffix(".json").write_text("{}")
+        server.OCR.touch(mode=0o755)
+        self.client.post(self.endpoint)
+        self.assertEqual(self.wait_for_setup()["status"], "complete")
+        self.download.assert_called_once()
+        self.assertEqual(self.download.call_args.kwargs["revision"], server.reference_retrieval.REVISION)
+        old.rename(server.SIGLIP_SNAPSHOTS / server.reference_retrieval.REVISION)
+        self.download.reset_mock()
+        self.assertEqual(self.client.post(self.endpoint).json()["status"], "complete")
+        self.download.assert_not_called()
+        self.client.post(self.endpoint, json={"include_9b": True})
+        self.assertEqual(self.wait_for_setup()["status"], "complete")
+        self.download.assert_called_once()
+        self.assertEqual(self.download.call_args.kwargs["repo_id"], server.QWEN9B_ID)
+        self.compiler.assert_not_called()
+
+    def test_failed_download_can_be_retried_without_optional_9b(self):
+        self.download.side_effect = OSError("Model cache is full")
+        self.assertEqual(self.client.post(self.endpoint, json={}).json()["status"], "running")
+        failed = self.wait_for_setup()
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("Model cache is full", failed["error"])
+        self.assertIn("SigLIP2", failed["message"])
+        self.compiler.assert_not_called()
+        self.download.reset_mock(side_effect=True)
+        self.assertIsNone(self.client.post(self.endpoint).json()["error"])
+        self.assertEqual(self.wait_for_setup()["status"], "complete")
+        self.assertEqual(self.download.call_count, 2)
+
+    def test_ocr_failure_reports_compiler_error(self):
+        self.compiler.return_value = subprocess.CompletedProcess([], 1, stderr="Swift SDK is missing\n")
+        self.client.post(self.endpoint)
+        failed = self.wait_for_setup()
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("OCR", failed["message"])
+        self.assertIn("Swift SDK is missing", failed["error"])
+
+
+class ExistingResultsTests(unittest.TestCase):
+    def test_real_results_and_heic(self):
+        results = server.RESULTS / "distill-astra-v1"
+        directory = "full-2024-orpo-v2-a05-jf-s3"
+        manifest = results / directory / server.MANIFEST
+        if not manifest.is_file():
+            self.skipTest("Saved local 2024 results are unavailable")
+        cache = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.multiple(server, THUMB_CACHE=cache, RUNS=cache / "runs", _catalog={}))
+        client = self.enterContext(TestClient(server.app))
+        runs = client.get("/api/runs").json()
+        by_path = {Path(r["manifest_path"]): r["run_id"] for r in runs if r["source"] == "results"}
+        for name in (directory, "full-2025-orpo-v2-a05-jf", "full-2026-orpo-v2-a05-jf"):
+            path = results / name / server.MANIFEST
+            if path.is_file():
+                self.assertIn(path, by_path)
+                self.assertIn(name, by_path[path])
+        run_id = by_path[manifest]
+        before = manifest.read_bytes()
+        data = client.get("/api/runs/" + run_id + "/manifest").json()
+        self.assertEqual(data["album_size"], 361)
+        self.assertEqual(data["counts"]["total"], len(data["items"]))
+        self.assertEqual(data["event"], "StormHacks 2024")
+        self.assertIn("Defang", data["sponsors"])
+        photo = next(i for i in data["items"] if i["filename"].lower().endswith(".heic"))
+        self.assertTrue(photo["file_exists"])
+        self.assertTrue(Path(photo["file"]).resolve().is_relative_to(server.REPO_ROOT.resolve()))
+        for url in (photo["thumb_url"], photo["full_url"]):
+            response = client.get(url)
+            self.assertEqual(response.headers["content-type"], "image/jpeg")
+            with Image.open(BytesIO(response.content)) as im:
+                self.assertEqual(im.format, "JPEG")
+                im.verify()
+        self.assertEqual(manifest.read_bytes(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,16 @@
+# Python 3.12 on Apple Silicon. Versions match the tested .venv.
+huggingface_hub==2.3.0
+insightface==2.1
+mlx==0.32.4
+mlx-vlm==0.7.10
+numpy==2.5.4
+onnxruntime==1.32.0
+pillow==13.0.0
+threadpoolctl==3.6.0
+torch==2.14.1
+transformers==5.20.2
+
+# Fallback face embedder when InsightFace is not available.
+facenet-pytorch==2.6.0
+# Optional HEIC/HEIF photo decoding.
+pillow-heif==1.8.1

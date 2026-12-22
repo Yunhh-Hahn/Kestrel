@@ -1,0 +1,17 @@
+{
+  "ridge": "portable-rank-ridge.json",
+  "logo_model": "logo-score-v1.json",
+  "evidence_contract": {
+    "model": "google/siglip2-base-patch16-224",
+    "revision": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
+    "preprocess": "exif-rgb-siglip2-224-v1",
+    "scales": [
+      0.5,
+      0.25
+    ],
+    "overlap": 0.25,
+    "ocr_max_edge": 2400,
+    "ocr_candidate_count": 1,
+    "ocr_language_correction": false
+  }
+}

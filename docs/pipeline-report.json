@@ -1,0 +1,925 @@
+{
+  "schema": "surge-pipeline-report/v1",
+  "generated_utc": "2026-11-28T10:10:00Z",
+  "status": "SETTLED_PRODUCTION_BACKEND",
+  "architecture": {
+    "overview": "2 compute stages (Retrieve -> Judge) + 1 single-pass Level-2 Late-Fusion Meta-Classifier with Conformal Risk Control thresholds and hard AGENTS.md policy invariants.",
+    "research_grounding": [
+      "Wang et al. (SIGIR 2011) & Chen et al. (2023, FrugalGPT): 2-stage Retrieve -> Judge cascade maximizes recall under a fixed compute cap (<= 7h / 1,000 photos).",
+      "Sculley et al. (NeurIPS 2015, Hidden Technical Debt in ML Systems): replaces stacked post-hoc correction cascades with a single unified Stage 3 decision layer.",
+      "Snoek et al. (ACM MM 2005) & Wolpert (1992, Stacked Generalization): combines independent specialist signals (4B, 9B, OCR, SigLIP, 1-hop exemplar, rep face) smoothly in one regularized Level-2 meta-classifier.",
+      "Geifman & El-Yaniv (NeurIPS 2017) & Angelopoulos et al. (ICLR 2024, Conformal Risk Control): optimal 3-way routing (auto / needs_review / reject) reduces to one calibrated score with two thresholds (t_auto, t_review).",
+      "Elkan & Noto (KDD 2008) & Northcutt et al. (JAIR 2021): Positive-Unlabeled masking during training prevents 2026's uninspected Sol negatives from biasing the classifier."
+    ],
+    "production_modules": {
+      "top_level_cli": "scripts/sponsor_album_pipeline.py",
+      "stage1_signal_fusion": "scripts/stage1_signal_fusion.py",
+      "stage2_vlm_attribution": "scripts/stage2_sponsor_attribution.py",
+      "stage25_exemplar_features": "scripts/stage25_exemplar_rescue.py",
+      "rep_face_embeddings": "scripts/rep_face_rescue.py",
+      "stage3_unified_router": "scripts/stage3_unified_router.py",
+      "stage3_meta_fusion": "scripts/stage3_meta_fusion.py",
+      "shared_merch_candidates": "scripts/shared_reference_candidates.py",
+      "evaluator": "scripts/evaluate_stage2_attribution.py",
+      "unit_tests": "scripts/test_stage2_sponsor_attribution.py"
+    },
+    "hard_policy_invariants": [
+      "Face-only / non-visible matches (no VLM visible confirmation) are ALWAYS capped at needs_review and NEVER auto_attributed.",
+      "Incidental mentions (background, tiny, blurry, laptop stickers), multi-brand collisions, and burst-only rows are ALWAYS capped at needs_review.",
+      "Opt-out sponsors and host/shared-prefix false attributions (e.g., plain 'SFU'/'SFU SURGE' -> 'SFU WiCS') are filtered before scoring.",
+      "Shared multi-sponsor merchandise routes to Every sponsor only when no named sponsor passes t_review (and --named-only is not set).",
+      "Zero hardcoded event facts; all event sponsors, aliases, product_mappings, project_mappings, and opt_out_sponsors come from context.json."
+    ]
+  },
+  "backtracking_ladder_for_fresh_data": {
+    "purpose": "If a future unseen hackathon album shows any sign of overfitting, step backward down this ladder using built-in CLI flags without rewriting code.",
+    "levels": [
+      {
+        "level": 0,
+        "name": "Stage 1 baseline (35% review queue, no VLM)",
+        "cli_flags": "(omit --attribution-model)",
+        "cold_hours_per_1000": 1.73,
+        "notes": "Highest simplicity; no auto_attributed tier; ~35% of album goes to human review."
+      },
+      {
+        "level": 1,
+        "name": "4B Pass 2A + deterministic rule router (no 9B, no rep face, no meta weights)",
+        "cli_flags": "--attribution-model <4B> --shortlist-fraction 0.52 --fusion-mode rules",
+        "cold_hours_per_1000": 5.28,
+        "notes": "Zero learned Stage 3 weights; pure deterministic consensus gating."
+      },
+      {
+        "level": 2,
+        "name": "+ Time-bounded 9B verifier & recall escalation (rules mode)",
+        "cli_flags": "--attribution-model <4B> --escalation-model <9B> --escalation-budget-seconds 3300 --fusion-mode rules",
+        "cold_hours_per_1000": 6.18,
+        "notes": "Adds 93%-accurate pruning of uncorroborated 4B hallucinations (skipping rows with OCR or vis_z >= 1.5)."
+      },
+      {
+        "level": 3,
+        "name": "+ Scoped rep-face fusion (rules mode, min_anchor_appearances=3)",
+        "cli_flags": "... --enable-rep-face-rescue --fusion-mode rules",
+        "cold_hours_per_1000": 6.3,
+        "notes": "Recovers unbranded booth/workshop rep shots into needs_review only; excludes organizers (>=1 auto or >=2 review cross-sponsor)."
+      },
+      {
+        "level": 4,
+        "name": "Settled default: Level-2 Late-Fusion Meta-Classifier (11 universal features, Conformal thresholds)",
+        "cli_flags": "--attribution-model <4B> --escalation-model <9B> --escalation-budget-seconds 3300 --enable-rep-face-rescue --fusion-mode meta",
+        "cold_hours_per_1000": 6.3,
+        "notes": "Smoothly fuses weak signals (recovering icon-only Arc'teryx, Enactus 'forward Vision', and uncertain Safety); burst-stacks needs_review. Tune review workload via --review-threshold (0.20 max recall, 0.25 low clutter) or --named-only."
+      }
+    ]
+  },
+  "meta_classifier_weights": {
+    "regularization": "L2 lambda=2.0, unpenalized intercept, PU-masked training on 2026 uninspected Sol negatives",
+    "feature_names": [
+      "v4_score",
+      "v9_agree",
+      "v9_uncorrob_reject",
+      "ocr_hit_norm",
+      "vis_z_pos",
+      "vis_margin_pos",
+      "prod_sim_pos",
+      "ex_z_pos",
+      "ex_margin_pos",
+      "rep_face_pos",
+      "is_prod_uncorrob"
+    ],
+    "sign_consistency_across_all_loyo_folds": "11/11 (100%)",
+    "pooled_production_default": {
+      "name": "l2_logreg_11f_v6_pooled",
+      "train_years": [
+        2024,
+        2025,
+        2026
+      ],
+      "weights": [
+        1.9049,
+        0.5056,
+        -1.188,
+        1.0258,
+        0.9022,
+        0.7058,
+        1.1237,
+        1.1375,
+        0.7978,
+        1.7236,
+        -0.4619
+      ],
+      "bias": -2.0789,
+      "t_auto": 0.6698,
+      "t_review_default": 0.21,
+      "t_review_low_clutter": 0.25,
+      "notes": "Recalibrated on fixed bg=deferred + all-crops exemplar features (11/11 sign-consistent; ex_z_pos cross-year spread tightened 8.7x from 0.446 to 0.051)."
+    },
+    "loyo_folds": {
+      "held_out_2024": {
+        "train_years": [
+          2025,
+          2026
+        ],
+        "weights": [
+          2.1453,
+          0.5947,
+          -1.3158,
+          0.7876,
+          0.6568,
+          0.71,
+          0.9945,
+          0.9946,
+          0.6542,
+          1.9632,
+          -0.8317
+        ],
+        "bias": -1.8253,
+        "t_auto": 0.7567,
+        "t_review": 0.2
+      },
+      "held_out_2025": {
+        "train_years": [
+          2024,
+          2026
+        ],
+        "weights": [
+          1.5279,
+          0.1393,
+          -0.6866,
+          1.084,
+          0.8435,
+          0.4914,
+          0.4792,
+          1.0457,
+          0.794,
+          1.3474,
+          -0.2522
+        ],
+        "bias": -1.7275,
+        "t_auto": 0.6176,
+        "t_review": 0.2
+      },
+      "held_out_2026": {
+        "train_years": [
+          2024,
+          2025
+        ],
+        "weights": [
+          1.6787,
+          0.5392,
+          -1.2617,
+          1.0831,
+          0.9934,
+          0.8999,
+          1.0878,
+          1.0087,
+          0.7998,
+          0.8246,
+          -0.2163
+        ],
+        "bias": -2.1199,
+        "t_auto": 0.6688,
+        "t_review": 0.2
+      }
+    }
+  },
+  "cold_runtime_per_1000_photos_apple_m2_16gb": {
+    "stage1_siglip_ocr_products_hours": 1.73,
+    "stage2_pass2a_4b_52pct_plus_3pct_rqe_hours": 3.55,
+    "stage2_pass2c_9b_verifier_and_recall_capped_hours": 0.9,
+    "stage3_insightface_buffalo_l_and_meta_fusion_hours": 0.12,
+    "total_cold_hours_per_1000": 6.3,
+    "overnight_budget_hours": 7.0,
+    "headroom_hours": 0.7
+  },
+  "verified_loyo_scoreboard": {
+    "2024": {
+      "album_size": 361,
+      "baseline_35pct": {
+        "active": 126,
+        "right_folder_in_ctx": "27/63 (42.9%)"
+      },
+      "prior_unified_v2": {
+        "auto": 29,
+        "needs_review": 44,
+        "named_rec_sol": "49/63 (77.8%)",
+        "right_folder_in_ctx": "45/63 (71.4%)",
+        "auto_sol_pct": 93.1
+      },
+      "settled_loyo_meta_v5": {
+        "auto_attributed": 30,
+        "auto_sol_primary_pct": 90.0,
+        "auto_visually_audited_pct": 100.0,
+        "needs_review_photos": 54,
+        "needs_review_unique_stacks": 39,
+        "raw_sol_named_recall": "51/63 (81.0%)",
+        "right_folder_in_ctx": "45/63 (71.4%)",
+        "organizer_curated_excl_mlh_excess": "51/60 (85.0%)",
+        "organizer_curated_booth_branded_excl_fireside": "51/53 (96.2%)"
+      }
+    },
+    "2025": {
+      "album_size": 710,
+      "baseline_35pct": {
+        "active": 248,
+        "right_folder_in_ctx": "148/217 (68.2%)"
+      },
+      "prior_unified_v2": {
+        "auto": 127,
+        "needs_review": 100,
+        "named_rec_sol": "184/217 (84.8%)",
+        "right_folder_in_ctx": "169/217 (77.9%)",
+        "auto_sol_pct": 93.3
+      },
+      "settled_loyo_meta_v5": {
+        "auto_attributed": 112,
+        "auto_sol_primary_pct": 93.7,
+        "auto_visually_audited_pct": 98.2,
+        "needs_review_photos": 141,
+        "needs_review_unique_stacks": 128,
+        "needs_review_low_clutter_025_stacks": 102,
+        "raw_sol_named_recall": "187/217 (86.2%)",
+        "right_folder_in_ctx": "169/217 (77.9%)",
+        "known_recovered": "189/221 (85.5%)"
+      }
+    },
+    "2026": {
+      "album_size": 1297,
+      "baseline_35pct": {
+        "active": 453,
+        "right_folder_in_ctx": "143/208 (68.8%)"
+      },
+      "prior_unified_v2": {
+        "auto": 127,
+        "needs_review": 128,
+        "named_rec_sol": "159/208 (76.4%)",
+        "right_folder_in_ctx": "147/208 (70.7%)",
+        "auto_sol_pct": 82.5
+      },
+      "settled_loyo_meta_v5": {
+        "auto_attributed": 108,
+        "auto_sol_primary_pct": 88.9,
+        "auto_sol_broad_pct": 92.6,
+        "auto_visually_audited_pct": 99.1,
+        "needs_review_photos": 171,
+        "needs_review_unique_stacks": 117,
+        "needs_review_named_only_stacks": 114,
+        "needs_review_low_clutter_025_stacks": 76,
+        "raw_sol_named_recall": "162/208 (77.9%)",
+        "right_folder_in_ctx": "154/208 (74.0%)",
+        "organizer_curated_paying_sponsors_sol": "160/178 (89.9%)",
+        "organizer_audited_deliverable_recall": "171/189 (90.5%)",
+        "octocat_plushie_1photo_product_ref_experiment": {
+          "reference_source": "Official GitHub Shop Plush Octocat product photo",
+          "precision_top13_at_sim_061": "13/13 (100.0%, 0 false positives across 1,297 photos)",
+          "missed_sol_github_recovered": "7/9",
+          "additional_sol_missed_github_recovered": 4,
+          "projected_audited_deliverable_recall": "182/193 (94.3%)"
+        }
+      }
+    }
+  },
+  "disproved_approaches_do_not_repeat": [
+    "4B adversarial skeptical YES/NO re-prompting: collapsed to 0/12 true positives retained.",
+    "Direct CPU burst rescue or direct exemplar rescue (rejected -> needs_review without VLM): 0-15% precision (85%+ clutter).",
+    "Pass 2B Lineup VGR enabled by default on 2025/2026: spent ~27 min/1k, 0/2 precision on 2025, stole 4 named sponsors into Every sponsor on 2026 (kept opt-in via --enable-vgr).",
+    "Adding shared-merch T-shirt back to --shared-gallery: net negative for named-sponsor recall and review noise.",
+    "Flat 2D vector Octocat PNG or plastic figurine as product reference: 0-3/10 recall (real plushie product photo got 13/13 = 100% precision).",
+    "Single-photo needs_review cross-sponsor rep-face exclusion: one noisy needs_review hallucination wiped out 5- and 6-anchor AMD reps (fixed to require >=1 auto_attributed or >=2 distinct needs_review cross-sponsor photos).",
+    "mlx_vlm batch_generate (b=2/4) on Qwen3.5-4B: 56-70% slower per photo (26.51s at b=2, 28.95s at b=4 vs 17.02s sequential StaticSystemPrefixCache) with higher RAM (4.21-4.77 GB).",
+    "Qwen3.5-4B native MTP speculative decoding: 0 MTP weights present in mlx-community/Qwen3.5-4B-MLX-4bit.",
+    "Global 640px overview resize (including uncropped photos, n=16 2024 pilot): caused +1 false positive on an uncropped negative photo (Scalar) for only 24 fewer median prompt tokens.",
+    "Compact evidence decode cap (<=70 chars, 128 max_tokens, n=16 2024 pilot): saved only 0.94s/photo (54 -> 39 gen tokens) while doubling false positives (2 -> 4) because evidence acts as non-thinking scratchpad.",
+    "Bullet-rewritten POLICY_PROMPT_V2/V2.1 (n=16 2024 pilot): 15% slower in interleaved thermal-fair A/B (20.97s vs 18.24s, 75 vs 54 gen tokens) and +1 false positive (3 vs 2).",
+    "Grammar-masked DFlash (z-lab/Qwen3.5-4B-DFlash, 1.27 GB BF16) on Qwen3.5-4B-MLX-4bit (n=8 StormHacks 2024, LPM off): 8/8 route+sponsor match (7/8 exact JSON), but 0.86x slower than Jump-Forward alone (9.59 s/photo vs 8.25 s/photo) because Jump-Forward already skips ~39% of the ~55 output tokens leaving only ~35 free tokens where 1.27 GB drafter + hidden-state capture overhead outweighs drafting gains on M2 Air 16 GB."
+  ],
+  "future_directions": [
+    "Fresh unseen event validation (2027+): run Level 4 (meta) alongside Level 1/2 (rules) via --fusion-mode to verify zero overfitting on truly fresh data.",
+    "LoRA fine-tuning Qwen3.5-4B on curated sponsor attribution pairs to reduce erratic JSON/hallucination variance and improve small-logo consistency without exceeding 7h runtime.",
+    "Organizer booth-prep workflow: snap 1 quick phone photo of any unbranded mascot/giveaway/booth (e.g., Octocat plushie, custom stand) into --product-gallery to push deliverable recall toward ~94%+."
+  ],
+  "performance_optimizations": {
+    "date_utc": "2026-11-26",
+    "stage1_reference_retrieval": {
+      "changes": [
+        "Eliminated O(N^2) full JSON rewrites inside retrieve() loop (periodic save every 50 photos + final atomic save).",
+        "Eliminated double full-image decode per photo by passing the opened PIL image into embeddings() with 1-ahead background prefetch.",
+        "Enabled FP16 + batch_size=64 on Apple Silicon MPS (cpu stays FP32; dtype recorded in cache_signature)."
+      ],
+      "measured_30photo_benchmark": {
+        "baseline_fp32_b32_double_decode_s_per_photo": 4.036,
+        "optimized_fp16_b64_single_decode_prefetch_s_per_photo": 2.471,
+        "speedup": 1.63,
+        "min_cosine_similarity_vs_fp32": 0.999915
+      }
+    },
+    "stage2_vlm_inference": {
+      "changes": [
+        "Split prompt into static system turn (policy + Event Context) and per-photo user turn (OCR + images) with StaticSystemPrefixCache prefilled ONCE per model load.",
+        "Computed exact full-length shifted M-RoPE position_ids ([sys_pos, user_pos + prefix_len]) + rope_deltas for Qwen3.5 hybrid KVCache/ArraysCache layers (bit-accurate exact=True vs uncached full prompt; graceful fallback for non-M-RoPE models).",
+        "Replaced per-photo mx.clear_cache() with periodic (every 25 calls) + memory-pressure (>10 GiB) clearing and PID-scoped atomic cache temp files.",
+        "Added dynamic overview_max_edge_cropped=512 (shrinks overview 768px -> 512px ONLY when a 512px detail crop is attached; uncropped stays 768px; 0/16 output diffs vs 768/512 and -17.5% mean latency).",
+        "Added safe pre-Stage-2 negative burst dedup (find_tight_burst_representatives, dt<=15s, cos>=0.90; skips VLM only when lower-ranked same-camera rep is cleanly route='none' and sibling has no OCR/product/safety-floor hits; 7.3-9.1% fewer 4B calls with 0 recall risk on 2024/2025).",
+        "Preserved --cache-only backward compatibility with legacy_user cache keys."
+      ],
+      "measured_4b_benchmark": {
+        "baseline_user_only_steady_s_per_photo": 18.33,
+        "prefix_cached_steady_s_per_photo": 11.95,
+        "cropped_photo_full_vs_cached_s": [
+          28.52,
+          17.84
+        ],
+        "prefix_cache_speedup": 1.53,
+        "dynamic_cropped_overview_16photo_s": [
+          15.67,
+          12.92
+        ],
+        "dynamic_cropped_overview_diffs": "0/16",
+        "burst_dedup_shortlist_savings_pct": "7.3-9.1%",
+        "exact_output_match_with_shifted_mrope": true,
+        "peak_memory_gb": 4.16
+      },
+      "full_album_2024_fresh_validation": {
+        "protocol": "Fresh StormHacks 2024 (N=361, 198 shortlist: 190 fresh 4B calls + 8 burst_dedup_skipped + 3% RQE + InsightFace rep-face, strict held_out_2024 LOYO weights)",
+        "total_wall_seconds": 2231.21,
+        "mean_fresh_s_per_photo": 11.48,
+        "median_fresh_s_per_photo": 11.16,
+        "thermal_curve_s_per_photo": {
+          "first_20_mean": 11.2,
+          "middle_50_mean": 12.29,
+          "last_50_mean": 11.02
+        },
+        "projected_4b_hours_per_1000": 1.68,
+        "burst_dedup_skipped": 8,
+        "burst_dedup_skipped_sol_positives": 0,
+        "accuracy_vs_legacy_user_loyo_v5": {
+          "auto_named_primary_match": "27/27 (100.0%) vs 27/30 (90.0%)",
+          "active_photos": "79 vs 84 (-12.5% non-known clutter: 28 vs 32)",
+          "known_recovered": "51/68 (75.0%) vs 52/68 (76.5%)",
+          "named_top1_in_ctx": "44/63 (69.8%) vs 45/63 (71.4%)",
+          "off_list_rejections": "6 vs 14",
+          "host_guard_triggers": "0 vs 2"
+        },
+        "scope_caveat": "Full fresh re-evaluation completed on 2024 (N=361); 2025 (N=710) and 2026 (N=1,297) LOYO scoreboard rows remain measured on legacy_user + 768/512."
+      },
+      "measured_9b_prefix_cache_2photo": {
+        "prefix_prefill_s": {
+          "recall_755toks": 16.22,
+          "verify_634toks": 13.32
+        },
+        "recall_full_vs_cached_s": [
+          50.73,
+          35.71
+        ],
+        "recall_speedup": 1.42,
+        "recall_exact": true,
+        "verify_full_vs_cached_s": [
+          34.0,
+          19.67
+        ],
+        "verify_speedup": 1.73,
+        "verify_route_match": true,
+        "verify_exact": false,
+        "verify_diff_note": "Minor phrasing diff in evidence only ('with' vs 'and'); identical route='none', primary_sponsors=[], confidence='high'.",
+        "peak_memory_gb": 7.08
+      }
+    },
+    "projected_cold_hours_per_1000_after_optimizations": {
+      "before_hours_per_1000": 6.3,
+      "after_hours_per_1000_est": 3.3,
+      "after_hours_per_1000_est_range": [
+        3.3,
+        3.65
+      ],
+      "breakdown_est": "Stage 1 ~0.95h (30-photo FP16 proj) + 4B ~1.68h (full 2024 measured) + 9B ~0.55-0.90h (3300s budget cap: faster finishes early on small albums or verifies ~1.5x more photos on large albums) + Stage 3 ~0.12h"
+    }
+  },
+  "performance_hunt_2026_11_27": {
+    "control_commit": "b16fa62",
+    "machine": "MacBook Air M2 (Mac14,2), 16 GB, AC power, fanless",
+    "mode": "hunt only: no pipeline code changed",
+    "scripts_and_raw_outputs": "Set HUNT_DIR to the local archive of profiling scripts and raw outputs for this run.",
+    "technique_sources": [
+      "DFlash block-diffusion speculative decoding (Chen et al., PMLR 2026); z-lab/Qwen3.5-4B-DFlash and FSCCS/Qwen3.5-4B-MMFlash drafters",
+      "Jump-forward decoding with a compressed FSM (Zheng et al., SGLang, NeurIPS 2024); llguidance fast-forward tokens (docs/fast_forward.md)",
+      "Visual token pruning limits on fine detail: Endo et al., Feather the Throttle (ICCV 2025); Wang et al., When Token Pruning is Worse than Random (CVPR 2026)"
+    ],
+    "real_issues_ranked": [
+      {
+        "rank": 1,
+        "issue": "macOS Low Power Mode was ON during runs on AC power (pmset lowpowermode 1). All CPU and GPU stages run slower.",
+        "evidence_level": "measured",
+        "workload": "8 StormHacks 2024 shortlist photos (4 with crop, 4 without), production StaticSystemPrefixCache.generate, Qwen3.5-4B-MLX-4bit, same photos and order",
+        "control_low_power_on": {
+          "call_s_median": 14.21,
+          "decode_tok_s": 8.74,
+          "lm_prefill_s": 6.13,
+          "vision_s": 1.54,
+          "prefix_prefill_s": 8.32
+        },
+        "variant_low_power_off": {
+          "call_s_median": 5.58,
+          "decode_tok_s": 27.52,
+          "lm_prefill_s": 2.79,
+          "vision_s": 0.73,
+          "prefix_prefill_s": 3.81
+        },
+        "speedup_median": 2.65,
+        "outputs_identical": "16/16 calls byte-identical across power modes",
+        "projection_not_measured": "Applying 2.65x to the 2024 validation mean (11.48 s/photo, 1.68 h/1k) gives about 0.66 h/1k for the 4B pass. The power state of earlier runs is not recorded.",
+        "fix_type": "Do not do it: read pmset at pipeline start, record lowpowermode in the run runtime record, and warn when it is 1. Do not refuse, because battery runs need it. pmset values differ by model (1 Low, 0 Automatic, 2 High on some Macs).",
+        "owner": "scripts/sponsor_album_pipeline.py:216 (config['runtime'] in pipeline())",
+        "reproduce": ".venv/bin/python \"$HUNT_DIR\"/trace_4b.py 4",
+        "raw": [
+          "trace_4b_raw_lowpower.json",
+          "trace_4b_raw_normal.json"
+        ]
+      },
+      {
+        "rank": 2,
+        "issue": "Stage 1 evidence() runs SigLIP retrieval (GPU) and Apple Vision OCR (CPU + Neural Engine) one after the other.",
+        "evidence_level": "measured",
+        "workload": "24 StormHacks 2026 photos, production retrieve() and run_ocr(), cold temporary caches, Low Power Mode off, order seq/conc/seq/conc",
+        "control_sequential_s_per_photo": [
+          2.28,
+          3.04
+        ],
+        "variant_concurrent_s_per_photo": [
+          1.47,
+          2.02
+        ],
+        "saved_h_per_1k": 0.25,
+        "outputs_identical": "SigLIP top-5 and OCR text equal in all 4 rounds",
+        "fix_type": "Do it at the same time: run run_ocr in a second worker during retrieve",
+        "owner": "scripts/sponsor_album_pipeline.py:80 (retrieve) then :102 (run_ocr) in evidence()",
+        "reproduce": ".venv/bin/python \"$HUNT_DIR\"/overlap_stage1.py 24",
+        "raw": [
+          "overlap_stage1.json"
+        ]
+      },
+      {
+        "rank": 3,
+        "issue": "Grammar-forced JSON tokens are decoded one forward pass at a time in every 4B and 9B call.",
+        "evidence_level": "counted, no latency measured",
+        "workload": "1,416 saved Pass 2A outputs, production JSON_SCHEMA, same llguidance grammar as mlx_vlm.structured",
+        "count": "median 58 decode steps per call, 23 forced steps in 6 runs, 17.1 forward passes saved per call (29.7%)",
+        "estimate": "about 0.6 s per 4B call at 27.5 tok/s, about 0.09 h/1k for Pass 2A, plus more 9B coverage inside the fixed budget",
+        "fix_type": "Do less: jump-forward forced runs (llguidance compute_ff_tokens) as one extend forward. Forced positions have exactly one legal token, so the output does not change",
+        "caveat": "ff_count.py re-tokenizes the saved text. The live generated token ids are not saved, so the forced count is close but not exact.",
+        "owner": "scripts/stage2_sponsor_attribution.py:1605 (logits processor in _run_vlm_call) and :757 (StaticSystemPrefixCache.generate)",
+        "reproduce": ".venv/bin/python \"$HUNT_DIR\"/ff_count.py",
+        "raw": [
+          "ff_count.json"
+        ]
+      },
+      {
+        "rank": 4,
+        "issue": "run_ocr starts one Swift Vision process for each photo.",
+        "evidence_level": "measured",
+        "workload": "12 StormHacks 2026 photos, cold, Low Power Mode off",
+        "control_s_per_photo": 0.93,
+        "variant_one_process_s_per_photo": 0.83,
+        "saved_h_per_1k": 0.028,
+        "outputs_identical": "48/48 rotation texts",
+        "note": "Python image preparation (full decode, Lanczos, 4 JPEG encodes) is 0.58 s of each photo and is the larger OCR cost",
+        "owner": "scripts/ocr_reference_candidates.py:277 (subprocess call) inside the per-photo loop at :232",
+        "reproduce": ".venv/bin/python \"$HUNT_DIR\"/ocr_batch.py 12",
+        "raw": [
+          "ocr_batch.json"
+        ]
+      },
+      {
+        "rank": 5,
+        "issue": "Every album photo is hashed with SHA256 about 6.5 times per run (inputs_from, bindings, evidence re-verify, load_inputs, run_ocr, Stage 2 shortlist verify, final re-verify).",
+        "evidence_level": "measured per pass, counted passes",
+        "workload": "130-photo sample of the 30.9 GB StormHacks 2026 album",
+        "control": "14-17 s per full-album pass, about 0.02 h/1k for all passes",
+        "note": "The final re-verify is a deliberate integrity check. Keep it if the cost is not worth the change.",
+        "owner": "scripts/fast_reference_sort.py:138, scripts/sponsor_album_pipeline.py:208, :71, :322, scripts/reference_retrieval.py:56, scripts/ocr_reference_candidates.py:234, scripts/stage2_sponsor_attribution.py:226",
+        "reproduce": ".venv/bin/python \"$HUNT_DIR\"/hash_pass.py",
+        "raw": [
+          "hash_pass.json"
+        ]
+      }
+    ],
+    "unconfirmed_leads": [
+      {
+        "lead": "DFlash or MMFlash speculative decoding for the 4B and 9B",
+        "known": "Decode is 2.03 s of the 5.58 s 4B call. Published 4B gains are 2.6-3.7x on bf16 targets. Without the grammar, 4B greedy output changed route or primary on 5/8 photos and failed to parse on 1/8, so speculation must verify under the grammar mask.",
+        "evidence_needed": "Download a drafter (about 1 GB, needs approval). mlx_vlm 0.7.10 run_speculative_rounds takes no logits_processors and does not use the custom system-prefix cache. Acceptance on the 4-bit mlx-community target is unknown."
+      },
+      {
+        "lead": "Lower --escalation-budget-seconds after Low Power Mode is off",
+        "known": "The 9B pass is time-bounded. It does about 2.6x more work per second with Low Power Mode off.",
+        "evidence_needed": "A product decision about 9B coverage against runtime."
+      },
+      {
+        "lead": "Sustained thermal throttling on the fanless MacBook Air",
+        "known": "The second sequential/concurrent pair ran about 33% slower than the first pair.",
+        "evidence_needed": "One full-album run with Low Power Mode off, with per-photo times over the run."
+      },
+      {
+        "lead": "Compute rep-face embeddings during the 4B pass",
+        "known": "The face photo set is the Stage 2 row set, known before the 4B pass. InsightFace uses CoreMLExecutionProvider.",
+        "evidence_needed": "A concurrency test, to check that CoreML work does not slow the 4B on the GPU."
+      }
+    ],
+    "not_real": [
+      "llguidance per-token sync: decode 27.52 tok/s with the grammar vs 28.85 without (8.74 vs 8.77 with Low Power Mode on). CPU cost is 0.22 ms per token.",
+      "SigLIP resize-once pyramid and JPEG DCT draft decode: the model forward is 0.99 s of 1.51 s per photo. The variants save at most 0.15 s and change embeddings (min cosine 0.970, top-1 sponsor changes on 1/10 photos).",
+      "Batching the ranking-stage boundary encoder: 0.099 vs 0.091 s per forward. With Low Power Mode off, 680 forwards take about 67 s.",
+      "Stage 2 PIL decode (0.21 s) and HF processor (0.009 s) per call: hidden by the 1-ahead prefetch.",
+      "Visual token pruning (FastV, VisionZip, SparseVLM): published losses on fine detail and OCR tasks are too high for small sponsor logos.",
+      "Dropping OCR rotations: removing 180 degrees changes lexicon owner hits on 0/6/3 photos (2024/2025/2026). Rotation 0 only changes 2/25/19 photos."
+    ]
+  },
+  "distillation_and_merch_memory_2026_11_27": {
+    "date_utc": "2026-11-27",
+    "status": "evaluated_not_integrated",
+    "teacher_dataset": {
+      "model": "gpt-6.2-astra (codex exec, model_reasoning_effort=medium)",
+      "scope": "120 high-signal photos from StormHacks 2025 (60) + 2026 (60); StormHacks 2024 strictly held out",
+      "label_distribution": {
+        "sponsor": 67,
+        "none": 42,
+        "uncertain": 8,
+        "every_sponsor": 3,
+        "errors": 0
+      },
+      "saved_dir": "Results/distill-astra-v1/teacher/"
+    },
+    "sft_qlora_pilot": {
+      "config": "Qwen3.5-4B-MLX-4bit, rank=8, alpha=16, top-8 layers (24..31, 3.49M trainable params), 2 epochs, lr=1e-4, 120 examples",
+      "train_loss": {
+        "epoch_1": 0.8015,
+        "epoch_2": 0.4771
+      },
+      "heldout_2024_n40": {
+        "base_alpha_0.00": {
+          "mean_s": 9.29,
+          "pos_right": "13/20",
+          "pos_high": 13,
+          "pos_any": 16,
+          "neg_clean": "12/20",
+          "fp": 7,
+          "high_fp": 7,
+          "offlist": 2
+        },
+        "sft_alpha_0.50": {
+          "mean_s": 8.93,
+          "pos_right": "12/20",
+          "pos_high": 12,
+          "pos_any": 15,
+          "neg_clean": "11/20",
+          "fp": 8,
+          "high_fp": 8,
+          "offlist": 1
+        },
+        "sft_alpha_1.00": {
+          "mean_s": 8.81,
+          "pos_right": "12/20",
+          "pos_high": 12,
+          "pos_any": 15,
+          "neg_clean": "11/20",
+          "fp": 8,
+          "high_fp": 8,
+          "offlist": 3
+        }
+      },
+      "verdict": "Negative: SFT alone does not penalize hallucinations and degraded both recall and precision by 1 photo on held-out 2024."
+    },
+    "orpo_lora_pilot": {
+      "config": "Qwen3.5-4B-MLX-4bit, rank=8, alpha=16, top-8 layers (24..31, 3.49M trainable params), 2 epochs, lr=5e-5, orpo_lambda=0.25, 52 preference pairs (2025+2026: 47 route/sponsor disagreements + 5 confidence calibrations)",
+      "train_loss": {
+        "epoch_1": 1.3468,
+        "epoch_2": 0.8439
+      },
+      "heldout_2024_n40_mlh_bugged": {
+        "note": "Initial eval omitted Sol other_exhibitors (7 real MLH photos miscounted as negatives).",
+        "base_alpha_0.00": {
+          "mean_s": 7.59,
+          "pos_right": "13/20",
+          "pos_high": 13,
+          "pos_any": 16,
+          "neg_clean": "12/20",
+          "fp": 7,
+          "high_fp": 7,
+          "offlist": 2,
+          "raw_clean": "38/40",
+          "raw_hi_fp": 9
+        },
+        "orpo_alpha_0.50": {
+          "mean_s": 7.83,
+          "pos_right": "13/20",
+          "pos_high": 11,
+          "pos_any": 17,
+          "neg_clean": "11/20",
+          "fp": 7,
+          "high_fp": 6,
+          "offlist": 2,
+          "raw_clean": "37/40",
+          "raw_hi_fp": 6
+        },
+        "orpo_alpha_1.00": {
+          "mean_s": 7.62,
+          "pos_right": "13/20",
+          "pos_high": 0,
+          "pos_any": 18,
+          "neg_clean": "10/20",
+          "fp": 7,
+          "high_fp": 0,
+          "offlist": 0,
+          "raw_clean": "36/40",
+          "raw_hi_fp": 0
+        }
+      },
+      "heldout_2024_n40_clean_mlh_fixed": {
+        "note": "Fixed eval: includes Sol other_exhibitors (MLH) as positives and excludes shared_merchandise_only from negatives (20 true pos + 20 true hard neg).",
+        "base_alpha_0.00": {
+          "mean_s": 5.48,
+          "pos_right": "12/20",
+          "pos_high": 12,
+          "pos_any": 13,
+          "neg_clean": "13/20",
+          "fp": 7,
+          "high_fp": 7,
+          "unc": 0,
+          "offlist": 2,
+          "raw_clean": "38/40",
+          "raw_hi_fp": 9
+        },
+        "orpo_alpha_0.50": {
+          "mean_s": 7.68,
+          "pos_right": "15/20",
+          "pos_high": 13,
+          "pos_any": 16,
+          "neg_clean": "12/20",
+          "fp": 8,
+          "high_fp": 3,
+          "unc": 0,
+          "offlist": 2,
+          "raw_clean": "38/40",
+          "raw_hi_fp": 3
+        },
+        "orpo_alpha_1.00": {
+          "mean_s": 7.48,
+          "pos_right": "14/20",
+          "pos_high": 0,
+          "pos_any": 17,
+          "neg_clean": "11/20",
+          "fp": 6,
+          "high_fp": 0,
+          "unc": 3,
+          "offlist": 0,
+          "raw_clean": "35/40",
+          "raw_hi_fp": 0
+        }
+      },
+      "verdict": "Strong positive signal at WiSE-FT alpha=0.50 on clean 2024 holdout: pos_right 12/20->15/20 (+15pp), pos_any 13/20->16/20, pos_high 12->13, high_fp 7->3 (-57%), raw_hi_fp 9->3 (-67%), for +1 medium-conf FP. Alpha=1.00 pushed pos_any to 17/20 and offlist to 0, but collapsed pos_high to 0 due to 37/42 teacher none->medium skew. Not yet integrated pending full-album 2024 validation or cleaned-confidence ORPO retrain."
+    },
+    "orpo_v2_balanced_and_logprob_probe": {
+      "config": "Qwen3.5-4B-MLX-4bit, rank=8, alpha=16, top-8 layers (24..31), 2 epochs, lr=2e-5, orpo_lambda=0.15, 65 balanced pairs (49 cleaned disagreements with none->high & normalized apostrophes + 16 positive-confidence anchors)",
+      "train_loss": {
+        "epoch_1": 1.2264,
+        "epoch_2": 0.9501
+      },
+      "heldout_2024_n40_clean": {
+        "base_alpha_0.00": {
+          "mean_s": 8.48,
+          "pos_right": "12/20",
+          "pos_high": 12,
+          "pos_any": 13,
+          "neg_clean": "13/20",
+          "fp": 7,
+          "high_fp": 7,
+          "unc": 0,
+          "offlist": 2,
+          "raw_hi_fp": 9,
+          "logprob_med_route_tp_vs_fp": [
+            6.5,
+            5.5
+          ],
+          "logprob_med_conf_tp_vs_fp": [
+            6.44,
+            4.38
+          ]
+        },
+        "orpo_v2_alpha_0.50": {
+          "mean_s": 7.36,
+          "pos_right": "15/20",
+          "pos_high": 15,
+          "pos_any": 17,
+          "neg_clean": "12/20",
+          "fp": 8,
+          "high_fp": 8,
+          "unc": 0,
+          "offlist": 4,
+          "raw_hi_fp": 12,
+          "logprob_med_route_tp_vs_fp": [
+            7.0,
+            5.06
+          ],
+          "logprob_med_conf_tp_vs_fp": [
+            5.12,
+            2.75
+          ]
+        },
+        "orpo_v2_alpha_1.00": {
+          "mean_s": 7.86,
+          "pos_right": "16/20",
+          "pos_high": 16,
+          "pos_any": 19,
+          "neg_clean": "10/20",
+          "fp": 8,
+          "high_fp": 8,
+          "unc": 2,
+          "offlist": 4,
+          "raw_hi_fp": 12,
+          "logprob_med_route_tp_vs_fp": [
+            6.31,
+            5.88
+          ],
+          "logprob_med_conf_tp_vs_fp": [
+            4.44,
+            1.88
+          ]
+        }
+      },
+      "logprob_margin_probe_finding": "Integrated zero-overhead LogProbMarginProbe into stage2_sponsor_attribution.py (commit e66af51). Continuous conf_high_vs_medium separates true positives from false positives by 2.06-2.56 nats (~8-13x odds ratio) even when both emit confidence='high'.",
+      "full_album_2024_validation_orpo_v2_a05_jf": {
+        "protocol": "Fresh full StormHacks 2024 (N=361, 194 fresh 4B calls + 4 burst-skipped + 3% RQE + InsightFace rep-face, strict held_out_2024 LOYO meta weights, ORPO v2 alpha=0.50 + Grammar Jump-Forward + LogProbMarginProbe, Low Power Mode OFF)",
+        "total_wall_seconds": 1654.32,
+        "mean_fresh_s_per_photo": 8.3,
+        "projected_stage2_hours_per_1000": 1.24,
+        "projected_cold_total_hours_per_1000": 2.19,
+        "metrics_vs_settled_base_loyo_v5": {
+          "named_top1_in_ctx": "50/63 (79.4%) vs 45/63 (71.4%) [+8.0pp]",
+          "named_primary_in_ctx": "51/63 (81.0%) vs 45/63 (71.4%) [+9.6pp]",
+          "known_recovered": "54/68 (79.4%) vs 52/68 (76.5%) [+2.9pp]",
+          "active_folder_hit_rate": "60.2% vs 53.6% [+6.6pp]",
+          "non_known_clutter": "29 vs 32 [-3 clutter]",
+          "needs_review_precision_broad": "20/47 (42.6%) vs 23/54 (42.6%) [0.0pp drop, 7 fewer review photos]",
+          "needs_review_unique_stacks": "36 vs 39 [-3 stacks]",
+          "auto_attributed_broad_precision": "34/36 (94.4%) vs 29/30 (96.7%) [+5 auto positives]",
+          "total_active_broad_precision": "54/83 (65.1%) vs 52/84 (61.9%) [+3.2pp]",
+          "logprob_probe_194_calls": {
+            "route_tp_vs_fp_median": [
+              6.75,
+              2.38
+            ],
+            "conf_tp_vs_fp_median": [
+              3.62,
+              1.5
+            ]
+          }
+        }
+      },
+      "full_album_2025_2026_validation_orpo_v2_a05_jf_s3": {
+        "note": "60 photos each from 2025 and 2026 were in ORPO v2's training set (2024 is the strict holdout). Both runs used zero 9B escalation calls (4B ORPO v2 alpha=0.50 + Grammar Jump-Forward + LogProbMarginProbe auto-cap + CPU e-means rescue + strict LOYO Stage 3 weights + InsightFace rep-face).",
+        "stormhacks_2025_n710": {
+          "total_wall_seconds": 3360.27,
+          "mean_fresh_s_per_photo": 8.52,
+          "fresh_calls": 382,
+          "burst_dedup_skipped": 8,
+          "projected_cold_total_hours_per_1000": 2.22,
+          "known_recovered": "190/221 (86.0%) vs 189/221 (85.5%)",
+          "named_top1_in_ctx": "175/217 (80.6%) vs 169/217 (77.9%) [+2.7pp]",
+          "auto_sol_primary_pct": "105/109 (96.3%) vs 104/111 (93.7%) [+2.6pp]",
+          "active_folder_hit_rate": "70.0% vs 66.8% [+3.2pp]",
+          "non_known_clutter": "60 vs 64 [-4]",
+          "needs_review_unique_stacks": "118 vs 128 [-10]",
+          "emeans_rescued": 5
+        },
+        "stormhacks_2026_n1297": {
+          "total_wall_seconds": 6109.1,
+          "mean_fresh_s_per_photo": 8.64,
+          "fresh_calls": 679,
+          "burst_dedup_skipped": 34,
+          "projected_cold_total_hours_per_1000": 2.21,
+          "known_recovered": "166/208 (79.8%) vs 162/208 (77.9%) [+1.9pp, zero 9B calls]",
+          "named_top1_in_ctx": "153/208 (73.6%) vs 154/208 (74.0%) [zero 9B calls]",
+          "auto_sol_primary_pct": "92/103 (89.3%, broad 92.2%) vs 88.9%",
+          "active_folder_hit_rate": "55.0%",
+          "non_known_clutter": "112 vs 117 [-5]",
+          "needs_review_unique_stacks": 133,
+          "emeans_rescued": "5 (Enactus SFU x2, Notion x2, GitHub Octocat x1)"
+        }
+      },
+      "verdict": "CLEAR FULL-ALBUM WIN across all 3 years (2,368 photos total) with ZERO 9B calls and rock-solid ~2.20h/1,000 cold projected runtime: strict holdout 2024 jumped +8.0pp right-folder recall (71.4%->79.4%) with 91.2% Sol auto precision and -3 clutter; 2025 jumped +2.7pp right-folder recall (77.9%->80.6%) with 96.3% Sol auto precision and -10 review stacks; 2026 matched/beat the prior 9B-backed run (+1.9pp known recall, -5 clutter) using 4B alone."
+    },
+    "cpu_vector_search_emeans_and_temporal_pilots": {
+      "emeans_spherical_vs_lloyd_kmeans_2024_2025": {
+        "runtime_cpu": "14.8ms (2024) / 28.3ms (2025) for e-means 3 epochs vs 57.7ms / 49.7ms for 20-epoch Lloyd k-means; total rejected-pool scan <0.6s on pure CPU.",
+        "2024_rejected_277": "e-means (3 ep) + z-score hubness removal hit 2/2 real missed positives at #1 (Powerex a7039a0b28, z=4.93) and #2 (Scalar a45ba557c7, z=3.42); Lloyd k-means + z-score also put Powerex #1 (z=4.75 vs #2 3.12). Exact-NN without clustering failed (0/10 exact in Top-10 due to background wall/stage tile hubness).",
+        "2025_rejected_457": "Lloyd k-means + z-score recovered 3 exact right-sponsor positives in Top-7 (2 Indomie photos outside Stage 1 shortlist + Domino's) plus multi-sponsor swag table; e-means (10 ep) put Indomie #1."
+      },
+      "temporal_camera_walk_propagation": {
+        "result": "Rejected as standalone rule: 5.7% precision (<=15s) on 2024 and 16.7% on 2025; photographers pan across booths/attendees too quickly for timestamp-only propagation."
+      },
+      "enum_constrained_json_schema": {
+        "result": "Rejected on clean 2024 holdout (n=40): setting enum=cctx['sponsors'] forced off-list hits into in-list false positives (base fp 7->9, ORPO v2 alpha=0.5 fp 8->12). Free-string schema + apply_guardrails off-list rejection is strictly superior."
+      },
+      "grammar_jump_forward_decoding": {
+        "status": "integrated_in_StaticSystemPrefixCache",
+        "workload": "10 StormHacks 2024 photos (5 cropped + 5 uncropped), interleaved AB/BA on Qwen3.5-4B-MLX-4bit, Low Power Mode OFF",
+        "forward_passes_skipped_pct": 38.9,
+        "base_vs_ff_mean_s": [
+          5.48,
+          5.02
+        ],
+        "base_vs_ff_median_s": [
+          5.42,
+          5.13
+        ],
+        "speedup_mean": 1.092,
+        "saved_s_per_photo": 0.46,
+        "route_sponsor_conf_match": "10/10 (9/10 char-identical; 1 minor BF16 phrasing diff in evidence with identical route/sponsors/conf)",
+        "projected_cold_hours_per_1000_low_power_off": {
+          "stage1_overlapped_fp16": 0.7,
+          "stage2_4b_jump_forward_500_calls": "0.70-0.88",
+          "stage2_9b_capped_jump_forward": "0.55-0.90",
+          "stage3_insightface_meta": 0.12,
+          "total_cold_hours_per_1000": "2.07-2.60"
+        }
+      }
+    },
+    "album_merch_memory_pilot": {
+      "design": "Pass 1 extracts distinctive physical booth swag/table setup per sponsor from auto_attributed booth shots via Qwen3.5-4B; Pass 2.5 injects discovered_booth_items into rescue prompt for Pass-1 rejected photos (capped at needs_review, never auto_attributed).",
+      "stormhacks_2024_heldout": {
+        "memory_sponsors": 5,
+        "memory_extract_s": 34.1,
+        "missed_pos_recovered_right": "1/5 (recovered Powerex booth-table close-up a7039a0b28)",
+        "hard_neg_stayed_clean": "16/20 (4 sponsor FPs added to review)",
+        "mean_rescue_s": 8.34
+      },
+      "stormhacks_2025": {
+        "memory_sponsors": 13,
+        "memory_extract_s": 105.5,
+        "missed_pos_recovered_right": "0/11",
+        "hard_neg_stayed_clean": "18/20 (0 sponsor FPs, 2 uncertain/every_sponsor)",
+        "mean_rescue_s": 7.73
+      },
+      "verdict": "Not integrated: proved concept on 1 genuine unbranded booth-item shot (Powerex a7039a0b28), but net clutter/runtime tradeoff is negative (+1/16 missed positives recovered vs +6/40 hard negatives turned into review clutter across 2024+2025, plus ~1-1.5h/1k extra VLM cost if run across all rejected shortlist photos)."
+    }
+  },
+  "verification": {
+    "unit_tests": "234/234 passing across scripts/test_*.py",
+    "cli_smoke": "scripts/sponsor_album_pipeline.py --help, 2024 --cache-only replay (0 misses), and live 4-photo dyn512 prefix-cached run verified"
+  },
+  "speedups_and_bugfixes_2026_11_28": {
+    "date_utc": "2026-11-28",
+    "commits": {
+      "zero_impact_speedups": "8d03f73 (merged 5e63d6f)",
+      "audit_6_bugfixes": "46f71fc (merged 1f2d33d)",
+      "stage3_loyo_v6_recalibration": "7dfba8d (merged 4a62cdf)",
+      "remove_siglip2_large_boundary_reranker": "442a272 (merged 389f760)",
+      "swift_ocr_daemon": "4151f62 (merged 046ffec)",
+      "dedup_sha256_passes": "4ab54b7 (merged 2894e45)",
+      "stage3_meta_v7_logprob_margin": "fed25ed (merged 0b07867)",
+      "overlap_rep_face_with_stage2a": "be03e58 (merged 96c3266)"
+    },
+    "zero_accuracy_impact_speedups": [
+      "image_decode.oriented_size() + reference_retrieval.retrieve() cache-before-decode + 2-worker background crop/AutoProcessor prefetch (prepare_batches/encode_prepared).",
+      "rep_face_rescue.FaceEmbedder lazy CoreML loading on cache hits (0.87 ms for 4 cached photos, _app=None), CoreML ModelCacheDirectory (0.34 s warm load), and pre-ArcFace min_prob/min_area_frac filtering (bit-identical across 30/46 faces on 12 StormHacks 2025 photos, 1.647 s -> 1.181 s = 1.39x).",
+      "stage3_meta_fusion & stage3_unified_router anchor-first face embedding early exit when no sponsor has >= rep_face_min_anchors or rep_bank is empty.",
+      "sponsor_album_pipeline.evidence() in-process CPU text encoding + deduplicated photo/reference SHA256 bindings + streaming hashlib.file_digest() in reference_retrieval.py and ocr_reference_candidates.py.",
+      "Removed siglip2-large-256 boundary reranker from rank_sponsor_candidates.py, sponsor_album_pipeline.py, portable_candidate_ranking.py, and Sponsors/models/album-profile.json (deleted portable_candidate_boundary.py). Verified 0 known positives lost across 2024 (N=361), 2025 (N=710), and 2026 (N=1,297) on the 0.52N Stage 2 shortlist; saves 177.6-201.9 s (~3 min) per album, 16.5 GB of redundant SHA256 hashing, and ~3.3-3.5 GB of required local model storage (also removes hardcoded user path in album-profile.json).",
+      "Rewrote scripts/ocr.swift with persistent --daemon JSON-lines mode using native CGImageSourceCreateThumbnailAtIndex + EXIF transform + 4-way Vision orientation + autoreleasepool, wired into ocr_reference_candidates.run_ocr() with automatic fallback for legacy/test binaries. Live StormHacks 2026 benchmark: 1.56 s/photo -> 0.50 s/photo (3.12x speedup) with 24/24 exact sponsor OCR parity (0 diffs).",
+      "Deduplicated full-album SHA-256 passes from ~6.5x down to 2x parallelized (8-worker ThreadPoolExecutor) passes: initial inputs_from() and final completion.json verification, skipping redundant mid-pipeline re-hashes in evidence(), retrieve(), run_ocr(), and Stage 2 when invoked by sponsor_album_pipeline.py.",
+      "Upgraded Stage 3 meta-fusion to 12-feature v7 (l2_logreg_12f_v7_pooled) adding continuous LogProbMarginProbe conf_high_vs_medium (12/12 sign-consistent across 3 strict LOYO folds: +1.0508/+1.4789/+1.0992, pooled +1.2790; ORPO v2 strict LOYO AUC 0.8825 -> 0.8883, auto precision 92.2% -> 93.1% with +4 auto TPs, +3 right-folder, -15 clutter; preserves 11f custom --meta-model compatibility).",
+      "Overlapped InsightFace rep-face embedding on a 1-worker background thread during Stage 2A Pass 2A in stage2_sponsor_attribution.py (opt-out via --no-overlap-rep-face).",
+      "Tested and removed --draft-model grammar-masked DFlash (z-lab/Qwen3.5-4B-DFlash): live 8-photo StormHacks 2024 A/B (LPM off) achieved 8/8 route+sponsor match (7/8 exact JSON) but ran 0.86x slower than Jump-Forward alone (9.59 vs 8.25 s/photo) due to short ~34-token free decode after Jump-Forward; code stripped back out to keep Stage 2 lean."
+    ],
+    "audit_bugfixes_and_recalibration": [
+      "HEIC EXIF extraction via pillow_heif.open_heif().info[\"exif\"] without global Pillow plugin registration: recovered 38/38 (2024) and 24/24 (2025) HEIC timestamps/cameras.",
+      "Removed [:10] crop slice truncation in stage25_exemplar_rescue.py (default max_exemplar_crops=None, stratified np.linspace when capped).",
+      "Fixed Stage 3 exemplar background z-score sample to use deferred/tail non-sponsor photos instead of top-ranked shortlist.",
+      "Recompiled scripts/ocr from scripts/ocr.swift with swiftc -O.",
+      "Removed hardcoded sponsor facts from stage1_signal_fusion.py, stage2_sponsor_attribution.py, export_reference_candidates.py, and logo_rank_stage.py; moved generic_ocr_stop into per-year Sponsors/*/context*.json files.",
+      "Added z_sim_floor=0.55 cosine floor on shared_reference_candidates.py z-score branch.",
+      "Recalibrated Stage 3 LOYO v6 weights (11/11 sign-consistent; ex_z_pos fold spread 0.446 -> 0.051; t_auto=0.6698, t_review=0.2100)."
+    ],
+    "loyo_v6_on_orpo_v2_jf_zero_9b": {
+      "2024_strict_holdout": {
+        "known": "54/68 (79.4%)",
+        "right_folder_in_ctx": "50/63 (79.4%)",
+        "auto": "28 (92.9%)",
+        "needs_review": "54 (42 stacks)",
+        "clutter": 28
+      },
+      "2025": {
+        "known": "188/221 (85.1%)",
+        "right_folder_in_ctx": "173/217 (79.7%)",
+        "auto": "115 (94.7%)",
+        "needs_review": "128 (110 stacks)",
+        "clutter": 55
+      },
+      "2026": {
+        "known": "166/208 (79.8%)",
+        "right_folder_in_ctx": "153/208 (73.6%)",
+        "auto": "105 (89.2% / 92.2% broad)",
+        "needs_review": "177 (131 stacks)",
+        "clutter": 116
+      }
+    }
+  }
+}

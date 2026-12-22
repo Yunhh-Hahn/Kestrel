@@ -1,0 +1,33 @@
+{
+  "LOEO_source_coefficients": {
+    "2026": [
+      -1.168288648471592,
+      1.5060187080281071,
+      3.368003483941007,
+      1.7554570705585593,
+      -0.9528167066927236
+    ],
+    "2025": [
+      -0.24184410963959183,
+      1.6999709852079983,
+      3.099948527865923,
+      1.7313389586296832,
+      -1.0910578496017478
+    ]
+  },
+  "pooled_coefficients": [
+    -0.8375988105298228,
+    1.6511891170858142,
+    3.443140918673166,
+    1.7477103029816212,
+    -1.049294869694218
+  ],
+  "feature_sign_disagreement": [
+    false,
+    false,
+    false,
+    false,
+    false
+  ],
+  "weights": "Each sourceevent receivesNtotal/E; eachclass halfthatmass. Ridge lambda1 freeintercept."
+}

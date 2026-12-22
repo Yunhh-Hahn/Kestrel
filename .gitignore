@@ -1,0 +1,59 @@
+# Keep this repository limited to source, small configuration, and documentation.
+/*
+!/.gitignore
+!/AGENTS.md
+!/README.md
+!/requirements*.txt
+!/scripts/
+!/docs/
+!/web/
+
+# Keep event data local. Git must be able to traverse the parent directory.
+!/Sponsors/
+/Sponsors/*
+!/Sponsors/models/
+!/Sponsors/models/**
+
+# Local state, credentials, builds, and model/photo assets.
+**/.DS_Store
+**/__pycache__/
+*.py[cod]
+*.so
+*.dylib
+*.o
+*.a
+*.bin
+*.safetensors
+*.gguf
+*.npz
+*.npy
+*.pt
+*.pth
+*.png
+!/docs/assets/*.png
+*.jpg
+*.jpeg
+*.JPG
+*.JPEG
+*.webp
+*.gif
+*.heic
+*.HEIC
+*.pdf
+*.zip
+.env
+.env.*
+*.pem
+*.key
+**/node_modules/
+**/.venv*/
+/web/app/dist/
+/web/.thumb-cache/
+/web/runs/
+
+# Compiled Apple Vision OCR binary.
+/scripts/ocr
+
+# Downloaded reference pages and logo assets remain local.
+/Sponsors/**/*.html
+/Sponsors/**/*.svg

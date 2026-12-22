@@ -1,0 +1,37 @@
+{
+  "schema": "sponsor-logo-score-v1",
+  "status": "experimental_default_off",
+  "feature_order": [
+    "raw",
+    "median",
+    "zscore",
+    "margin"
+  ],
+  "coefficients": [
+    -19.593777863773624,
+    24.556857393769917,
+    0.24499155478207166,
+    22.792286406386012
+  ],
+  "encoder": {
+    "model": "google/siglip2-base-patch16-224",
+    "model_revision": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
+    "preprocess": "exif-rgb-siglip2-224-v1"
+  },
+  "crop_settings": {
+    "scales": [
+      0.5,
+      0.25
+    ],
+    "overlap": 0.25
+  },
+  "reference_domain": "one_public_logo_per_owner",
+  "pool_dtype": "float32",
+  "bank_statistics_dtype": "float64",
+  "probabilities": false,
+  "provenance": {
+    "training_model_sha256": "9f552ed3a5d92aa5fd054e0777f0309677c4f6c7b2797a533ca1b0bc6ec15b01",
+    "method": "Fixed four-feature L2 pairwise fit on2026, exposed2025cross-event capability test.",
+    "limitations": "Weak model labels, correlated captures and method-selection exposure. These scores do not support automatic acceptance."
+  }
+}
