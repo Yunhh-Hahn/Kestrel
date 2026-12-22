@@ -288,7 +288,7 @@ class ZeroImpactSpeedupsTests(unittest.TestCase):
                 ]
             }
             with patch('ocr_reference_candidates.open_rgb', side_effect=AssertionError('Daemon mode must not decode in Python')):
-                res = run_ocr(inputs, cache=td / 'cache', binary=fake_daemon)
+                res = run_ocr(inputs, cache=td / 'cache', binary=fake_daemon, workers=1)
             self.assertEqual(len(res['images']), 2)
             self.assertEqual(len(spawn_log.read_text().splitlines()), 1)
 

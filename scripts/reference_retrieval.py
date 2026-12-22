@@ -105,9 +105,20 @@ class Encoder:
         self.batch_size = batch_size
 
     def prepare_batches(self, images):
+        import numpy as np
+        from PIL import Image
+        arrs = [
+            np.asarray(
+                im.convert('RGB').resize((224, 224), Image.Resampling.BILINEAR)
+                if im.mode != 'RGB'
+                else im.resize((224, 224), Image.Resampling.BILINEAR),
+                dtype=np.uint8,
+            )
+            for im in images
+        ]
         batches = []
-        for start in range(0, len(images), self.batch_size):
-            batches.append(self.processor(images=images[start:start + self.batch_size], return_tensors='pt'))
+        for start in range(0, len(arrs), self.batch_size):
+            batches.append({'_fast_uint8_nhwc': np.stack(arrs[start:start + self.batch_size])})
         return batches
 
     def encode_prepared(self, batches):
@@ -115,10 +126,16 @@ class Encoder:
         vectors = []
         with self.torch.inference_mode():
             for raw in batches:
-                inputs = {
-                    k: v.to(device=self.device, dtype=self.dtype) if v.is_floating_point() else v.to(self.device)
-                    for k, v in raw.items()
-                }
+                if '_fast_uint8_nhwc' in raw:
+                    x = self.torch.from_numpy(raw['_fast_uint8_nhwc']).to(self.device, non_blocking=True)
+                    x = x.permute(0, 3, 1, 2).to(self.dtype)
+                    x = x * (2.0 / 255.0) - 1.0
+                    inputs = {'pixel_values': x}
+                else:
+                    inputs = {
+                        k: v.to(device=self.device, dtype=self.dtype) if v.is_floating_point() else v.to(self.device)
+                        for k, v in raw.items()
+                    }
                 features = self.model.get_image_features(**inputs)
                 # Transformers versions may return a model output wrapper.
                 if not isinstance(features, self.torch.Tensor):
@@ -258,8 +275,8 @@ def retrieve(gallery, targets, output, cache, encoder, scales=(0.5, 0.25), overl
             im = decoded.copy()
         return im, None, (width, height), boxes, str(cache_path)
 
-    max_in_flight = 2
-    with ThreadPoolExecutor(max_workers=2) as prefetch_pool:
+    max_in_flight = 4
+    with ThreadPoolExecutor(max_workers=4) as prefetch_pool:
         pending = deque()
         for init_idx in range(min(max_in_flight, len(targets))):
             pending.append(prefetch_pool.submit(_prep_target, targets[init_idx]))

@@ -757,6 +757,73 @@ class SourceOcrTests(unittest.TestCase):
         self.assertFalse((self.root/'cache').exists())
         self.assertFalse(self.directories[-1].exists())
 
+    def test_parallel_daemons_preserve_order_and_write_caches(self):
+        import io, threading
+        photos = []
+        for idx in range(4):
+            p = self.root / f'p{idx}.jpg'
+            Image.new('RGB', (40, 20), color=(idx * 40, 10, 20)).save(p)
+            photos.append({'id': digest(p), 'file': str(p)})
+        lock = threading.Lock()
+        started = []
+
+        class FakeDaemon:
+            def __init__(self, idx):
+                self.idx = idx
+                self.stdin = io.StringIO()
+                self.stdout = io.StringIO()
+                self.closed = False
+                self._last = None
+                self.stdin_orig = self.stdin
+                class _In:
+                    def __init__(inner):
+                        inner.closed = False
+                    def write(inner, s):
+                        req = json.loads(s)
+                        self._last = req
+                        return len(s)
+                    def flush(inner):
+                        p = self._last['file']
+                        rots = [
+                            dict(rotation_clockwise=a, size=[40, 20], seconds=0.01,
+                                 text=[dict(text=Path(p).stem, confidence=0.9, region_index=0, box_in_region=[0,0,1,1])])
+                            for a in (0, 90, 180, 270)
+                        ]
+                        self.stdout = io.StringIO(json.dumps(dict(
+                            file=p, original_exif_oriented_size=[40, 20], rotations=rots, seconds=0.01
+                        )) + '\n')
+                    def close(inner):
+                        inner.closed = True
+                self.stdin = _In()
+            def poll(self):
+                return None if not self.closed else 0
+            def wait(self, timeout=None):
+                self.closed = True
+                return 0
+            def terminate(self):
+                self.closed = True
+            def kill(self):
+                self.closed = True
+
+        def fake_start(*args, **kwargs):
+            with lock:
+                d = FakeDaemon(len(started))
+                started.append(d)
+                return d
+
+        cache_dir = self.root / 'parallel-cache'
+        with patch('ocr_reference_candidates._start_ocr_daemon', side_effect=fake_start):
+            res = run_ocr({'images': photos}, cache_dir, self.binary, workers=2)
+        self.assertEqual(len(started), 2)
+        self.assertEqual([r['id'] for r in res['images']], [p['id'] for p in photos])
+        self.assertEqual([r['rotations'][0]['text'][0]['text'] for r in res['images']],
+                         ['p0', 'p1', 'p2', 'p3'])
+        self.assertEqual(len(list(cache_dir.glob('*.json'))), 4)
+        # Re-run hits cache without starting any daemons
+        with patch('ocr_reference_candidates._start_ocr_daemon', side_effect=AssertionError('should not start')):
+            res2 = run_ocr({'images': photos}, cache_dir, self.binary, workers=2)
+        self.assertTrue(all(r['cache_hit'] for r in res2['images']))
+
 
 if __name__=='__main__':
     unittest.main()
