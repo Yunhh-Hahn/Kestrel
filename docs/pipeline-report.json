@@ -1,6 +1,6 @@
 {
   "schema": "surge-pipeline-report/v1",
-  "generated_utc": "2026-11-28T10:10:00Z",
+  "generated_utc": "2026-12-22T21:14:37Z",
   "status": "SETTLED_PRODUCTION_BACKEND",
   "architecture": {
     "overview": "2 compute stages (Retrieve -> Judge) + 1 single-pass Level-2 Late-Fusion Meta-Classifier with Conformal Risk Control thresholds and hard AGENTS.md policy invariants.",
@@ -920,6 +920,76 @@
         "needs_review": "177 (131 stacks)",
         "clutter": 116
       }
+    }
+  },
+  "triage_phase_2_2026_12_22": {
+    "status": "trained_and_exported",
+    "base_model": "Qwen/Qwen3.5-0.8B",
+    "cached_main_revision": "2fc06364715b967f1860aea9cf38778875588b17",
+    "run_record": "Results/distill-triage-08b/lora-triage-08b-colab.run.json",
+    "gpu": "NVIDIA A100-SXM4-40GB",
+    "images": 1624,
+    "sft": { "rows": 1043, "epochs": 2, "last_50_mean_loss": 0.2057 },
+    "orpo": { "pairs": 402, "epochs": 1, "last_40_mean_loss": 0.4335, "last_40_mean_log_or": 2.6979 },
+    "training_cell_seconds": 1619.291,
+    "six_cell_seconds": 1711.347,
+    "verification": "Input and export ZIP hashes matched Colab. MLX loaded 134 LoRA pairs with 9,502,720 finite parameters.",
+    "coverage": "Training used 2025 and 2026 only (0 photos from 2024). Evaluated on all 187 StormHacks 2024 shortlist photos (33 GT pos, 154 GT neg).",
+    "holdout_2024_shortlist_187": {
+      "alpha": 1.0,
+      "mean_s_per_photo": 1.862,
+      "prefill_only_mean_s_per_photo": 1.137,
+      "peak_memory_gb": 1.54,
+      "gt_pos_recall": "27/33 (81.8%)",
+      "gt_right_sponsor": "23/33 (69.7%)",
+      "gt_neg_fp": "38/154 (24.7%)",
+      "base_gt_neg_fp": "147/154 (95.5%)",
+      "cascade_08b_to_4b_tau0": {
+        "skipped_4b_pct": 65.2,
+        "gt_pos_recall": "27/33 (81.8%)",
+        "gt_right_sponsor": "23/33 (69.7%)",
+        "gt_neg_fp": "24/154 (15.6%)",
+        "proj_stage2_s_per_shortlist": 3.78,
+        "proj_cold_h_per_1k": 1.05,
+        "proj_cold_h_per_1k_prefill_only": 0.94
+      },
+      "standalone_proj_cold_h_per_1k": 0.77
+    }
+  },
+  "triage_phase_3_2026_12_22": {
+    "status": "trained_and_exported",
+    "base_model": "Qwen/Qwen3.5-2B",
+    "cached_main_revision": "15852e8c16360a2fea060d615a32b45270f8a8fc",
+    "run_record": "Results/distill-triage-08b/lora-triage-2b-colab.run.json",
+    "gpu": "NVIDIA A100-SXM4-40GB",
+    "images": 1624,
+    "sft": { "rows": 1043, "epochs": 1, "last_50_mean_loss": 0.2300 },
+    "orpo": { "pairs": 402, "epochs": 1, "last_40_mean_loss": 0.4875, "last_40_mean_log_or": 2.0843 },
+    "training_cell_seconds": 952.42,
+    "verification": "The input bundle, export ZIP and both adapter files matched Colab SHA-256 hashes. MLX loaded 134 LoRA pairs with 14,680,064 finite parameters.",
+    "coverage": "Training reused the 2025 and 2026 bundle (0 photos from 2024). Evaluated on all 187 StormHacks 2024 shortlist photos (33 GT pos, 154 GT neg).",
+    "holdout_2024_shortlist_187": {
+      "alpha": 1.0,
+      "mean_s_per_photo": 3.317,
+      "peak_memory_gb": 2.47,
+      "gt_pos_recall": "26/33 (78.8%)",
+      "gt_right_sponsor": "23/33 (69.7%)",
+      "gt_neg_fp": "27/154 (17.5%)",
+      "baseline_4b_orpo_v2_ref": {
+        "mean_s_per_photo": 5.52,
+        "peak_memory_gb": 3.74,
+        "gt_pos_recall": "28/33 (84.8%)",
+        "gt_right_sponsor": "23/33 (69.7%)",
+        "gt_neg_fp": "69/154 (44.8%)"
+      },
+      "cascade_08b_to_2b_tau0": {
+        "gt_pos_recall": "26/33 (78.8%)",
+        "gt_right_sponsor": "23/33 (69.7%)",
+        "gt_neg_fp": "17/154 (11.0%)",
+        "proj_stage2_s_per_shortlist": 3.01,
+        "proj_cold_h_per_1k": 0.94
+      },
+      "standalone_proj_cold_h_per_1k": 0.98
     }
   }
 }
