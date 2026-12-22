@@ -245,10 +245,35 @@ export interface BatchOverrideRequest {
   note?: string | null;
 }
 
+export interface SponsorCoverageRow {
+  sponsor: string;
+  approved: number;
+  pending: number;
+  rejected: number;
+  total: number;
+  missing: boolean;
+}
+
+export interface ExportPrivacySummary {
+  sessions: number;
+  confirmed_excluded: number;
+  unresolved_candidates: number;
+  unresolved_photo_ids: string[];
+  unprocessed_people: number;
+}
+
+export interface ExportReadiness {
+  run_id: string;
+  coverage: SponsorCoverageRow[];
+  missing_count: number;
+  privacy: ExportPrivacySummary;
+}
+
 export interface ExportRequest {
   export_dir: string;
   link_mode: ExportLinkMode;
   include_needs_review: boolean;
+  hold_unresolved_takedowns?: boolean;
 }
 
 export interface ExportResponse {
@@ -257,6 +282,7 @@ export interface ExportResponse {
   links_created: number;
   auto_count: number;
   review_count: number;
+  held_unresolved?: number;
 }
 
 export interface ReviewStudioProps {

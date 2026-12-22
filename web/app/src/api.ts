@@ -3,6 +3,7 @@ import type {
   CreateRunRequest,
   DraftResponse,
   EventContextDraft,
+  ExportReadiness,
   ExportRequest,
   ExportResponse,
   HealthResponse,
@@ -219,6 +220,14 @@ export function saveBatchOverrides(
       body: JSON.stringify(req),
     },
   );
+}
+
+export function getExportReadiness(runId: string): Promise<ExportReadiness> {
+  return requestJson<ExportReadiness>(`/api/runs/${encodeURIComponent(runId)}/export-readiness`);
+}
+
+export function coverageCsvUrl(runId: string): string {
+  return `/api/runs/${encodeURIComponent(runId)}/coverage.csv`;
 }
 
 export function exportRun(runId: string, req: ExportRequest): Promise<ExportResponse> {

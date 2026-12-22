@@ -507,6 +507,63 @@ dialog.review-export {
   gap: 12px 24px;
 }
 .review-export-body legend { padding-bottom: 8px; }
+.review-coverage-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.review-coverage {
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+.review-coverage a {
+  color: var(--text-primary);
+  text-underline-offset: 3px;
+}
+.review-coverage summary { padding-top: 4px; color: var(--text-secondary); }
+.review-coverage summary:hover { color: var(--text-primary); }
+.review-coverage-table {
+  max-height: min(220px, 32dvh);
+  overflow: auto;
+  margin-top: 6px;
+}
+.review-coverage table {
+  width: 100%;
+  border-spacing: 0;
+  text-align: right;
+}
+.review-coverage :is(th, td) {
+  padding: 5px 4px;
+  font-weight: 400;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.review-coverage th:first-child { text-align: left; padding-left: 0; }
+.review-coverage :is(th, td):not(:first-child) { white-space: nowrap; }
+.review-coverage thead th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+.review-export-privacy {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+.review-export-privacy dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  font-size: var(--text-sm);
+}
+.review-export-privacy dt { color: var(--text-secondary); }
+.review-export-privacy dd { text-align: right; }
 .review-export-summary {
   display: grid;
   gap: 4px;

@@ -486,6 +486,94 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(self.client.get(url).json()["review_count"], 0)
         self.assertEqual(path.read_bytes(), before)
 
+    def takedown_session(self, decisions, *, status="complete", source_kind="run", run_id="demo"):
+        root, session = server.takedown.new_session(server.RUNS, "Pat")
+        session.update(source_kind=source_kind, run_id=run_id, status=status,
+                       references=[dict(ref_id=str(i), filename=f"{i}.jpg", faces=[]) for i in range(2)],
+                       matches=[dict(photo_id=pid, decision=decision) for pid, decision in decisions.items()])
+        server._write_json(root / "session.json", session)
+        return root / "session.json"
+
+    def test_export_readiness_uses_effective_folders_and_tiers(self):
+        path = self.fixture()
+        data = json.loads(path.read_text())
+        data["sponsors"] = ["Zulu", "First", "acme"]
+        path.write_text(json.dumps(data))
+        url = "/api/runs/demo"
+        self.client.put(url + "/overrides/a", json=dict(decision="needs_review", folder="Every sponsor"))
+        self.client.put(url + "/overrides/b", json=dict(decision="approved", folder="Beta"))
+        response = self.client.get(url + "/export-readiness")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), dict(
+            run_id="demo", missing_count=3,
+            coverage=[
+                dict(sponsor="acme", approved=0, pending=0, rejected=0, total=0, missing=True),
+                dict(sponsor="First", approved=0, pending=1, rejected=1, total=2, missing=True),
+                dict(sponsor="Zulu", approved=0, pending=0, rejected=0, total=0, missing=True),
+                dict(sponsor="Beta", approved=1, pending=0, rejected=0, total=1, missing=False),
+                dict(sponsor="Every sponsor", approved=0, pending=1, rejected=0, total=1, missing=False),
+            ],
+            privacy=dict(sessions=0, confirmed_excluded=0, unresolved_candidates=0,
+                         unresolved_photo_ids=[], unprocessed_people=0),
+        ))
+
+    def test_export_readiness_deduplicates_run_takedowns_without_changing_sessions(self):
+        self.fixture()
+        url = "/api/runs/demo"
+        for pid, note in (("a", "Photo release takedown"), ("d", "Photo release takedown (Pat)"),
+                          ("b", "Out of focus")):
+            self.client.put(url + "/overrides/" + pid, json=dict(decision="rejected", note=note))
+        privacy = self.client.get(url + "/export-readiness").json()["privacy"]
+        self.assertEqual(privacy["confirmed_excluded"], 2)
+        self.takedown_session({"a": "flagged", "c": "pending", "b": "pending"})
+        self.takedown_session({"a": "flagged", "b": "pending", "c": "flagged", "d": "dismissed"})
+        self.takedown_session({}, status="failed")
+        scanning = self.takedown_session({}, status="scanning")
+        before = scanning.read_bytes()
+        self.takedown_session({"d": "pending"}, run_id="other")
+        self.takedown_session({"b": "flagged"}, source_kind="album")
+        response = self.client.get(url + "/export-readiness")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["privacy"], dict(
+            sessions=4, confirmed_excluded=3, unresolved_candidates=2,
+            unresolved_photo_ids=["b", "c"], unprocessed_people=2,
+        ))
+        self.assertEqual(scanning.read_bytes(), before)
+
+    def test_coverage_csv_download(self):
+        path = self.fixture()
+        data = json.loads(path.read_text())
+        data["sponsors"] = ['Café, "Inc."', "Every sponsor"]
+        path.write_text(json.dumps(data))
+        response = self.client.get("/api/runs/demo/coverage.csv")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["content-type"], "text/csv; charset=utf-8")
+        self.assertEqual(response.headers["content-disposition"], 'attachment; filename="kestrel-coverage-demo.csv"')
+        self.assertEqual(response.text, 'Sponsor,Approved,Pending,Rejected,Total,Status\r\n'
+                                        '"Café, ""Inc.""",0,0,0,0,missing\r\n'
+                                        'Every sponsor,0,0,0,0,shared\r\n'
+                                        'First,1,2,1,4,ok\r\n')
+
+    def test_export_holds_only_unresolved_photos_otherwise_included(self):
+        self.fixture()
+        self.takedown_session({"a": "pending", "b": "pending", "c": "dismissed", "d": "pending"})
+        self.takedown_session({"a": "pending"})
+        self.takedown_session({"c": "pending"}, run_id="other")
+        for hold, include, held, expected in ((False, True, 0, ["a", "b", "c"]),
+                                               (True, True, 2, ["c"]), (True, False, 1, [])):
+            with self.subTest(hold=hold, include=include):
+                dest = self.temp / f"export-{hold}-{include}"
+                request = dict(export_dir=str(dest), link_mode="symlink", include_needs_review=include)
+                if hold:
+                    request["hold_unresolved_takedowns"] = True
+                response = self.client.post("/api/runs/demo/export", json=request)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["held_unresolved"], held)
+                exported = json.loads((dest / "manifest.json").read_text())
+                photos = exported["auto_attributed"] + exported["needs_review"]
+                self.assertEqual([row["id"] for row in photos], expected)
+                self.assertEqual(response.json()["links_created"], 2 * len(expected))
+
     def test_export_merges_relocated_paths_and_filters_tiers(self):
         path = self.fixture()
         data = json.loads(path.read_text())
@@ -504,7 +592,7 @@ class StudioTests(unittest.TestCase):
                 out = self.client.post(url + "/export", json=request)
                 self.assertEqual(out.status_code, 200, out.text)
                 self.assertEqual(out.json(), dict(export_dir=str(dest.resolve()), link_mode="symlink",
-                                                  auto_count=1, review_count=int(include),
+                                                  auto_count=1, review_count=int(include), held_unresolved=0,
                                                   links_created=3 if include else 1))
                 self.assertEqual(self.client.post(url + "/export", json=request).status_code, 400)
                 self.assertEqual([p.name for p in (dest / "auto_attributed").iterdir()], ["New"])

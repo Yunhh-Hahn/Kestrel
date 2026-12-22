@@ -1,6 +1,6 @@
 # Kestrel
 
-A local Mac app for sorting event photos by sponsor and handling takedowns, with a browser UI or a headless CLI.
+Turn thousands of event photos into sponsor-ready folders. Review uncertain matches and handle attendee opt-outs, entirely on your Mac.
 
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-48484A?style=flat-square)
 ![100% Local](https://img.shields.io/badge/100%25%20Local-396859?style=flat-square)
@@ -8,12 +8,30 @@ A local Mac app for sorting event photos by sponsor and handling takedowns, with
 ![Kestrel Setup with album selection, sponsor references, and local models](docs/assets/kestrel-setup.png)
 ![Kestrel Takedown with a multi-person queue and face matches](docs/assets/kestrel-takedown.png)
 
+## Workflow
+
+Import -> Match sponsors -> Review -> Apply opt-outs -> Export
+
+Sample output
+
+```text
+sorted/
+├── Acme/
+│   └── IMG_1042.jpg
+├── Northstar/
+│   └── IMG_2180.jpg
+├── Every sponsor/
+│   └── IMG_3124.jpg
+└── coverage.csv
+```
+
 ## What it does
 
 - Sorts albums into sponsor and vendor folders. Choose **Symlink** to keep originals untouched without duplicating photos.
 - Uses Qwen3.5-4B, SigLIP2, and Apple Vision OCR to spot logos, branded food and merch, stage shots, and workshop photos.
 - Groups bursts in the review studio. Zoom and pan in the lightbox, then press `K` to keep, `R` to reject, or `Esc` to go back.
 - **Takedown** uses face matching to find photos of attendees who opted out. Queue multiple people and quarantine confirmed matches with the option to undo.
+- Before export, check sponsor coverage in `coverage.csv` and hold back photos with unresolved opt-out matches for privacy.
 - Runs 100% locally on `127.0.0.1`. Nothing leaves your Mac.
 
 ## Performance

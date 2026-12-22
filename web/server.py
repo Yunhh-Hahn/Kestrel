@@ -1,11 +1,12 @@
 """Local Kestrel studio. Run with .venv/bin/python -m web.server."""
 
-from collections import Counter
+from collections import Counter, defaultdict
+import csv
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache, partial
 import hashlib
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -64,6 +65,7 @@ ASSET = re.compile(r"[a-z0-9-]+-([a-f0-9]{64})\.png")
 MEDIA_SUFFIXES = intake.PHOTO_SUFFIXES | {".heif", ".tif", ".tiff", ".bmp"}
 TIERS = ("auto_attributed", "needs_review", "rejected")
 DECISIONS = {"approved": "auto_attributed", "needs_review": "needs_review", "rejected": "rejected"}
+TAKEDOWN_NOTE = "Photo release takedown"
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
@@ -136,6 +138,7 @@ class Export(BaseModel):
     export_dir: str
     link_mode: Literal["clone", "symlink"]
     include_needs_review: bool
+    hold_unresolved_takedowns: bool = False
 
 
 class TakedownScanRequest(BaseModel):
@@ -623,6 +626,54 @@ def save_batch(run_id: str, edit: BatchOverride):
     return {"updated": len(ids)}
 
 
+def _sponsor_coverage(data, rows, overrides):
+    counts = defaultdict(Counter)
+    for sponsor in data.get("sponsors", []):
+        name = sponsor["name"] if isinstance(sponsor, dict) else sponsor
+        counts[name] = Counter()
+    for pid, row in rows.items():
+        override = overrides.get(pid)
+        folder, _ = _effective_labels(row, override)
+        counts[folder][_effective_tier(row, override)] += 1
+
+    coverage = []
+    for sponsor, tiers in counts.items():
+        approved = tiers["auto_attributed"]
+        coverage.append(dict(sponsor=sponsor, approved=approved, pending=tiers["needs_review"],
+                             rejected=tiers["rejected"], total=tiers.total(),
+                             missing=sponsor != "Every sponsor" and approved == 0))
+    return sorted(coverage, key=lambda item: (not item["missing"], item["sponsor"].casefold()))
+
+
+def _export_readiness(run, data, rows, overrides):
+    coverage = _sponsor_coverage(data, rows, overrides)
+    missing_count = sum(item["missing"] for item in coverage)
+    return coverage, missing_count, _takedown_privacy(run, rows, overrides)
+
+
+@app.get("/api/runs/{run_id}/export-readiness")
+def export_readiness(run_id: str):
+    run = _run(run_id)
+    data, rows = _manifest(run)
+    coverage, missing_count, privacy = _export_readiness(run, data, rows, _overrides(run))
+    return dict(run_id=run_id, coverage=coverage, missing_count=missing_count, privacy=privacy)
+
+
+@app.get("/api/runs/{run_id}/coverage.csv")
+def coverage_csv(run_id: str):
+    run = _run(run_id)
+    data, rows = _manifest(run)
+    out = StringIO(newline="")
+    writer = csv.writer(out)
+    writer.writerow(["Sponsor", "Approved", "Pending", "Rejected", "Total", "Status"])
+    for item in _sponsor_coverage(data, rows, _overrides(run)):
+        sponsor = item["sponsor"]
+        status = "shared" if sponsor == "Every sponsor" else "missing" if item["missing"] else "ok"
+        writer.writerow([sponsor, item["approved"], item["pending"], item["rejected"], item["total"], status])
+    return Response(out.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="kestrel-coverage-{run_id}.csv"'})
+
+
 def _publish_export(staged, target):
     # macOS rename(2) may overwrite an empty directory created during export.
     if sys.platform == "darwin":
@@ -653,11 +704,19 @@ def export_run(run_id: str, request: Export):
     except (RuntimeError, ValueError, OSError) as exc:
         raise HTTPException(400, "Invalid export directory.") from exc
     _, excluded = _sponsor_policy(run)
+    unresolved = set()
+    held_unresolved = 0
+    if request.hold_unresolved_takedowns:
+        privacy = _takedown_privacy(run, rows, overrides)
+        unresolved = set(privacy["unresolved_photo_ids"])
     merged = dict(data, auto_attributed=[], needs_review=[], rejected=[], invalid=[])
     for pid, row in rows.items():
         override = overrides.get(pid)
         tier = _effective_tier(row, override)
         if tier == "rejected" or (tier == "needs_review" and not request.include_needs_review):
+            continue
+        if pid in unresolved:
+            held_unresolved += 1
             continue
         folder, primary = _effective_labels(row, override)
         _check_sponsors(excluded, folder, primary)
@@ -687,7 +746,7 @@ def export_run(run_id: str, request: Export):
             _publish_export(staged, target)
     except (OSError, ValueError, RuntimeError) as exc:
         raise HTTPException(400, f"Cannot export folders. {exc}") from exc
-    return dict(export_dir=str(target), link_mode=mode, links_created=links,
+    return dict(export_dir=str(target), link_mode=mode, links_created=links, held_unresolved=held_unresolved,
                 auto_count=len(merged["auto_attributed"]), review_count=len(merged["needs_review"]))
 
 
@@ -1122,7 +1181,16 @@ def _save_session(root, session):
     return takedown.public_session(session)
 
 
-def _session(session_id, *, edit=False):
+def _session_roots():
+    base = RUNS / ".takedown"
+    if RUNS.is_symlink() or base.is_symlink() or not base.is_dir():
+        return
+    for root in base.iterdir():
+        if takedown.SESSION_ID.fullmatch(root.name) and not root.is_symlink():
+            yield root
+
+
+def _read_session(session_id):
     root = takedown.session_dir(RUNS, session_id)
     file = root / "session.json"
     session = _read_json(file) if file.is_file() else None
@@ -1131,12 +1199,51 @@ def _session(session_id, *, edit=False):
             or not isinstance(session.get("_photos"), dict)
             or not isinstance(session["matches"], list) or not isinstance(session["references"], list)):
         raise HTTPException(404, "Unknown takedown session")
+    return root, session
+
+
+def _session(session_id, *, edit=False):
+    root, session = _read_session(session_id)
     if edit and _scanning == session_id:
         raise HTTPException(409, "Wait for the scan to finish.")
     if session["status"] == "scanning" and _scanning != session_id:
         session.update(status="failed", error="Scan interrupted. Start another scan.")
         _save_session(root, session)
     return root, session
+
+
+def _takedown_privacy(run, rows, overrides):
+    confirmed = set()
+    for pid, override in overrides.items():
+        if pid not in rows or override["decision"] != "rejected":
+            continue
+        note = override.get("note") or ""
+        if note == TAKEDOWN_NOTE or (note.startswith(TAKEDOWN_NOTE + " (") and note.endswith(")")):
+            confirmed.add(pid)
+
+    unresolved = set()
+    sessions = unprocessed = 0
+    with _takedown_lock:
+        for root in _session_roots():
+            try:
+                _, session = _read_session(root.name)
+            except (HTTPException, OSError):
+                continue
+            if session["source_kind"] != "run" or session["run_id"] != run.run_id:
+                continue
+            sessions += 1
+            # A session represents one person, even when it has multiple reference images.
+            if session["status"] != "complete":
+                unprocessed += 1
+            for match in session["matches"]:
+                if not isinstance(match, dict) or not isinstance(match.get("photo_id"), str):
+                    continue
+                if match.get("decision") == "flagged":
+                    confirmed.add(match["photo_id"])
+                elif match.get("decision") == "pending":
+                    unresolved.add(match["photo_id"])
+    return dict(sessions=sessions, confirmed_excluded=len(confirmed), unresolved_candidates=len(unresolved),
+                unresolved_photo_ids=sorted(unresolved), unprocessed_people=unprocessed)
 
 
 @app.post("/api/takedown/sessions")
@@ -1147,13 +1254,8 @@ def create_takedown_session(person_label: str = Body("", embed=True)):
 @app.get("/api/takedown/sessions")
 def list_takedown_sessions():
     with _takedown_lock:
-        base = RUNS / ".takedown"
-        if RUNS.is_symlink() or base.is_symlink() or not base.is_dir():
-            return []
         sessions = []
-        for root in base.iterdir():
-            if not takedown.SESSION_ID.fullmatch(root.name) or root.is_symlink():
-                continue
+        for root in _session_roots():
             try:
                 mtime = root.stat().st_mtime_ns
                 _, session = _session(root.name)
@@ -1325,7 +1427,7 @@ def _exclude_flagged(run_id, flagged, batch):
     _, rows = _manifest(run)
     edits = {}
     for item in flagged.values():
-        note = "Photo release takedown"
+        note = TAKEDOWN_NOTE
         if batch:
             note += f" ({item.labels})"
         for match in item.matches:
