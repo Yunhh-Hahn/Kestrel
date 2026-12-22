@@ -71,7 +71,7 @@ python scripts/sponsor_album_pipeline.py ~/Pictures/Event \
 
 ## Models & licenses
 
-Kestrel itself is licensed under the [MIT + NO CLAUDE Non-Commercial License (MITNC-1.0-NC)](LICENSE) (non-commercial and research use only; excludes Anthropic/Claude).
+Kestrel itself is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
 
 - **Qwen3.5-4B** (`mlx-community/Qwen3.5-4B-MLX-4bit`, Apache-2.0) + Kestrel fine-tune adapter (auto-downloaded from Release `v1.0` in **Setup**)
 - **SigLIP2** (`google/siglip2-base-patch16-224`, Apache-2.0)
