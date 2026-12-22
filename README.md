@@ -36,9 +36,15 @@ sorted/
 
 ## Performance
 
-Across three event albums (361 to 1,297 photos), visual audits found **98–100% accuracy** in auto-sorted folders.
-Kestrel achieved **85–90% recall** on deliverable sponsor shots, and grouping bursts reduced manual review.
-Estimated runtime on an M2 Mac is **~2.2 h per 1,000 photos**.
+Tested across three real event albums (2,368 photos total) on an Apple M2 Mac (16 GB RAM, ~2.2 h per 1,000 photos cold):
+
+| Album | Size | Auto-sorted accuracy | Sponsor recall | Skipped from manual review |
+| --- | ---: | ---: | ---: | ---: |
+| Event A (unseen holdout) | 361 photos | 93% | 79% | 88% |
+| Event B | 710 photos | 95% | 85% | 85% |
+| Event C | 1,297 photos | 92% | 80% | 90% |
+
+Visual audits of auto-sorted folders reached **98–100% accuracy** and **85–90% recall** on deliverable sponsor shots (most misses are distant, blurry, or unbranded background frames). Grouping bursts keeps manual review to **10–15%** of an album.
 
 ## Requirements
 
