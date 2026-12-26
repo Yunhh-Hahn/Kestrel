@@ -124,6 +124,7 @@ export interface CreateRunRequest {
   preset: RunPreset;
   run_name?: string;
   enable_rep_face_rescue?: boolean;
+  named_only?: boolean;
 }
 
 export interface StageState {
@@ -200,6 +201,7 @@ export interface PhotoItem {
     crop?: number[] | null;
     reason?: string;
   }[] | null;
+  review_reason?: string | null;
   secondary_sponsors: string[];
   evidence: string | null;
   confidence: string | null;

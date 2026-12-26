@@ -655,34 +655,38 @@ function SponsorTable({ rows, kind, upload, uploadDisabled, onChange }: SponsorT
 
 const presets = [
   {
+    id: 'fast_named',
+    title: 'Fast',
+    description: 'Checks the top 17%, then strong sponsor signals up to 35%. Keeps up to 30 top skipped photos for quick skimming.',
+  },
+  {
     id: 'balanced',
-    title: 'Standard (Recommended)',
-    description: 'Checks the top 17% first, then follows strong sponsor signals. Verifies product matches and uses details from the photo and nearby shots to suggest Review folders. Includes shared event merch.',
+    title: 'Balanced (Recommended)',
+    description: 'Checks the top 25%, then strong sponsor signals up to 52%. Company unresolved holds only genuine uncertain photos.',
   },
   {
     id: 'high_recall',
-    title: 'Thorough (High recall)',
-    description: 'Uses a wider shortlist (65%) and runs Qwen3.5-9B verification if installed.',
-  },
-  {
-    id: 'fast_named',
-    title: 'Sponsors only (Skip shared merch)',
-    description: 'Sorts named sponsors and food vendors. Skips shared shirts, totes and sponsor walls.',
+    title: 'High Recall (Overnight)',
+    description: 'Checks the full 52% shortlist with no early stopping for maximum sponsor recovery.',
   },
 ] as const;
 
-function Presets({ value, onChange, lint, enableRepFaceRescue, onRepFaceRescueChange }: {
+function Presets({
+  value, onChange, lint, enableRepFaceRescue, onRepFaceRescueChange, namedOnly, onNamedOnlyChange,
+}: {
   value: RunPreset;
   onChange: (value: RunPreset) => void;
   lint?: LintResponse;
   enableRepFaceRescue: boolean;
   onRepFaceRescueChange: (enabled: boolean) => void;
+  namedOnly: boolean;
+  onNamedOnlyChange: (enabled: boolean) => void;
 }) {
   const rates = lint?.preset_rates_hours_per_1k;
   const hours = {
-    balanced: (rates?.balanced ?? 1.0).toFixed(1),
-    high_recall: lint?.low_power_mode && rates ? rates.high_recall.toFixed(1) : '2.8–3.3',
-    fast_named: (rates?.fast_named ?? 2.0).toFixed(1),
+    fast_named: (rates?.fast_named ?? 0.7).toFixed(1),
+    balanced: (rates?.balanced ?? 0.9).toFixed(1),
+    high_recall: (rates?.high_recall ?? 1.5).toFixed(1),
   };
 
   return (
@@ -713,8 +717,21 @@ function Presets({ value, onChange, lint, enableRepFaceRescue, onRepFaceRescueCh
         <span>
           Match sponsor reps in talks &amp; workshops
           <span className="studio-hint">
-            Use only with signed consent. Finds repeat appearances in stage and workshop shots.
-            {value === 'balanced' && enableRepFaceRescue && ' Standard double-checks suggestions that rely on faces alone before adding a sponsor name in Review.'}
+            Finds repeat sponsor appearances in stage and workshop shots. Face-only matches stay in Review.
+          </span>
+        </span>
+      </label>
+      <label className="setup-rep-matching" htmlFor="named-only">
+        <input
+          id="named-only"
+          type="checkbox"
+          checked={namedOnly}
+          onChange={(e) => onNamedOnlyChange(e.target.checked)}
+        />
+        <span>
+          Skip shared event merch (shirts, totes, sponsor walls)
+          <span className="studio-hint">
+            Omits the Every sponsor folder from outputs. Does not shorten runtime.
           </span>
         </span>
       </label>
@@ -989,6 +1006,7 @@ export function SetupWizard({
   const [fields, setFields] = useState(initialFields);
   const [preset, setPreset] = useState<RunPreset>('balanced');
   const [enableRepFaceRescue, setEnableRepFaceRescue] = useState(true);
+  const [namedOnly, setNamedOnly] = useState(false);
   const [busy, setBusy] = useState<ImportAction | null>(null);
   const [pickingFolder, setPickingFolder] = useState(false);
   const [folderError, setFolderError] = useState('');
@@ -1025,7 +1043,12 @@ export function SetupWizard({
     setLaunching(true);
     setLaunchError('');
     try {
-      onLaunch(await createRun({ draft, preset, enable_rep_face_rescue: enableRepFaceRescue }));
+      onLaunch(await createRun({
+        draft,
+        preset,
+        enable_rep_face_rescue: enableRepFaceRescue,
+        named_only: namedOnly,
+      }));
     } catch (reason) {
       setLaunchError('Could not launch the run. ' + errorMessage(reason));
     } finally {
@@ -1084,6 +1107,8 @@ export function SetupWizard({
             lint={lint}
             enableRepFaceRescue={enableRepFaceRescue}
             onRepFaceRescueChange={setEnableRepFaceRescue}
+            namedOnly={namedOnly}
+            onNamedOnlyChange={setNamedOnly}
           />
           <AdvancedRules fields={fields} update={update} />
         </fieldset>

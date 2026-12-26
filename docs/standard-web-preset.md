@@ -1,34 +1,35 @@
 # Kestrel — Clean Standard Preset Specification
 
-This document describes the cleaned default Standard (`balanced`) preset as of December 26, 2026. Overfit post-Stage-3 patches (`review_unified.py`, `review_model.json`, `review_evidence.py`, `review_neighbors`, executive heuristic) were removed. Same-camera burst recovery (`recover_bursts`) is built directly into Stage 3.
+This document describes the cleaned 3-mode preset contract (**Fast**, **Balanced**, **High Recall**) as of December 27, 2026. Overfit post-Stage-3 patches, broken `prewarm_ocr_vlm_cache`, dead `_order_protected_head_evidence_first`, and speculative `--early-none-margin` were removed.
 
-## 1. Pipeline configuration
+## 1. Three-mode preset contract
 
-| Component | Standard default |
+Shared by all 3 modes: Qwen3.5-4B MLX 4-bit, ORPO v2 LoRA (`0.5`), `--enum-escape`, `--fusion-mode meta` (`t_auto = 0.73`, `t_review = 0.22`), `product_z_review` (`z >= 3.0`, `cos >= 0.65`, honoring `blocked` rejections), non-destructive `also_check` chips (including on `Every sponsor` rows), burst recovery (`recover_bursts`), and the face-matching toggle. **"Skip shared event merch (`--named-only`)"** is an independent checkbox because it saves zero compute.
+
+| Mode | CLI ID | Exact mode flags | Planning rate (`h/1k`) | Behavior |
+|---|---|---|---:|---|
+| **Fast** | `fast_named` | `--prioritize-ready --ready-head-percent 17 --shortlist-fraction 0.35 --sponsor-yield --auto-rescue-fraction 0 --max-unresolved-fraction 0.03` | **0.7** (~42 min/1k) | Judges top 17%, then strong evidence to 35%; keeps up to `min(30, max(15, 3%))` skipped photos for skimming. |
+| **Balanced (default)** | `balanced` | `--prioritize-ready --ready-head-percent 25 --shortlist-fraction 0.52 --sponsor-yield --recheck-deferred --max-unresolved-fraction 0` | **0.9** (~54 min/1k) | Judges top 25%, then strong evidence to 52%; `Company unresolved` holds only genuine `vlm_uncertain` photos (`0–3`/album). |
+| **High Recall (overnight)** | `high_recall` | `--shortlist-fraction 0.52 --no-adaptive-stop --max-unresolved-fraction 0` | **1.5** (~90 min/1k) | Judges the full 52% shortlist with no early stopping and no automatic 9B escalation. |
+
+## 2. Core pipeline configuration
+
+| Component | Default |
 |---|---|
 | Visual encoder | SigLIP2 Base/16, FP16 Core ML with MPS fallback |
 | OCR | Apple Vision, 2,400 px, upright-first with rotation fallback |
-| Ranking | CombMNZ-weighted reciprocal rank fusion |
-| Shortlist ceiling | 52% |
-| Protected portion | 17% of album (`--prioritize-ready --ready-head-percent 17`) |
-| Yield stopping | Per-sponsor tail deferral (`--sponsor-yield`); global `adaptive_stop` disabled when `prioritize_ready` is active |
-| VLM | Qwen3.5-4B MLX 4-bit |
-| LoRA | ORPO v2, strength 0.5 |
-| Output | 192 tokens, evidence retained, `--enum-escape` |
-| 9B escalation | Disabled |
-| Exemplar rescue | 3%, maximum 8 per sponsor; bank built from anchor `evidence_crop` tiles only (legacy callers unchanged) |
-| Protected head ordering | Direct-evidence photos (`OCR`, `product`, `shared`, or `visual_z >= 2.0`) run first inside protected head; tail order untouched |
-| Stage 1 OCR GPU prewarm | Enabled when Core ML + attribution model/cache + RAM >= 12 GB (opt-out via `--no-ocr-prewarm`); `prewarmed: True` entries never override fast-track |
-| Product-Z Review routing | Enabled in Stage 3 (`z >= 3.0`, `cos >= 0.65`, per-ref cap; opt-out via `--no-product-z-review`). Never mutates Ready or named Review |
-| Multi-sponsor `also_check` | Non-destructive UI suggestion chips on named Ready/Review photos (`z >= 3.0` or VLM-secondary `z >= 2.5`, `cos >= 0.65`) |
-| Speculative early `none` exit | Opt-in only via `--early-none-margin` (default off; empirical probe showed overlapping margins `pos >= +0.250` vs `neg [-3.125, +0.250]`) |
-| Deferred rechecks | 1.5% (`--recheck-deferred`), 3-match fallback; web product uploads now emit `visually_verified: true` |
-| InsightFace | Enabled (`--enable-rep-face-rescue`) |
-| Stage 3 fusion | 12-feature pooled logistic regression (`t_auto = 0.73`, `t_review = 0.22`) |
+| Ranking | CombMNZ-weighted reciprocal rank fusion; queue expands if protected photos exceed requested fraction |
+| VLM | Qwen3.5-4B MLX 4-bit, ORPO v2 (`0.5`), 192 tokens, `--enum-escape` |
+| Exemplar rescue | 3%, max 8 per sponsor; bank built from anchor `evidence_crop` tiles; `shared_reserve_fraction = 0` when `sponsor_yield` is active |
+| Deferred rechecks | 1.5% (`--recheck-deferred`), 3-match fallback (decoupled from `review_buffer`) |
+| InsightFace | Enabled (`--enable-rep-face-rescue`); cannot override a confirmed `Every sponsor` grid |
+| Stage 3 fusion | 12-feature pooled logistic regression (`t_auto = 0.73`, `t_review = 0.22`); secondary-only marks excluded from primary folder (except `route == 'uncertain'`); 3+ equal primaries preserved |
 | `Every sponsor` Ready guard | Requires Stage 1 `shared_hits` to enter Ready |
 | Face anchor diversity | `min_anchor_appearances = 3`, `min_distinct_anchors = 2` (collapses `<=15 s` bursts with cosine `>=0.70` and near-duplicates `>=0.90`) |
+| Product-Z Review routing | Enabled (`z >= 3.0`, `cos >= 0.65`, per-ref cap, honors `blocked` rejections) |
+| Multi-sponsor `also_check` | Non-destructive UI chips on named and `Every sponsor` rows |
 | Burst recovery | Built into Stage 3 (`recover_bursts`), opt-out via `--no-review-bursts` |
-| `Company unresolved` cap | `--max-unresolved-fraction 0.05` (minimum 15, ranked by `stage1_rank`) |
+| Burst folder assignment | UI assigns a chosen folder across the entire grouped burst |
 | Product contradiction OCR | Off by default, opt-in via `--product-check` |
 
 ## 2. Measured true-cold performance (4 albums, 3,267 photos)

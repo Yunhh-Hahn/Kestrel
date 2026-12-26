@@ -110,6 +110,7 @@ class CreateRun(BaseModel):
     preset: Preset = "balanced"
     run_name: str | None = None
     enable_rep_face_rescue: bool = True
+    named_only: bool = False
 
 
 class Extract(BaseModel):
@@ -269,7 +270,8 @@ def _write_galleries(root, references):
             # Only derive relative paths from the draft assets verified by _gallery.
             products.append(dict(ref, file=os.path.relpath(ref["file"], root)))
         elif ref["kind"] == "headshot":
-            headshots.append({"name": ref["name"], "file": ref["file"], "sha256": ref["sha256"]})
+            headshots.append({"name": ref["name"], "file": ref["file"],
+                              "sha256": ref["sha256"], "source_sha256": ref["source_sha256"]})
         else:
             main.append(ref)
     _write_json(root / "gallery.json", {"references": main})
@@ -558,7 +560,8 @@ def _photo_item(run_id, row, override):
     folder, sponsors = _effective_labels(row, override)
     query = urlencode(dict(run_id=run_id, photo_id=pid))
     optional = ("stage1_rank", "crop_source", "route", "folder", "evidence", "confidence",
-                "meta_prob", "meta_source", "rep_face_sim", "vgr_candidate", "product_warning", "also_check")
+                "meta_prob", "meta_source", "rep_face_sim", "vgr_candidate", "product_warning",
+                "also_check", "review_reason")
     flags = ("corroborated", "exemplar_promoted", "override_used", "host_guard_triggered",
              "off_list_rejected", "vgr_used", "escalated")
     anchors = row.get("rep_face_anchors")
@@ -1035,7 +1038,8 @@ def extract_qwen(request: Extract):
             _extracting = False
 
 
-def _pipeline_argv(run, album, model, preset, references, enable_rep_face_rescue: bool = True):
+def _pipeline_argv(run, album, model, preset, references, enable_rep_face_rescue: bool = True,
+                   named_only: bool = False):
     cache = RUNS / ".cache"
     argv = [sys.executable, str(REPO_ROOT / "scripts/sponsor_album_pipeline.py"), str(album),
             "--gallery", str(run.root / "gallery.json"), "--context", str(run.root / "context.json"),
@@ -1049,15 +1053,15 @@ def _pipeline_argv(run, album, model, preset, references, enable_rep_face_rescue
         argv += ["--lora-adapter", str(ADAPTER), "--lora-alpha", "0.5"]
     has_headshots = any(ref["kind"] == "headshot" for ref in references)
     match_reps = enable_rep_face_rescue or has_headshots
-    if preset == "balanced":
-        # Protect the first 17% within the normal 52% ceiling. Keep later evidence, rescues and Stage 3 bursts.
-        argv += ["--prioritize-ready", "--ready-head-percent", "17", "--sponsor-yield",
-                 "--recheck-deferred"]
+    if preset == "fast_named":
+        argv += ["--prioritize-ready", "--ready-head-percent", "17", "--shortlist-fraction", "0.35",
+                 "--sponsor-yield", "--auto-rescue-fraction", "0", "--max-unresolved-fraction", "0.03"]
+    elif preset == "balanced":
+        argv += ["--prioritize-ready", "--ready-head-percent", "25", "--shortlist-fraction", "0.52",
+                 "--sponsor-yield", "--recheck-deferred", "--max-unresolved-fraction", "0"]
     elif preset == "high_recall":
-        argv += ["--review-fraction", "0.5", "--shortlist-fraction", "0.65"]
-        if qwen9b := _qwen9b_snapshot():
-            argv += ["--escalation-model", str(qwen9b), "--escalation-budget-seconds", "1800"]
-    elif preset == "fast_named":
+        argv += ["--shortlist-fraction", "0.52", "--no-adaptive-stop", "--max-unresolved-fraction", "0"]
+    if named_only:
         argv.append("--named-only")
     if has_headshots:
         argv += ["--rep-headshots", str(run.root / "rep-headshots.json")]
@@ -1139,7 +1143,8 @@ def create_run(request: CreateRun):
         _write_json(run.root / "context.json", context)
         _write_galleries(run.root, gallery["references"])
         argv = _pipeline_argv(run, album, model, request.preset, gallery["references"],
-                              enable_rep_face_rescue=request.enable_rep_face_rescue)
+                              enable_rep_face_rescue=request.enable_rep_face_rescue,
+                              named_only=request.named_only)
         meta = dict(event=context["event"], created_at=_timestamp(), preset=request.preset,
                     album_dir=str(album), album_size=check["photo_count"], status="running", argv=argv)
         try:

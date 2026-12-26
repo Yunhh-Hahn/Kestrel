@@ -164,7 +164,7 @@ def restore_recheck_reviews(stage1_dir, manifest, raw, buffer, context, nominati
     from stage3_unified_router import _assign_review_burst_stacks
     from stage2_sponsor_attribution import folder_counts
 
-    eligible = nominations.keys() & buffer.keys()
+    eligible = nominations.keys() & buffer.keys() if buffer else set(nominations.keys())
     if not eligible:
         return 0
     excluded = {name.casefold() for k in ('opt_out_sponsors', 'host_names', 'organizer_names')
@@ -190,7 +190,7 @@ def restore_recheck_reviews(stage1_dir, manifest, raw, buffer, context, nominati
                      previous_confidence=row.get('confidence'), previous_evidence=row.get('evidence'))
         item = dict(row, tier='needs_review', route='sponsor', confidence='low',
                     primary_sponsors=[], secondary_sponsors=[], meta_source='recheck_review',
-                    review_reason=buffer[i], review_evidence=trace)
+                    review_reason=buffer.get(i, 'recheck'), review_evidence=trace)
         # The product z-score and face cosine are independent, incomparable signals.
         # Keep both destinations when they differ, with just one Review decision.
         hints = []
@@ -233,7 +233,7 @@ def extend_review(stage1_dir, built, manifest, raw, buffer, fraction, reference,
     size = built['album_size']
     raw_reasons = {i: buffer[i] for i in pending if i in buffer}
     if max_unresolved_fraction is not None:
-        buf_cap = max(15, round(size * max_unresolved_fraction)) if max_unresolved_fraction > 0 else 0
+        buf_cap = min(30, max(15, round(size * max_unresolved_fraction))) if max_unresolved_fraction > 0 else 0
         kept_ids = sorted(raw_reasons, key=lambda i: pending[i].get('stage1_rank', 10**9))[:buf_cap]
         reasons = {i: raw_reasons[i] for i in kept_ids}
     else:

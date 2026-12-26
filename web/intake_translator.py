@@ -238,8 +238,8 @@ def lint_intake(album_dir: str | Path, context: dict, references: list[dict],
         report("info", "missing_logos", "No reference uploaded for " + ", ".join(missing),
                "Covered by OCR, VLM context, and e-means rescue only.")
     low_power = bool(detect_low_power_mode())
-    # Plan for an hour on the tested Mac. The 17% cold runs took 29–56 min/1k before final checks.
-    rates = {"balanced": 1.0, "high_recall": 3.3 if qwen9b_available else 2.8, "fast_named": 2.0}
+    # Rounded planning rates from cold 4-album benchmarks (Fast ~43, Balanced ~51–58, High Recall ~89 min/1k).
+    rates = dict(PRESET_RATES_HOURS_PER_1K)
     if low_power:
         rates = {name: rate * 2.5 for name, rate in rates.items()}
         report("warning", "low_power_mode", "Low Power Mode slows local inference.",
@@ -248,6 +248,13 @@ def lint_intake(album_dir: str | Path, context: dict, references: list[dict],
             "photo_count": count, "estimated_minutes": round(count * rates[preset] / 1000 * 60),
             "preset_rates_hours_per_1k": rates,
             "low_power_mode": low_power, "issues": issues}
+
+
+PRESET_RATES_HOURS_PER_1K = {
+    "fast_named": 0.7,
+    "balanced": 0.9,
+    "high_recall": 1.5,
+}
 
 
 class QwenExtraction(BaseModel):

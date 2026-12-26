@@ -242,9 +242,8 @@ def score_verified_product_z(
     Returns (hits_by_id, meta) where hits_by_id maps photo_id to a list of dicts:
     {'sponsor', 'z', 'cos', 'crop', 'variant'}. Never mutates Stage 1 rankings or Stage 3 fusion.
     """
-    import hashlib
+    from deferred_recheck import verified_products
     import json
-    from stage25_exemplar_rescue import load_crop_features
 
     start = time.monotonic()
     s1 = Path(stage1_dir)
@@ -254,30 +253,24 @@ def score_verified_product_z(
     if not pc_path.is_file() or not rk_path.is_file() or len(embeddings) < 30:
         return {}, {'refs': 0, 'candidates': 0, 'seconds': time.monotonic() - start}
 
-    mappings = cctx.get('product_mappings') or {}
-    allowed = set(cctx.get('sponsors') or []) - set(cctx.get('opt_out_sponsors') or [])
-    refs, owners, variants = [], [], []
-    for ref in json.loads(pc_path.read_text()).get('references', []):
-        brand = ref.get('product_brand')
-        if (ref.get('kind') != 'product' or not ref.get('visually_verified')
-                or ref.get('name') not in allowed
-                or (brand and mappings.get(brand) != ref['name'])):
-            continue
-        if any(ref.get(k) in embeddings for k in ('sha256', 'source_id', 'source_sha256')):
-            raise ValueError('Product reference overlaps album')
-        source = Path(ref['embedding_file'])
-        if hashlib.sha256(source.read_bytes()).hexdigest() != ref['embedding_sha256']:
-            raise ValueError('Changed product reference embedding')
-        refs.append(load_crop_features(source)[0])
-        owners.append(ref['name'])
-        variants.append(ref.get('variant') or '')
-
+    from stage25_exemplar_rescue import load_crop_features
+    refs, owners = verified_products(s1, embeddings, cctx)
     if not refs:
         return {}, {'refs': 0, 'candidates': 0, 'seconds': time.monotonic() - start}
+    # Load matching variant names in the same order for readable evidence strings.
+    mappings = cctx.get('product_mappings') or {}
+    allowed = set(cctx.get('sponsors') or []) - set(cctx.get('opt_out_sponsors') or [])
+    variants = [
+        ref.get('variant') or ''
+        for ref in json.loads(pc_path.read_text()).get('references', [])
+        if (ref.get('kind') == 'product' and ref.get('visually_verified')
+            and ref.get('name') in allowed
+            and (not ref.get('product_brand') or mappings.get(ref.get('product_brand')) == ref['name']))
+    ]
 
     rankings = json.loads(rk_path.read_text())
     boxes_by_id = {r['id']: r.get('boxes', []) for r in rankings.get('images', [])}
-    ids = [pid for pid in embeddings if pid in boxes_by_id or pid in embeddings]
+    ids = list(embeddings)
     gallery = np.stack(refs).astype(np.float32, copy=False).T  # (d, R)
 
     n_photos = len(ids)
@@ -356,15 +349,18 @@ def recover_product_z_review(
     cctx,
     *,
     hits_by_id=None,
+    blocked=None,
     z_threshold=3.0,
     cos_floor=0.65,
     max_per_ref=25,
 ):
     """Promote strong verified-product z-score hits strictly into Needs Review.
 
-    Never touches any auto_attributed (Ready) row or any already-named needs_review row.
+    Never touches any auto_attributed (Ready) row, any already-named needs_review row,
+    or any row in `blocked` (verifier/VGR/failed-recheck rejections).
     """
     start = time.monotonic()
+    blocked_ids = set(blocked or ())
     if hits_by_id is None:
         hits_by_id, meta = score_verified_product_z(
             stage1_dir, built, cctx,
@@ -389,7 +385,7 @@ def recover_product_z_review(
         return None
 
     for row in review:
-        if row.get('folder') not in (None, 'Company unresolved'):
+        if row['id'] in blocked_ids or row.get('folder') not in (None, 'Company unresolved'):
             continue
         hit = _top_hit(row['id'])
         if not hit:
@@ -417,6 +413,8 @@ def recover_product_z_review(
         named += 1
 
     for row in rejected:
+        if row['id'] in blocked_ids:
+            continue
         hit = _top_hit(row['id'])
         if not hit:
             continue
@@ -478,7 +476,7 @@ def attach_also_check_suggestions(
     for bucket in ('auto_attributed', 'needs_review'):
         for row in manifest.get(bucket, []):
             folder = row.get('folder')
-            if folder in (None, 'Company unresolved', 'Every sponsor'):
+            if folder in (None, 'Company unresolved'):
                 continue
             hits = product_z_hits_by_id.get(row['id']) or []
             if not hits:

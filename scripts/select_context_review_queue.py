@@ -77,8 +77,9 @@ def select(ranking, context, ocr, fraction):
     if len(ocr_ids) != len(set(ocr_ids)) or set(ocr_ids) != set(ids):
         raise ValueError('OCR IDs must match the album exactly')
     budget = math.floor(fraction * len(ids))
+    # Never fail logo-dense albums (>35% protected); expand the queue to keep all protected photos.
     if len(core) > budget:
-        raise ValueError(f'Budget {budget} cannot preserve {len(core)} protected photos')
+        budget = len(core)
     validate_context(context)
     entries = extract(context)
     if not entries:

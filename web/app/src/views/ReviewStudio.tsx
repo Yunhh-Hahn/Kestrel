@@ -32,7 +32,7 @@ function tierOf(photo: PhotoItem): Tier {
 }
 
 function foldersOf(photo: PhotoItem) {
-  if (photo.route === 'sponsor' && photo.effective_sponsors.length > 1) {
+  if ((photo.route === 'sponsor' || photo.route === 'rep_face_match') && photo.effective_sponsors.length > 1) {
     return [...new Set(photo.effective_sponsors)];
   }
   return [photo.effective_folder || 'Unassigned'];
@@ -201,7 +201,11 @@ function useReviewPhotos(manifest: ManifestResponse) {
     void save([photo], decision, false, folder);
   }, [save]);
 
-  function saveStack(frames: PhotoItem[], decision: TriageDecision) {
+  function saveStack(frames: PhotoItem[], decision: TriageDecision, folder?: string) {
+    if (folder !== undefined) {
+      void save(frames, decision, true, folder);
+      return;
+    }
     // The batch API accepts only one folder and note. Preserve per-frame corrections.
     const groups = new Map<string, PhotoItem[]>();
     for (const frame of frames) {
@@ -415,7 +419,11 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
   function assign(name: string) {
     const decision = active.override?.decision ??
       (active.effective_tier === 'auto_attributed' ? 'approved' : active.effective_tier);
-    savePhoto(active, decision, name);
+    if (grouped && frames.length > 1) {
+      saveStack(frames, decision, name);
+    } else {
+      savePhoto(active, decision, name);
+    }
   }
 
   const busy = !!active && pending.has(active.id);

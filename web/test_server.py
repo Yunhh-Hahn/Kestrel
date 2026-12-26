@@ -192,53 +192,46 @@ class StudioTests(unittest.TestCase):
             self.assertEqual(self.client.post(endpoint).status_code, 501)
             picker.assert_not_called()
 
-    def test_model_readiness_and_high_recall_escalation(self):
-        def argv(preset):
+    def test_model_readiness_and_no_auto_9b_escalation(self):
+        def argv(preset, named_only=False):
             return server._pipeline_argv(server.Run("demo", self.temp, "managed"), self.album,
-                                         self.temp / "4b", preset, [{"kind": "logo"}])
+                                         self.temp / "4b", preset, [{"kind": "logo"}],
+                                         named_only=named_only)
 
         health = self.client.get("/api/health").json()
         self.assertFalse(health["siglip_available"])
         self.assertFalse(health["qwen9b_available"])
-        self.assertNotIn("--escalation-model", argv("high_recall"))
         make_snapshot(server.SIGLIP_SNAPSHOTS)
         qwen = make_snapshot(server.QWEN9B_SNAPSHOTS, ("part1.safetensors", "part2.safetensors"))
         health = self.client.get("/api/health").json()
         self.assertTrue(health["siglip_available"])
         self.assertTrue(health["qwen9b_available"])
-        args = argv("high_recall")
-        index = args.index("--escalation-model")
-        self.assertEqual(args[index:index + 4], ["--escalation-model", str(qwen),
-                                                "--escalation-budget-seconds", "1800"])
-        for preset in ("balanced", "fast_named"):
+        for preset in ("balanced", "high_recall", "fast_named"):
             self.assertNotIn("--escalation-model", argv(preset))
+        self.assertIn("--named-only", argv("balanced", named_only=True))
+        self.assertNotIn("--named-only", argv("fast_named"))
         (qwen / "part2.safetensors").unlink()
         self.assertFalse(self.client.get("/api/health").json()["qwen9b_available"])
-        self.assertNotIn("--escalation-model", argv("high_recall"))
 
-    def test_preset_estimates_with_optional_9b_and_low_power_mode(self):
+    def test_preset_estimates_and_low_power_mode(self):
         draft = self.upload()
         for n in range(99):
             (self.album / f"{n}.jpg").touch()
         endpoint = "/api/intake/lint"
         balanced = self.client.post(endpoint, json={"draft": draft}).json()
         self.assertEqual(balanced["photo_count"], 100)
-        self.assertEqual(balanced["estimated_minutes"], 6)
+        self.assertEqual(balanced["estimated_minutes"], 5)
         self.assertEqual(balanced["preset_rates_hours_per_1k"],
-                         dict(balanced=1.0, high_recall=2.8, fast_named=2.0))
-        for preset, expected in (("fast_named", 12), ("high_recall", 17)):
+                         dict(fast_named=0.7, balanced=0.9, high_recall=1.5))
+        for preset, expected in (("fast_named", 4), ("high_recall", 9)):
             result = self.client.post(endpoint, json=dict(draft=draft, preset=preset)).json()
             self.assertEqual(result["estimated_minutes"], expected)
-        make_snapshot(server.QWEN9B_SNAPSHOTS)
         request = dict(draft=draft, preset="high_recall")
-        high = self.client.post(endpoint, json=request).json()
-        self.assertEqual(high["estimated_minutes"], 20)
-        self.assertEqual(high["preset_rates_hours_per_1k"]["high_recall"], 3.3)
         with patch.object(intake, "detect_low_power_mode", return_value=True):
             slow = self.client.post(endpoint, json=request).json()
-        self.assertEqual(slow["estimated_minutes"], 50)
+        self.assertEqual(slow["estimated_minutes"], 22)
         self.assertEqual(slow["preset_rates_hours_per_1k"],
-                         dict(balanced=2.5, high_recall=8.25, fast_named=5.0))
+                         dict(fast_named=1.75, balanced=2.25, high_recall=3.75))
         self.assertEqual(self.client.post(endpoint, json=dict(draft=draft, preset="other")).status_code, 422)
 
     def launch_run(self, draft, **options):
@@ -806,19 +799,28 @@ class StudioTests(unittest.TestCase):
                                          self.temp / "model", preset, [{"kind": "logo"}])
             self.assertIn("--enum-escape", argv)
             self.assertEqual(argv[argv.index("--fusion-mode") + 1], "meta")
-            self.assertEqual("--named-only" in argv, preset == "fast_named")
+            self.assertNotIn("--named-only", argv)
             self.assertNotIn("--product-check", argv)
-            for flag in ("--prioritize-ready", "--ready-head-percent", "--sponsor-yield",
-                         "--recheck-deferred"):
-                self.assertEqual(flag in argv, preset == "balanced")
+            self.assertNotIn("--review-fraction", argv)
+            self.assertNotIn("--escalation-model", argv)
             for removed in ("--review-neighbors", "--review-bursts", "--review-unified",
                             "--review-unified-checks"):
                 self.assertNotIn(removed, argv)
-            if preset == "balanced":
+            if preset == "fast_named":
                 self.assertEqual(argv[argv.index("--ready-head-percent") + 1], "17")
-                self.assertNotIn("--shortlist-fraction", argv)
+                self.assertEqual(argv[argv.index("--shortlist-fraction") + 1], "0.35")
+                self.assertEqual(argv[argv.index("--auto-rescue-fraction") + 1], "0")
+                self.assertEqual(argv[argv.index("--max-unresolved-fraction") + 1], "0.03")
+            elif preset == "balanced":
+                self.assertEqual(argv[argv.index("--ready-head-percent") + 1], "25")
+                self.assertEqual(argv[argv.index("--shortlist-fraction") + 1], "0.52")
+                self.assertEqual(argv[argv.index("--max-unresolved-fraction") + 1], "0")
+                self.assertIn("--recheck-deferred", argv)
+            elif preset == "high_recall":
+                self.assertEqual(argv[argv.index("--shortlist-fraction") + 1], "0.52")
+                self.assertIn("--no-adaptive-stop", argv)
+                self.assertEqual(argv[argv.index("--max-unresolved-fraction") + 1], "0")
             self.assertEqual(argv.count("--enable-rep-face-rescue"), 1)
-            self.assertEqual("--review-fraction" in argv, preset == "high_recall")
 
     def test_qwen_offline_and_isolated(self):
         endpoint = "/api/intake/extract-qwen"

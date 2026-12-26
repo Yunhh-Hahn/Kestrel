@@ -1073,7 +1073,7 @@ class StaticSystemPrefixCache:
                 cloned.append(copy.deepcopy(c))
         return cloned
 
-    def generate(self, images, user_text, *, temperature, max_tokens, seed, logits_processors, early_none_margin=None):
+    def generate(self, images, user_text, *, temperature, max_tokens, seed, logits_processors):
         full = self.apply_chat_template(
             self.processor, self.model.config,
             [{'role': 'system', 'content': self.system_text}, {'role': 'user', 'content': user_text}],
@@ -1106,7 +1106,6 @@ class StaticSystemPrefixCache:
                 return self._generate_jump_forward(
                     u_ids, inputs, full_pos, r_deltas,
                     max_tokens=max_tokens, llg_lp=llg_lp, probe=probe,
-                    early_none_margin=early_none_margin,
                 )
         return self.generate_fn(
             self.model, self.processor, suffix,
@@ -1123,7 +1122,7 @@ class StaticSystemPrefixCache:
             verbose=False,
         )
 
-    def _generate_jump_forward(self, u_ids, inputs, full_pos, r_deltas, *, max_tokens, llg_lp, probe=None, early_none_margin=None):
+    def _generate_jump_forward(self, u_ids, inputs, full_pos, r_deltas, *, max_tokens, llg_lp, probe=None):
         """Greedy prefix-cached decode using llguidance compute_ff_tokens() multi-token extend."""
         from types import SimpleNamespace
         import llguidance as llg
@@ -1170,42 +1169,6 @@ class StaticSystemPrefixCache:
             logits = out.logits[:, -1, :]
         mx.eval(logits)
         prefill_s = max(1e-6, time.monotonic() - t_prefill)
-
-        if early_none_margin is not None:
-            probe_prefix = tok.encode('{"route": "', add_special_tokens=False)
-            route_ids = {}
-            for lbl in ('sponsor', 'every_sponsor', 'uncertain', 'none'):
-                enc = tok.encode(lbl, add_special_tokens=False)
-                if enc:
-                    route_ids[lbl] = int(enc[0])
-            if probe_prefix and 'none' in route_ids and len(route_ids) > 1:
-                probe_cache = _clone_cache_list(cache, mx, self.vlm_cache)
-                p_logits = lm(mx.array([probe_prefix], dtype=mx.int32), cache=probe_cache).logits[:, -1, :]
-                mx.eval(p_logits)
-                vec = p_logits[-1]
-                none_l = float(vec[route_ids['none']])
-                pos_l = max(float(vec[tid]) for lbl, tid in route_ids.items() if lbl != 'none')
-                margin = pos_l - none_l
-                del probe_cache
-                if math.isfinite(margin) and margin <= float(early_none_margin):
-                    prompt_toks = int(u_ids.shape[1])
-                    early_text = json.dumps({
-                        'evidence': 'No sponsor branding visible.',
-                        'route': 'none',
-                        'primary_sponsors': [],
-                        'secondary_sponsors': [],
-                        'confidence': 'high',
-                    })
-                    return SimpleNamespace(
-                        text=early_text,
-                        prompt_tokens=prompt_toks,
-                        generation_tokens=0,
-                        prompt_tps=prompt_toks / prefill_s,
-                        generation_tps=0.0,
-                        ff_tokens_skipped=0,
-                        early_none_exit=True,
-                        probe_route_margin=round(margin, 4),
-                    )
 
         matcher = llg.LLMatcher(llg_lp.llg_tokenizer, llg_lp.grammar)
         vocab_size = llg_lp.llg_tokenizer.vocab_size
@@ -2020,7 +1983,7 @@ def _zero_copy_link(src, dest, mode='clone'):
 def sponsor_folders(row):
     """Distinct destinations for one photo. Shared merchandise has a single destination."""
     primary = row.get('primary_sponsors') or []
-    if row.get('route') == 'sponsor' and len(primary) > 1:
+    if row.get('route') in ('sponsor', 'rep_face_match') and len(primary) > 1:
         return list(dict.fromkeys(primary))
     return [row.get('folder') or 'Company unresolved']
 
@@ -2121,186 +2084,6 @@ def attach_lora_adapter(model, lora_adapter_path, lora_alpha, mx, fuse_lora=Fals
     return meta
 
 
-def _clone_cache_list(cache, mx, vlm_cache):
-    """Clone an arbitrary KV/Arrays cache list without mutating source tensors."""
-    import copy
-    cloned = []
-    for c in cache:
-        if isinstance(c, vlm_cache.KVCache):
-            nc = vlm_cache.KVCache()
-            k, v = c.state
-            nc.keys = mx.array(k)
-            nc.values = mx.array(v)
-            nc.offset = c.offset
-            cloned.append(nc)
-        elif hasattr(vlm_cache, 'ArraysCache') and isinstance(c, vlm_cache.ArraysCache):
-            nc = vlm_cache.ArraysCache(size=len(c.cache))
-            nc.cache = [mx.array(x) if x is not None else None for x in c.cache]
-            cloned.append(nc)
-        else:
-            cloned.append(copy.deepcopy(c))
-    return cloned
-
-
-def _order_protected_head_evidence_first(packets, album_size, head_percent):
-    """Stable-sort the protected head so direct-evidence photos run before weak photos.
-
-    Leaves the non-head tail in exact Stage 1 shortlist order so sponsor_yield never shifts.
-    """
-    head = min(len(packets), max(0, int(album_size) * int(head_percent) // 100))
-    if head <= 1:
-        return packets
-    head_slice = packets[:head]
-    def _is_weak(pkt):
-        has_direct = bool(pkt.get('ocr_hits') or pkt.get('product_hits') or pkt.get('shared_hits'))
-        best_z = max((v['z_score'] for v in pkt.get('visual_top5') or ()), default=-math.inf)
-        return 0 if (has_direct or best_z >= 2.0) else 1
-    head_slice.sort(key=_is_weak)
-    return head_slice + packets[head:]
-
-
-def prewarm_ocr_vlm_cache(
-    *,
-    inputs_manifest,
-    ocr_readings,
-    context_path,
-    model_path,
-    cache_dir,
-    stop_event,
-    lora_adapter=None,
-    lora_alpha=0.5,
-    use_enum_escape=False,
-    settings=None,
-):
-    """Fill the exact-key VLM cache for OCR-hit photos during idle Stage 1 GPU time.
-
-    Each written cache entry is marked `prewarmed: True` so Stage 2 never lets it override
-    a deterministic `can_fast_track_positive` shortcut.
-    """
-    if stop_event.is_set():
-        return {'prewarmed': 0, 'candidates': 0}
-    cctx = compact_context(read_json(context_path))
-    model_dir = Path(model_path).resolve()
-    model_rev = model_dir.name
-    eff_settings = dict(DEFAULT_SETTINGS)
-    if settings:
-        eff_settings.update({k: v for k, v in settings.items() if v is not None})
-    eff_settings['enum_escape'] = bool(use_enum_escape)
-    if lora_adapter:
-        lora_p = Path(lora_adapter).resolve()
-        eff_settings['lora_adapter'] = f'{lora_p.name}:{sha256_file(lora_p)[:12]}'
-        eff_settings['lora_alpha'] = float(lora_alpha)
-    active_schema = build_json_schema(cctx, use_enum_escape=use_enum_escape)
-    sys_addendum = ENUM_ESCAPE_ADDENDUM if use_enum_escape else None
-    active_policy_text = build_system_prompt(cctx, addendum=sys_addendum)
-    cdir = Path(cache_dir).resolve()
-    cdir.mkdir(parents=True, exist_ok=True)
-
-    from ocr_reference_candidates import proposals as ocr_proposals
-    raw_ctx = read_json(context_path)
-    ocr_by_id = {r['id']: r for r in ocr_readings.get('images', [])}
-    candidates = []
-    for row in inputs_manifest.get('images', []):
-        pid = row['id']
-        reading = ocr_by_id.get(pid)
-        if not reading:
-            continue
-        props = ocr_proposals(reading, raw_ctx)
-        if not props:
-            continue
-        ocr_lines = []
-        for rot in reading.get('rotations', []):
-            for t in rot.get('text', []):
-                txt = str(t.get('text', '')).strip()
-                if txt and txt not in ocr_lines:
-                    ocr_lines.append(txt)
-                    if len(ocr_lines) >= 40:
-                        break
-            if len(ocr_lines) >= 40:
-                break
-        first = props[0]
-        box = first.get('box')
-        if not box or len(box) != 4:
-            continue
-        owner = first.get('name') or ''
-        pkt = {
-            'id': pid,
-            'file': row['file'],
-            'ocr_lines': ocr_lines,
-            'ocr_hits': props,
-            'visual_top5': [],
-            'product_hits': [],
-            'shared_hits': [],
-            'evidence_crop': box,
-            'crop_source': f'ocr:{owner}',
-        }
-        key = cache_key_for(pkt, cctx, model_rev, eff_settings, json_schema=active_schema, policy_text=active_policy_text)
-        if (cdir / f'{key}.json').exists():
-            continue
-        candidates.append((pkt, key))
-
-    if not candidates or stop_event.is_set():
-        return {'prewarmed': 0, 'candidates': len(candidates)}
-
-    import mlx.core as mx
-    from mlx_vlm import load
-    from mlx_vlm.structured import build_json_schema_logits_processor as _build_logits
-    model, processor = load(str(model_dir))
-    if lora_adapter:
-        attach_lora_adapter(model, lora_adapter, lora_alpha, mx)
-    prefix_cache = StaticSystemPrefixCache.try_build(model, processor, active_policy_text, eff_settings['enable_thinking'])
-    schema_lp = _build_logits(processor.tokenizer, active_schema)
-    prewarmed = 0
-    try:
-        for pkt, key in candidates:
-            if stop_event.is_set():
-                break
-            cfile = cdir / f'{key}.json'
-            if cfile.exists():
-                continue
-            imgs = []
-            try:
-                with open_rgb(pkt['file']) as decoded:
-                    ov_edge = eff_settings.get('overview_max_edge_cropped', eff_settings['overview_max_edge'])
-                    imgs.append(resize_max(decoded, ov_edge))
-                    x0, y0, x1, y1 = pkt['evidence_crop']
-                    imgs.append(resize_max(decoded.crop((x0, y0, x1, y1)), eff_settings['crop_max_edge']))
-                user_text = build_user_prompt(pkt, cctx)
-                out = prefix_cache.generate(
-                    imgs, user_text,
-                    temperature=eff_settings['temperature'],
-                    max_tokens=eff_settings['max_tokens'],
-                    seed=eff_settings['seed'],
-                    logits_processors=[schema_lp],
-                ) if prefix_cache is not None else None
-                if out is None:
-                    break
-                parsed = json.loads(out.text)
-                if not isinstance(parsed, dict) or set(parsed) != set(JSON_SCHEMA['required']):
-                    continue
-                rec = {
-                    'id': pkt['id'],
-                    'cache_key': key,
-                    'raw': out.text,
-                    'parsed': parsed,
-                    'prewarmed': True,
-                    'schema': SCHEMA_VERSION,
-                }
-                tmp = cfile.with_name(f'{cfile.name}.{os.getpid()}.tmp')
-                tmp.write_text(json.dumps(rec))
-                tmp.replace(cfile)
-                prewarmed += 1
-            except Exception:
-                continue
-            finally:
-                for im in imgs:
-                    im.close()
-    finally:
-        del prefix_cache, model, processor
-        _maybe_clear_mlx_cache(mx, 1, force=True)
-    return {'prewarmed': prewarmed, 'candidates': len(candidates)}
-
-
 def _prioritize_ready(packets, album_size, rescued_ids, head_percent=25):
     """Defer weak later candidates while keeping the requested portion and explicit rescues."""
     keep, deferred = [], []
@@ -2386,7 +2169,6 @@ def run_stage2(
     ocr_binary=None,
     review_bursts=True,
     product_z_review=True,
-    early_none_margin=None,
 ):
     """Execute Stage 2 auto-attribution end-to-end with RRF/CombMNZ fusion, consensus gating, and time-bounded selective escalation."""
     os.environ['HF_HUB_OFFLINE'] = '1'
@@ -2432,12 +2214,7 @@ def run_stage2(
         rescue_info = None
         if rescue_from:
             from stage25_exemplar_rescue import select_rescue_candidates
-            rescue_info = select_rescue_candidates(
-                stage1_dir,
-                rescue_from,
-                rescue_fraction,
-                evidence_crops_by_id={p['id']: p.get('evidence_crop') for p in built['shortlist_packets'] if p.get('evidence_crop')},
-            )
+            rescue_info = select_rescue_candidates(stage1_dir, rescue_from, rescue_fraction)
             extra_ids = [c['id'] for c in rescue_info['candidates']]
             rescue_crops = {c['id']: c for c in rescue_info['candidates'] if c.get('crop_box')}
         built = build_stage1_packets(
@@ -2466,7 +2243,6 @@ def run_stage2(
             packets, newly_deferred = _prioritize_ready(
                 packets, built['album_size'], built.get('rescued_ids', []), ready_head_percent,
             )
-            packets = _order_protected_head_evidence_first(packets, built['album_size'], ready_head_percent)
             # Stage 3 samples the first deferred rows as background. Keep lower-ranked
             # originals first. All deferred rows remain eligible for exemplar rescue.
             deferred_list.extend(newly_deferred)
@@ -2518,7 +2294,6 @@ def run_stage2(
             'review_bursts': review_bursts,
             'product_check': product_check,
             'product_z_review': product_z_review,
-            'early_none_margin': early_none_margin,
             'ocr_binary': str(ocr_binary) if product_check else None,
             'ready_deferred_count': ready_deferred_count,
             'adaptive_stop': adaptive_stop,
@@ -2639,17 +2414,6 @@ def run_stage2(
                         max_tokens=eff_settings['max_tokens'],
                         seed=eff_settings['seed'],
                         logits_processors=lp_list,
-                        early_none_margin=(
-                            early_none_margin
-                            if (
-                                early_none_margin is not None
-                                and not pkt.get('ocr_hits')
-                                and not pkt.get('product_hits')
-                                and not pkt.get('shared_hits')
-                                and max((v['z_score'] for v in pkt.get('visual_top5') or ()), default=-math.inf) < 2.0
-                            )
-                            else None
-                        ),
                     )
                 else:
                     if use_sys_user and not is_vgr and user_text is not None:
@@ -2727,20 +2491,12 @@ def run_stage2(
                 for p in batch_packets
             ]
             # Preserve exact VLM judgments and avoid prefetching images for synthetic records.
-            # Never let a Stage 1 prewarmed cache entry override a deterministic fast-track positive.
             fast_indices = set()
             if pass_label == '2a' and positive_fast_track:
-                def _needs_fast_track(idx_pkt):
-                    idx, pkt = idx_pkt
-                    cp = cdir / f'{keys[idx]}.json'
-                    if cp.exists():
-                        try:
-                            if not json.loads(cp.read_text()).get('prewarmed'):
-                                return False
-                        except Exception:
-                            return False
-                    return can_fast_track_positive(pkt, cctx)
-                fast_indices = {i for i, pkt in enumerate(batch_packets) if _needs_fast_track((i, pkt))}
+                fast_indices = {
+                    i for i, pkt in enumerate(batch_packets)
+                    if not (cdir / f'{keys[i]}.json').exists() and can_fast_track_positive(pkt, cctx)
+                }
             pos_links, neg_links = {}, {}
             batch_by_id = {p['id']: p for p in batch_packets}
             if pass_label == '2a' and not cache_only:
@@ -2969,6 +2725,7 @@ def run_stage2(
                         stage1_dir,
                         init_manifest,
                         rescue_fraction=auto_rescue_fraction,
+                        shared_reserve_fraction=0.0 if yield_filter else 0.35,
                         evidence_crops_by_id={p['id']: p.get('evidence_crop') for p in packets if p.get('evidence_crop')},
                     )
                     cands = auto_res['candidates']
@@ -3546,6 +3303,11 @@ def run_stage2(
             product_report = annotate_product_warnings(stage1_dir, built, manifest, ocr_binary)
             print(json.dumps({'event': 'product_check', **product_report}), flush=True)
 
+        # Shared rejection safeguard: neither product_z_review nor burst recovery can undo
+        # a verifier decision, VGR decision, or failed three-match recheck fallback.
+        blocked = set(review_buffer.keys() & recheck_nominations.keys()) if max_photos is None else set()
+        blocked.update(vgr_by_id, esc_by_id, verify_by_id)
+
         product_z_report = None
         product_z_hits = {}
         also_check_report = None
@@ -3557,7 +3319,8 @@ def run_stage2(
             )
             product_z_hits, pz_meta = score_verified_product_z(stage1_dir, built, cctx)
             product_z_report = recover_product_z_review(
-                stage1_dir, built, manifest, raw_by_id, cctx, hits_by_id=product_z_hits,
+                stage1_dir, built, manifest, raw_by_id, cctx,
+                hits_by_id=product_z_hits, blocked=blocked,
             )
             product_z_report.setdefault('refs', pz_meta.get('refs', 0))
             product_z_report.setdefault('cap_per_ref', pz_meta.get('cap_per_ref'))
@@ -3565,9 +3328,6 @@ def run_stage2(
 
         burst_report = None
         if review_bursts and max_photos is None and 'make_packet' in built:
-            # Cannot undo a verifier decision or bypass the three-match fallback.
-            blocked = review_buffer.keys() & recheck_nominations.keys()
-            blocked.update(vgr_by_id, esc_by_id, verify_by_id)
             from stage3_unified_router import recover_bursts
             burst_report = recover_bursts(stage1_dir, built, manifest, raw_by_id, blocked)
             print(json.dumps({'event': 'review_bursts', **burst_report}), flush=True)
@@ -3722,7 +3482,6 @@ def main():
     parser.add_argument('--no-overlap-rep-face', action='store_true', help='Disable overlapping background InsightFace rep-face embedding with Stage 2A Pass 2A')
     parser.add_argument('--enum-escape', action='store_true', help='Constrain primary/secondary sponsor strings to Event Context sponsors + OTHER_NON_SPONSOR escape token')
     parser.add_argument('--no-product-z-review', action='store_true', help='Disable Stage 3 Review-only product z-score routing and also_check suggestions')
-    parser.add_argument('--early-none-margin', type=float, default=None, help='Optional speculative route margin threshold to exit clear none calls before evidence decode')
     from review_recovery import add_options, validate_options
     add_options(parser)
     args = parser.parse_args()
@@ -3781,7 +3540,6 @@ def main():
         reference_recovery=args.reference_recovery,
         review_bursts=not args.no_review_bursts,
         product_z_review=not args.no_product_z_review,
-        early_none_margin=args.early_none_margin,
         product_check=args.product_check,
         ocr_binary=args.ocr_binary,
         adaptive_stop_min_yield=args.adaptive_stop_min_yield,

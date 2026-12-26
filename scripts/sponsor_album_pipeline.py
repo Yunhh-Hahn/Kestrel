@@ -154,45 +154,10 @@ def evidence(config, output):
                            verify_source_hashes=False)
         return readings, time.perf_counter() - tick
 
-    import threading
-    prewarm_stop = threading.Event()
-    prewarm_report = None
-
-    def _run_ocr_prewarm(ocr_future):
-        nonlocal prewarm_report
-        cfg = config.get('ocr_prewarm')
-        if not cfg or prewarm_stop.is_set():
-            return
-        try:
-            readings_local, _ = ocr_future.result()
-            if prewarm_stop.is_set():
-                return
-            from stage2_sponsor_attribution import prewarm_ocr_vlm_cache
-            prewarm_report = prewarm_ocr_vlm_cache(
-                inputs_manifest=inputs_manifest,
-                ocr_readings=readings_local,
-                context_path=output / 'context.json',
-                model_path=cfg['model_path'],
-                cache_dir=cfg['cache_dir'],
-                stop_event=prewarm_stop,
-                lora_adapter=cfg.get('lora_adapter'),
-                lora_alpha=cfg.get('lora_alpha', 0.5),
-                use_enum_escape=cfg.get('use_enum_escape', False),
-            )
-        except Exception as exc:
-            prewarm_report = {'error': repr(exc), 'prewarmed': 0}
-
     with ThreadPoolExecutor(max_workers=1) as ocr_pool:
         ocr_fut = ocr_pool.submit(_run_ocr_timed)
-        prewarm_thread = None
-        if config.get('ocr_prewarm'):
-            prewarm_thread = threading.Thread(target=_run_ocr_prewarm, args=(ocr_fut,), daemon=True)
-            prewarm_thread.start()
         prepare(config['gallery'], output / 'prepared-logos')
         (ranked, products, shared), backend = _retrieve_with_fallback(config, output)
-        prewarm_stop.set()
-        if prewarm_thread is not None:
-            prewarm_thread.join(timeout=30.0)
         save_json(output / 'rankings.json', ranked)
         if products is not None:
             write(output / 'product-candidates.json', products)
@@ -214,7 +179,7 @@ def evidence(config, output):
     write(output / 'tokens.json', tokens)
     write(output / 'evidence-timing.json', {'seconds': time.perf_counter() - start,
           'image_backend': backend, 'image_encoding_seconds': encoding_seconds, 'ocr_seconds': ocr_seconds,
-          'overlap_wall_seconds': overlap_wall_seconds, 'ocr_prewarm': prewarm_report, 'text': text_timing})
+          'overlap_wall_seconds': overlap_wall_seconds, 'text': text_timing})
 
 
 def pipeline(args):
@@ -305,25 +270,12 @@ def pipeline(args):
         package = args.siglip_coreml.resolve(strict=True)
         config['siglip_coreml'] = str(package)
         config['bindings'].update(bind_package(package))
-    if (
-        args.siglip_coreml
-        and args.attribution_model
-        and args.attribution_cache
-        and not args.attribution_cache_only
-        and not args.no_ocr_prewarm
-    ):
-        try:
-            phys_bytes = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
-        except (AttributeError, ValueError, OSError):
-            phys_bytes = 0
-        if phys_bytes >= 12 * 1024 ** 3:
-            config['ocr_prewarm'] = {
-                'model_path': str(args.attribution_model.resolve()),
-                'cache_dir': str(args.attribution_cache.resolve()),
-                'lora_adapter': str(args.lora_adapter.resolve()) if args.lora_adapter else None,
-                'lora_alpha': float(args.lora_alpha),
-                'use_enum_escape': bool(args.enum_escape),
-            }
+    if args.rep_headshots:
+        album_ids = {r['id'] for r in rows}
+        hs_data = read(args.rep_headshots.resolve())
+        for hs in hs_data.get('headshots', []):
+            if {hs.get('sha256'), hs.get('source_sha256')} & album_ids:
+                raise ValueError('Album contains rep-headshot sources')
     if args.product_gallery:
         config.update(product_gallery=str(output / 'product-gallery.json'), product_threshold=args.product_threshold)
     if args.shared_gallery:
@@ -443,8 +395,6 @@ def pipeline(args):
             stage2_cmd.append('--no-review-bursts')
         if args.no_product_z_review:
             stage2_cmd.append('--no-product-z-review')
-        if args.early_none_margin is not None:
-            stage2_cmd += ['--early-none-margin', str(args.early_none_margin)]
         if args.product_check:
             stage2_cmd.append('--product-check')
         if args.reference_recovery:
@@ -565,10 +515,6 @@ def main():
     parser.add_argument('--export-links', type=Path, help='Optional new directory for APFS clone/symlink sponsor folders (no extra disk blocks)')
     parser.add_argument('--no-product-z-review', action='store_true',
                         help='Disable Stage 3 Review-only product z-score routing and also_check suggestions')
-    parser.add_argument('--no-ocr-prewarm', action='store_true',
-                        help='Disable overlapping OCR-hit VLM cache prewarm during Stage 1 Core ML encoding')
-    parser.add_argument('--early-none-margin', type=float, default=None,
-                        help='Optional speculative route margin threshold to exit clear none calls before evidence decode')
     from review_recovery import add_options, validate_options
     add_options(parser)
     args = parser.parse_args()
@@ -603,8 +549,6 @@ def main():
         or args.extra_review_fraction
         or args.no_review_bursts
         or args.no_product_z_review
-        or args.no_ocr_prewarm
-        or args.early_none_margin is not None
         or args.product_check
         or args.reference_recovery
         or args.adaptive_stop_confidence

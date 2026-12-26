@@ -4993,5 +4993,23 @@
       "stacks": 364,
       "invalid": 0
     }
+  },
+  "opus_codex_audit_cleanup_3modes_2026_12_27": {
+    "name": "opus_codex_audit_cleanup_3modes_2026_12_27",
+    "date": "2026-12-27",
+    "summary": "Fixed P0/P1 audit bugs, removed broken/no-op prewarm & early-none code, hardened Stage 3 right-folder routing across all 3 modes, unified preset ETA registry, and shipped Fast (17%/35%) / Balanced (25%/52%) / High Recall (52%/no-stop).",
+    "changes": [
+      "Deleted prewarm_ocr_vlm_cache, _clone_cache_list, _order_protected_head_evidence_first, Stage 1 prewarm thread, --no-ocr-prewarm, and --early-none-margin.",
+      "Fixed --rescue-from unbound built crash, select_context_review_queue >35% protected crash, Stage 2.5 shared_reserve_fraction=0 under sponsor_yield, sponsor_folders/ReviewStudio multi-primary rep_face_match expansion, and headshot source_sha256 overlap check.",
+      "Hardened Stage 3 across all 3 modes: Product-Z honors blocked rejections and reuses deferred_recheck.verified_products; also_check enabled on Every sponsor rows; face-only cannot override Every sponsor grids; secondary-only marks excluded from primary folder (except route==uncertain); removed [:1] truncation on 3+ primaries.",
+      "Decoupled restore_recheck_reviews from review_buffer; capped unresolved buffer at min(30, max(15, round(N*frac))) when >0.",
+      "Redesigned web presets (Fast 17%/35% max-unres 0.03, Balanced 25%/52% max-unres 0, High Recall 52% --no-adaptive-stop max-unres 0), moved --named-only to independent checkbox, unified PRESET_RATES_HOURS_PER_1K in web/intake_translator.py, added batch burst folder assignment in ReviewStudio.tsx."
+    ],
+    "verification": {
+      "scripts_tests": "336/336 passed",
+      "web_tests": "65/65 passed",
+      "frontend_build": "passed",
+      "pipeline_help": "passed"
+    }
   }
 }

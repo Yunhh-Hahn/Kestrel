@@ -450,32 +450,45 @@ def extract_candidate_features(
         d9, p9 = dec9_by_id.get(pid, (None, {}))
         zmap = ex_z_by_id.get(pid, {})
 
-        cand_sponsors = set()
-        if d4 and d4['route'] in ('sponsor', 'sponsor_incidental', 'safety_floor_override', 'uncertain'):
-            cand_sponsors.update(d4.get('primary_sponsors', []))
-            cand_sponsors.update(d4.get('secondary_sponsors', []))
-        if d9 and d9['route'] in ('sponsor', 'sponsor_incidental', 'safety_floor_override', 'uncertain'):
-            cand_sponsors.update(d9.get('primary_sponsors', []))
-            cand_sponsors.update(d9.get('secondary_sponsors', []))
-        if pid in vgr_pick_by_id:
-            cand_sponsors.add(vgr_pick_by_id[pid][0])
-        if pid in face_hit_by_id:
-            cand_sponsors.add(face_hit_by_id[pid][0])
-
-        # A single logo on shared merchandise cannot establish sponsor ownership.
+        # A single logo or face on shared merchandise cannot establish sponsor ownership.
         is_shared_merch = (
             (d9 is not None and d9['route'] == 'every_sponsor')
             or (d9 is None and d4 is not None and d4['route'] == 'every_sponsor')
         )
+        cand_sponsors = set()
+        primary_backed = set()
+        if d4 and d4['route'] in ('sponsor', 'sponsor_incidental', 'safety_floor_override', 'uncertain'):
+            p4_sp = d4.get('primary_sponsors', [])
+            cand_sponsors.update(p4_sp)
+            primary_backed.update(canon_key_fn(s) for s in p4_sp if s)
+            cand_sponsors.update(d4.get('secondary_sponsors', []))
+            if d4['route'] == 'uncertain':
+                primary_backed.update(canon_key_fn(s) for s in d4.get('secondary_sponsors', []) if s)
+        if d9 and d9['route'] in ('sponsor', 'sponsor_incidental', 'safety_floor_override', 'uncertain'):
+            p9_sp = d9.get('primary_sponsors', [])
+            cand_sponsors.update(p9_sp)
+            primary_backed.update(canon_key_fn(s) for s in p9_sp if s)
+            cand_sponsors.update(d9.get('secondary_sponsors', []))
+            if d9['route'] == 'uncertain':
+                primary_backed.update(canon_key_fn(s) for s in d9.get('secondary_sponsors', []) if s)
+        if pid in vgr_pick_by_id:
+            cand_sponsors.add(vgr_pick_by_id[pid][0])
+            primary_backed.add(canon_key_fn(vgr_pick_by_id[pid][0]))
         if not is_shared_merch:
+            if pid in face_hit_by_id:
+                cand_sponsors.add(face_hit_by_id[pid][0])
+                primary_backed.add(canon_key_fn(face_hit_by_id[pid][0]))
             if pkt and pkt.get('safety_floor', {}).get('eligible'):
-                cand_sponsors.update(pkt['safety_floor'].get('sponsors', []))
+                sf_sp = pkt['safety_floor'].get('sponsors', [])
+                cand_sponsors.update(sf_sp)
+                primary_backed.update(canon_key_fn(s) for s in sf_sp if s)
             # High-signal 1-hop exemplar candidate (transductive booth/merch recovery)
             if zmap:
                 ranked_ex = sorted(zmap.items(), key=lambda x: -x[1])
                 sec_ex = ranked_ex[1][1] if len(ranked_ex) > 1 else 0.0
                 if ranked_ex[0][1] >= 3.0 and (ranked_ex[0][1] - sec_ex) >= 1.2:
                     cand_sponsors.add(ranked_ex[0][0])
+                    primary_backed.add(canon_key_fn(ranked_ex[0][0]))
             # Very high visual-logo candidate (catches graphic-only icons like Arc'teryx/CDM)
             if pkt:
                 vtop = pkt.get('visual_top5', [])
@@ -483,6 +496,7 @@ def extract_candidate_features(
                     v2 = float(vtop[1].get('z_score', 0.0)) if len(vtop) > 1 else 0.0
                     if float(vtop[0]['z_score']) - v2 >= 1.5:
                         cand_sponsors.add(vtop[0]['owner'])
+                        primary_backed.add(canon_key_fn(vtop[0]['owner']))
 
         cand_sponsors = [sp for sp in sorted(cand_sponsors) if sp and canon_key_fn(sp) not in opt_out]
         if not cand_sponsors:
@@ -641,6 +655,7 @@ def extract_candidate_features(
                 'v9_uncorrob_reject': bool(v9_uncorr_rej > 0),
                 'v9_agree': bool(v9_ag > 0),
                 'v4_score': v4_sc,
+                'is_secondary_only': sp_k not in primary_backed,
             })
 
     aux = {
@@ -954,11 +969,14 @@ def route_album_with_meta_fusion(
             continue
 
         if scored:
-            top_p, top_c = scored[0]
+            primary_eligible = [(p, c) for p, c in scored if not c.get('is_secondary_only')]
+            if not primary_eligible:
+                primary_eligible = []
+            top_p, top_c = primary_eligible[0] if primary_eligible else (0.0, None)
             lp_margins = (raw_by_id.get(pid) or {}).get('logprob_margins') or {}
             lp_route_margin = lp_margins.get('route_sponsor_vs_none')
             lp_low_margin = (lp_route_margin is not None and float(lp_route_margin) < 3.0)
-            if top_c['can_auto_gate'] and top_p >= t_auto and not lp_low_margin:
+            if top_c is not None and top_c['can_auto_gate'] and top_p >= t_auto and not lp_low_margin:
                 vlm_prim_k = {
                     canon_key_fn(x)
                     for d_src in (d4, dec9_by_id.get(pid, (None, {}))[0])
@@ -1006,7 +1024,7 @@ def route_album_with_meta_fusion(
                 })
                 continue
 
-            if top_p >= t_review:
+            if top_c is not None and top_p >= t_review:
                 if top_c['can_auto_gate'] and top_p >= t_auto and lp_low_margin:
                     logprob_auto_capped += 1
                 vlm_prim_k = {
@@ -1016,9 +1034,9 @@ def route_album_with_meta_fusion(
                     for x in (d_src.get('primary_sponsors') or [])
                 }
                 prims = [top_c['sponsor']] + [
-                    c['sponsor'] for p, c in scored[1:]
+                    c['sponsor'] for p, c in primary_eligible[1:]
                     if p >= t_review and canon_key_fn(c['sponsor']) in vlm_prim_k
-                ][:1]
+                ]
                 secs = [c['sponsor'] for p, c in scored if c['sponsor'] not in prims and p >= t_review]
                 route_name = 'rep_face_match' if top_c['source'] == 'rep_face_match' else 'sponsor'
                 if route_name == 'rep_face_match':
@@ -1057,7 +1075,7 @@ def route_album_with_meta_fusion(
                 })
                 continue
 
-            if pid in verify_by_id and top_c.get('v9_uncorrob_reject'):
+            if top_c is not None and pid in verify_by_id and top_c.get('v9_uncorrob_reject'):
                 verify_stats['pruned'] += 1
 
         # Shared multi-sponsor merchandise fallback (only when no named sponsor passed t_review)
