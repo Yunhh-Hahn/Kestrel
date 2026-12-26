@@ -2181,7 +2181,7 @@ def prewarm_ocr_vlm_cache(
         return {'prewarmed': 0, 'candidates': 0}
     cctx = compact_context(read_json(context_path))
     model_dir = Path(model_path).resolve()
-    model_rev = infer_model_revision(model_dir)
+    model_rev = model_dir.name
     eff_settings = dict(DEFAULT_SETTINGS)
     if settings:
         eff_settings.update({k: v for k, v in settings.items() if v is not None})
@@ -2196,7 +2196,8 @@ def prewarm_ocr_vlm_cache(
     cdir = Path(cache_dir).resolve()
     cdir.mkdir(parents=True, exist_ok=True)
 
-    from ocr_reference_candidates import match_text
+    from ocr_reference_candidates import proposals as ocr_proposals
+    raw_ctx = read_json(context_path)
     ocr_by_id = {r['id']: r for r in ocr_readings.get('images', [])}
     candidates = []
     for row in inputs_manifest.get('images', []):
@@ -2204,31 +2205,34 @@ def prewarm_ocr_vlm_cache(
         reading = ocr_by_id.get(pid)
         if not reading:
             continue
-        lines = reading.get('lines') or []
-        hits = []
-        for line in lines:
-            txt = str(line.get('text', '')).strip()
-            if not txt:
-                continue
-            matched = match_text(txt, cctx)
-            if matched:
-                hits.append({'text': txt, 'box': line.get('box'), 'owners': matched})
-        if not hits:
+        props = ocr_proposals(reading, raw_ctx)
+        if not props:
             continue
-        ocr_lines = [str(l.get('text', '')).strip() for l in lines if str(l.get('text', '')).strip()][:40]
-        box = hits[0].get('box')
+        ocr_lines = []
+        for rot in reading.get('rotations', []):
+            for t in rot.get('text', []):
+                txt = str(t.get('text', '')).strip()
+                if txt and txt not in ocr_lines:
+                    ocr_lines.append(txt)
+                    if len(ocr_lines) >= 40:
+                        break
+            if len(ocr_lines) >= 40:
+                break
+        first = props[0]
+        box = first.get('box')
         if not box or len(box) != 4:
             continue
+        owner = first.get('name') or ''
         pkt = {
             'id': pid,
             'file': row['file'],
             'ocr_lines': ocr_lines,
-            'ocr_hits': hits,
+            'ocr_hits': props,
             'visual_top5': [],
             'product_hits': [],
             'shared_hits': [],
             'evidence_crop': box,
-            'crop_source': f"ocr:{hits[0]['owners'][0]}",
+            'crop_source': f'ocr:{owner}',
         }
         key = cache_key_for(pkt, cctx, model_rev, eff_settings, json_schema=active_schema, policy_text=active_policy_text)
         if (cdir / f'{key}.json').exists():

@@ -15,7 +15,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from stage25_exemplar_rescue import _filter_tiles_by_evidence_crop, build_exemplar_bank
-from stage2_sponsor_attribution import _order_protected_head_evidence_first
+from stage2_sponsor_attribution import _order_protected_head_evidence_first, prewarm_ocr_vlm_cache
 from stage3_unified_router import (
     attach_also_check_suggestions,
     recover_product_z_review,
@@ -159,6 +159,31 @@ class PipelineImprovementsTests(unittest.TestCase):
         # album_size=20, head_percent=15 -> head=3
         ordered = _order_protected_head_evidence_first(pkts, 20, 15)
         self.assertEqual([p['id'] for p in ordered], ['ocr_h2', 'vis_h3', 'weak_h1', 'tail_1', 'tail_2'])
+
+    def test_prewarm_ocr_vlm_cache_resolves_model_dir_name(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model_dir = root / 'mock-rev-123'
+            model_dir.mkdir()
+            ctx_path = root / 'context.json'
+            ctx_path.write_text(json.dumps({
+                'event': 'Test Event',
+                'sponsors': ['Acme'],
+                'host_names': ['Host'],
+                'name_equivalents': {},
+                'product_mappings': {},
+            }))
+            result = prewarm_ocr_vlm_cache(
+                inputs_manifest={'images': []},
+                ocr_readings={'images': []},
+                context_path=ctx_path,
+                model_path=model_dir,
+                cache_dir=root / 'cache',
+                stop_event=threading.Event(),
+            )
+            self.assertEqual(result, {'prewarmed': 0, 'candidates': 0})
 
 
 if __name__ == '__main__':

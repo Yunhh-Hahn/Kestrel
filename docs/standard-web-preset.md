@@ -31,19 +31,21 @@ This document describes the cleaned default Standard (`balanced`) preset as of D
 | `Company unresolved` cap | `--max-unresolved-fraction 0.05` (minimum 15, ranked by `stage1_rank`) |
 | Product contradiction OCR | Off by default, opt-in via `--product-check` |
 
-## 2. Measured performance (4 albums, 3,267 photos)
+## 2. Measured true-cold performance (4 albums, 3,267 photos)
 
-| Album | Photos | VLM calls | Ready (prec) | Review (unres / stacks) | Right folder | Known recall | Runtime |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| StormHacks 2024 (`off`) | 361 | 73 | 25 | 63 (19 / 50) | replay | replay | cached |
-| StormHacks 2025 (`on`) | 710 | 243 | 95 (`94/95` = **98.95%**) | 159 (33 / 124) | `172/221` (**77.83%**) | `186/221` (**84.16%**) | cached |
-| StormHacks 2026 (`on`) | 1,320 | 270 | 101 (`91/91` = **100.00%**) | 207 (65 / 141) | `161/230` (**70.00%**) | `191/230` (**83.04%**) | cached |
-| Mountain Madness (`on`, audited) | 876 | 135 | 37 (`33/37` = **89.2%**) | 109 (43 / 56) | `13/19` delivered | `14/19` delivered | **28.75 min cold (`32.82 min/1,000`)** |
-| **Total** | **3,267** | **721** | **258 (7.90%)** | **538 (160 / 371)** | — | — | — |
+Measured sequentially on December 26–27, 2026 (`Results/cold-final-20261226/`, commit `38e1237`) with fresh empty embedding, OCR, and VLM caches (`0` cache hits, `0` invalid rows, every album under 1 hour). Run occurred before fixing the `infer_model_revision` `NameError` in `prewarm_ocr_vlm_cache`, so Stage 1 OCR GPU prewarm logged `prewarmed: 0`.
 
-- Mountain Madness audited `rep_face_match` (RBC): **`11/12` (`91.7%`)** correct (includes walking-around RBC reps and organizer-confirmed Spendy challenge winners; 1 incidental background).
-- Mountain Madness `Company unresolved`: **`43`** photos (down from `85`), preserving **`4/4`** missed positives.
-- Cold benchmark (`Results/clean-preset-20261226/cold-mm/output/completion.json`, run just prior to `t_auto 0.755 -> 0.73` and `min_distinct 3 -> 2` with identical 135 VLM calls): Stage 1 Core ML + overlapped OCR `5.92 min`, Stage 2 + Stage 3 `22.59 min`, total **`28.75 min` (`32.82 min/1,000`)**.
+| Album | Photos | VLM calls | Stage 1 | Stage 2 + 3 | Cold wall (`min/1,000`) | Ready (prec) | Review (unres / stacks) | Right folder | Known recall |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| StormHacks 2024 (4-sponsor subset) | 361 | 62 | 2.26 min | 8.56 min | **10.97 min** (`30.38`) | 21 (`19/21` = **90.5%**) | 50 (`18` / `36`) | `24/38` in-ctx (**63.2%**) | `44/68` (**64.7%**) |
+| StormHacks 2025 | 710 | 236 | 4.97 min | 38.29 min | **43.57 min** (`61.36`) | 95 (`94/95` = **98.9%**) | 156 (`32` / `126`) | `168/217` (**77.4%**) | `185/221` (**83.7%**) |
+| StormHacks 2026 | 1,320 | 283 | 11.56 min | 44.59 min | **56.65 min** (`42.92`) | 96 (`89/89` = **100.0%** broad; `7` uninspected) | 203 (`66` / `144`) | `159/230` (**69.1%**) | `186/230` (**80.9%**) |
+| Mountain Madness (audited) | 876 | 142 | 6.72 min | 22.58 min | **29.57 min** (`33.75`) | 37 (`33/37` = **89.2%**) | 113 (`44` / `58`) | `11/12` RBC face (**91.7%**) | audited active set |
+| **Total** | **3,267** | **723** | **25.51 min** | **114.02 min** | **140.75 min** (`43.08`) | **249 (7.62%)** | **522 (`160` / `364`)** | — | — |
+
+- StormHacks 2026 primary-only Ready precision: `86/89` (**96.6%**; `89/89` = **100.0%** including Sol secondary/broad, `7` uninspected). Huawei folder precision improved from `32/48` (`66.7%`) to `30/35` (`85.7%`).
+- `product_z_review` (`z >= 3.0`, `cos >= 0.65`) added `0` false positives across all 4 albums (`2025`: `0` added, `1` `also_check`; `2026`: `0` added, `0` `also_check`; `MM`: `0` added, `0` `also_check`).
+- `rep_face_rescue` rescued counts: `2024`: `20`, `2025`: `9`, `2026`: `10`, `MM`: `12` (`11/12` = **91.7%** audited).
 
 ## 3. Validation
 

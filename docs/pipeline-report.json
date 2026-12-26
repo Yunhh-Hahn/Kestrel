@@ -4890,5 +4890,108 @@
       "early_none_probe_12": "pos=[+0.250, +5.875], neg=[-3.125, +0.250]; kept opt-in",
       "exemplar_crop_bank": "bank crops cut 74-86%; 2025 right_bank 0->2, 2026 right_bank 1->0, SteveMM 2/26->2/26"
     }
+  },
+  "cold_final_4album_2026_12_26": {
+    "name": "cold_final_4album_2026_12_26",
+    "date": "2026-12-27",
+    "commit": "38e1237",
+    "results_dir": "Results/cold-final-20261226",
+    "notes": [
+      "True cold sequential run across all 4 albums (3,267 photos) with empty embedding, OCR, and VLM caches; 0 cache hits, 0 invalid rows, every album finished under 1 hour.",
+      "2024 used the 4-sponsor subset context from Results/system1/fresh-2024-speed-v2/context.json.",
+      "Measured before fixing NameError(infer_model_revision) in prewarm_ocr_vlm_cache, so Stage 1 OCR GPU prewarm logged prewarmed=0."
+    ],
+    "albums": {
+      "2024": {
+        "photos": 361,
+        "wall_min": 10.97,
+        "min_per_1000": 30.38,
+        "stage1_min": 2.26,
+        "stage2_3_min": 8.56,
+        "fresh_calls": 62,
+        "ready": 21,
+        "ready_prec": "19/21 (90.5%)",
+        "review": 50,
+        "unresolved": 18,
+        "stacks": 36,
+        "rejected": 290,
+        "in_ctx_right_folder": "24/38 (63.2%)",
+        "known_recall": "44/68 (64.7%)",
+        "face_rescued": 20,
+        "product_z_added": 0,
+        "also_check": 0
+      },
+      "2025": {
+        "photos": 710,
+        "wall_min": 43.57,
+        "min_per_1000": 61.36,
+        "stage1_min": 4.97,
+        "stage2_3_min": 38.29,
+        "fresh_calls": 236,
+        "ready": 95,
+        "ready_prec": "94/95 (98.9%)",
+        "review": 156,
+        "unresolved": 32,
+        "stacks": 126,
+        "rejected": 459,
+        "right_folder": "168/217 (77.4%)",
+        "known_recall": "185/221 (83.7%)",
+        "face_rescued": 9,
+        "product_z_added": 0,
+        "also_check": 1
+      },
+      "2026": {
+        "photos": 1320,
+        "wall_min": 56.65,
+        "min_per_1000": 42.92,
+        "stage1_min": 11.56,
+        "stage2_3_min": 44.59,
+        "fresh_calls": 283,
+        "ready": 96,
+        "ready_prec_primary": "86/89 (96.6%)",
+        "ready_prec_broad": "89/89 (100.0%, 7 uninspected)",
+        "review": 203,
+        "unresolved": 66,
+        "stacks": 144,
+        "rejected": 1021,
+        "right_folder": "159/230 (69.1%)",
+        "known_recall": "186/230 (80.9%)",
+        "huawei_folder_prec": "30/35 (85.7%)",
+        "face_rescued": 10,
+        "product_z_added": 0,
+        "also_check": 0
+      },
+      "mm": {
+        "photos": 876,
+        "wall_min": 29.57,
+        "min_per_1000": 33.75,
+        "stage1_min": 6.72,
+        "stage2_3_min": 22.58,
+        "fresh_calls": 142,
+        "ready": 37,
+        "ready_prec_audited": "33/37 (89.2%)",
+        "review": 113,
+        "unresolved": 44,
+        "stacks": 58,
+        "rejected": 726,
+        "face_rescued": 12,
+        "face_prec_audited": "11/12 (91.7%)",
+        "product_z_added": 0,
+        "also_check": 0
+      }
+    },
+    "totals": {
+      "photos": 3267,
+      "wall_min": 140.75,
+      "min_per_1000": 43.08,
+      "stage1_min": 25.51,
+      "stage2_3_min": 114.02,
+      "fresh_calls": 723,
+      "ready": 249,
+      "review": 522,
+      "unresolved": 160,
+      "stacks": 364,
+      "invalid": 0
+    }
   }
 }
