@@ -1,7 +1,7 @@
 """Event-independent frozen ranking math. No filesystem, labels, or model calls."""
 import math
 import numpy as np
-from logo_score_ranker import make_features,score,additional_candidates,ENCODER,CROP_SETTINGS
+from logo_score_ranker import make_features,score,additional_candidates,ENCODER
 from text_owner_candidates import owner_scores
 
 
@@ -23,7 +23,8 @@ def evidence_features(ids,raw,margin,text_cosines,queries,ocr_ids):
 def initial_order(ids,owners,raw,margin,text_cosines,queries,core,ocr_ids,logo_model,ridge):
     assert len(set(ids))==len(ids) and set(core)==set(ids) and set(ocr_ids)<=set(ids)
     raw=np.asarray(raw,dtype=np.float64);margin=np.asarray(margin,dtype=np.float64)
-    learned=score(make_features(raw,margin,raw),logo_model,encoder=ENCODER,crop_settings=CROP_SETTINGS)
+    crop_settings=logo_model.get('inference_crop_settings',logo_model['crop_settings'])
+    learned=score(make_features(raw,margin,raw),logo_model,encoder=ENCODER,crop_settings=crop_settings)
     n=len(ids);add=additional_candidates(ids,owners,learned,core,set(),assignment_budget=int(.3*n+.5),new_photo_budget=int(87*n/349+.5))['observations']
     text_hints,_=owner_scores(text_cosines,queries);axis={i:j for j,i in enumerate(ids)}
     text_selected=sorted([i for i in ids if not add[i]['queued'] and not core[i]['queued']],key=lambda i:(-text_hints[axis[i]]['score'],i,text_hints[axis[i]]['owner']))[:math.floor(n*.172)]

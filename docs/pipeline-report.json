@@ -929,8 +929,17 @@
     "run_record": "Results/distill-triage-08b/lora-triage-08b-colab.run.json",
     "gpu": "NVIDIA A100-SXM4-40GB",
     "images": 1624,
-    "sft": { "rows": 1043, "epochs": 2, "last_50_mean_loss": 0.2057 },
-    "orpo": { "pairs": 402, "epochs": 1, "last_40_mean_loss": 0.4335, "last_40_mean_log_or": 2.6979 },
+    "sft": {
+      "rows": 1043,
+      "epochs": 2,
+      "last_50_mean_loss": 0.2057
+    },
+    "orpo": {
+      "pairs": 402,
+      "epochs": 1,
+      "last_40_mean_loss": 0.4335,
+      "last_40_mean_log_or": 2.6979
+    },
     "training_cell_seconds": 1619.291,
     "six_cell_seconds": 1711.347,
     "verification": "Input and export ZIP hashes matched Colab. MLX loaded 134 LoRA pairs with 9,502,720 finite parameters.",
@@ -963,8 +972,17 @@
     "run_record": "Results/distill-triage-08b/lora-triage-2b-colab.run.json",
     "gpu": "NVIDIA A100-SXM4-40GB",
     "images": 1624,
-    "sft": { "rows": 1043, "epochs": 1, "last_50_mean_loss": 0.2300 },
-    "orpo": { "pairs": 402, "epochs": 1, "last_40_mean_loss": 0.4875, "last_40_mean_log_or": 2.0843 },
+    "sft": {
+      "rows": 1043,
+      "epochs": 1,
+      "last_50_mean_loss": 0.23
+    },
+    "orpo": {
+      "pairs": 402,
+      "epochs": 1,
+      "last_40_mean_loss": 0.4875,
+      "last_40_mean_log_or": 2.0843
+    },
     "training_cell_seconds": 952.42,
     "verification": "The input bundle, export ZIP and both adapter files matched Colab SHA-256 hashes. MLX loaded 134 LoRA pairs with 14,680,064 finite parameters.",
     "coverage": "Training reused the 2025 and 2026 bundle (0 photos from 2024). Evaluated on all 187 StormHacks 2024 shortlist photos (33 GT pos, 154 GT neg).",
@@ -990,6 +1008,3887 @@
         "proj_cold_h_per_1k": 0.94
       },
       "standalone_proj_cold_h_per_1k": 0.98
+    }
+  },
+  "local_speed_audit_2026_12_24": {
+    "scope": "Local timing and decision comparisons on M2 16 GB, macOS 26.7.1, AC. Existing working tree with only the control prefill block restored from 4c21b99e. No production setting changed.",
+    "local_record": "Results/speed-audit-20261224/REPORT.md",
+    "cold_2026": "The completed fresh-2026-speed-v1 run took 6983.17 s for 1320 photos, or 88.17 min per 1000. Stage 2 used 671 fresh calls and 68.14 min per 1000 including fusion. The fixed 57 min Stage 1 allowance overstates the measured 19.63 min evidence pass.",
+    "prefill": "Qwen3.5 4B MLX 4-bit 32f3e8ec, ORPO v2 f42644dd0046 at 0.5. Across 24 interleaved pairs, 24 identical JSON outputs and guarded decisions. Full call mean 5.635 to 5.623 s. Estimated saving 0.10 min per 1000, paired bootstrap 95% interval -1.61 to +2.15. Jump-Forward overwrites unused lazy logits before sampling.",
+    "siglip2_coreml": "SigLIP2 base patch16 224 revision 75de2d55, FP16 CPU_AND_NE batch 1 with re-embedded galleries. Fresh retrieval and concurrent OCR on 96 randomly drawn 2026 photos took 94.29 s MPS vs 51.84 s Core ML. Projection 7.37 min saved per 1000, versus 5.19 in a separate 24-photo paired pilot. ANE activity supported by system power readings and compute plan.",
+    "accuracy": "All 361 photos from 2024 with frozen OCR and text, 52% shortlist and 3% rescue. Core ML changed 34 top logos. Raw top one 25 to 22 of 38 gallery matches. After 10 changed judgments, both arms had the same 48 of 63 correct folders and 28 of 30 named auto primary matches. Known retention 54 to 56 of 68. Review 52 to 55, stacks 44 to 46.",
+    "stopping": "Current two low-yield blocks deferred 37, 0 and 186 initial candidates in 2024, 2025 and 2026. Estimated savings 13.81, 0 and 17.18 min per 1000. Correct first sponsors 48/63, 161/217, 158/230 became 48, 161, 155. Review photos fell from 344 to 309. The high-confidence-only rule also lost three in 2026.",
+    "rescue": "At full depth, omitting 72 Stage 2.5 calls saved an estimated 4.32 min per 1000 across 2391 photos. Correct folders stayed at 367/510 with one loss and one gain. Known retention 418 to 416. Review 344 to 328.",
+    "negative_bursts_2026": "Individually judging 26 copied negative decisions took 186.0 s in extra direct calls. Correct folders stayed at 158 of 230. Known retention rose from 180 to 182, review from 177 to 178.",
+    "limits": "The new comparisons used pooled v7 fusion without face processing and provisional labels. They measure regressions, not independent precision. A random retrieval sample does not establish final 2026 accuracy. No full cold run of combined optimizations, controlled fan test or 40-55 min per 1000 floor was established."
+  },
+  "coreml_shortlist_qualification_2026_12_24": {
+    "scope": "Paired development replays, StormHacks 2024\u20132026, same 4B, event contexts, 3% exemplar rescue, pooled meta fusion and evidence rules. Face processing disabled. Full fresh 2025 and 2026 Core ML album, logo and product embeddings. Reused OCR, text and cache-key-identical 4B responses. New calls on changed model inputs.",
+    "artifacts": "Results/coreml-qualification-20261224/REPORT.md",
+    "run_cost": "Estimated minutes per 1,000 album photos. Per-call recorded times by original key, original year mean for new inputs, historical fixed cost and observed encoder times with overlapping OCR. 2024 image cache warm so 4B only. Other work overlapped retrieval. No combined cold rerun.",
+    "rules": "52% is the ceiling for the normal CLI. After 30%, stop after two consecutive complete 4% blocks below 20% any-confidence in-context or Every sponsor yield. High requires high confidence. Fixed 36% and full 52% disable stopping. Rescue follows each rule.",
+    "observed_counts": "Right counts first sponsor matches among in-context labeled photos in either active tier. Retained counts any known photo active. Auto matches include any correct primary among labeled auto rows. Every counts shared-only photos routed to Every sponsor.",
+    "years": {
+      "2024": {
+        "photos": 361,
+        "named": 63,
+        "known": 68,
+        "shared_only": 2,
+        "MPS": {
+          "fixed_36": {
+            "first": 129,
+            "calls": 125,
+            "right": 48,
+            "retained": 54,
+            "auto_ok": 28,
+            "auto_named": 30,
+            "review": 46,
+            "stacks": 41,
+            "every": 0,
+            "charged": 51.18
+          },
+          "yield": {
+            "first": 150,
+            "calls": 145,
+            "right": 48,
+            "retained": 54,
+            "auto_ok": 28,
+            "auto_named": 30,
+            "review": 50,
+            "stacks": 44,
+            "every": 0,
+            "charged": 59.07
+          },
+          "full_52": {
+            "first": 187,
+            "calls": 180,
+            "right": 48,
+            "retained": 54,
+            "auto_ok": 28,
+            "auto_named": 30,
+            "review": 52,
+            "stacks": 44,
+            "every": 0,
+            "charged": 72.74
+          },
+          "high_confidence": {
+            "first": 136,
+            "calls": 131,
+            "right": 48,
+            "retained": 54,
+            "auto_ok": 28,
+            "auto_named": 30,
+            "review": 48,
+            "stacks": 43,
+            "every": 0,
+            "charged": 53.67
+          }
+        },
+        "Core ML": {
+          "fixed_36": {
+            "first": 129,
+            "calls": 124,
+            "right": 48,
+            "retained": 55,
+            "auto_ok": 28,
+            "auto_named": 30,
+            "review": 49,
+            "stacks": 43,
+            "every": 0,
+            "charged": 51.09
+          },
+          "yield": {
+            "first": 136,
+            "calls": 131,
+            "right": 48,
+            "retained": 55,
+            "auto_ok": 28,
+            "auto_named": 30,
+            "review": 49,
+            "stacks": 43,
+            "every": 0,
+            "charged": 53.57
+          },
+          "full_52": {
+            "first": 187,
+            "calls": 180,
+            "right": 48,
+            "retained": 56,
+            "auto_ok": 28,
+            "auto_named": 30,
+            "review": 55,
+            "stacks": 46,
+            "every": 0,
+            "charged": 72.42
+          },
+          "high_confidence": {
+            "first": 136,
+            "calls": 131,
+            "right": 48,
+            "retained": 55,
+            "auto_ok": 28,
+            "auto_named": 30,
+            "review": 49,
+            "stacks": 43,
+            "every": 0,
+            "charged": 53.57
+          }
+        }
+      },
+      "2025": {
+        "photos": 710,
+        "named": 217,
+        "known": 221,
+        "shared_only": 30,
+        "coreml_image_run": {
+          "seconds": 305.95,
+          "minutes_per_1000": 7.18,
+          "crops": 28147,
+          "fresh_4b_full": 31
+        },
+        "MPS": {
+          "fixed_36": {
+            "first": 255,
+            "calls": 252,
+            "right": 152,
+            "retained": 167,
+            "auto_ok": 106,
+            "auto_named": 107,
+            "review": 80,
+            "stacks": 71,
+            "every": 7,
+            "charged": 54.29,
+            "projected": 72.15
+          },
+          "yield": {
+            "first": 369,
+            "calls": 363,
+            "right": 161,
+            "retained": 184,
+            "auto_ok": 109,
+            "auto_named": 112,
+            "review": 115,
+            "stacks": 103,
+            "every": 7,
+            "charged": 74.35,
+            "projected": 92.2
+          },
+          "full_52": {
+            "first": 369,
+            "calls": 363,
+            "right": 161,
+            "retained": 184,
+            "auto_ok": 109,
+            "auto_named": 112,
+            "review": 115,
+            "stacks": 103,
+            "every": 7,
+            "charged": 74.35,
+            "projected": 92.2
+          },
+          "high_confidence": {
+            "first": 369,
+            "calls": 363,
+            "right": 161,
+            "retained": 184,
+            "auto_ok": 109,
+            "auto_named": 112,
+            "review": 115,
+            "stacks": 103,
+            "every": 7,
+            "charged": 74.35,
+            "projected": 92.2
+          }
+        },
+        "Core ML": {
+          "fixed_36": {
+            "first": 255,
+            "calls": 252,
+            "right": 151,
+            "retained": 166,
+            "auto_ok": 105,
+            "auto_named": 106,
+            "review": 79,
+            "stacks": 70,
+            "every": 7,
+            "charged": 54.21,
+            "projected": 62.78
+          },
+          "yield": {
+            "first": 369,
+            "calls": 365,
+            "right": 161,
+            "retained": 182,
+            "auto_ok": 107,
+            "auto_named": 110,
+            "review": 118,
+            "stacks": 106,
+            "every": 7,
+            "charged": 75.08,
+            "projected": 83.65
+          },
+          "full_52": {
+            "first": 369,
+            "calls": 365,
+            "right": 161,
+            "retained": 182,
+            "auto_ok": 107,
+            "auto_named": 110,
+            "review": 118,
+            "stacks": 106,
+            "every": 7,
+            "charged": 75.08,
+            "projected": 83.65
+          },
+          "high_confidence": {
+            "first": 369,
+            "calls": 365,
+            "right": 161,
+            "retained": 182,
+            "auto_ok": 107,
+            "auto_named": 110,
+            "review": 118,
+            "stacks": 106,
+            "every": 7,
+            "charged": 75.08,
+            "projected": 83.65
+          }
+        }
+      },
+      "2026": {
+        "photos": 1320,
+        "named": 230,
+        "known": 230,
+        "shared_only": 24,
+        "coreml_image_run": {
+          "seconds": 930.6,
+          "minutes_per_1000": 11.75,
+          "crops": 55563,
+          "fresh_4b_full": 31
+        },
+        "MPS": {
+          "fixed_36": {
+            "first": 475,
+            "calls": 469,
+            "right": 156,
+            "retained": 172,
+            "auto_ok": 92,
+            "auto_named": 102,
+            "review": 138,
+            "stacks": 110,
+            "every": 9,
+            "charged": 47.96,
+            "projected": 68.58
+          },
+          "yield": {
+            "first": 500,
+            "calls": 494,
+            "right": 155,
+            "retained": 175,
+            "auto_ok": 92,
+            "auto_named": 102,
+            "review": 144,
+            "stacks": 116,
+            "every": 9,
+            "charged": 50.14,
+            "projected": 70.76
+          },
+          "full_52": {
+            "first": 686,
+            "calls": 671,
+            "right": 158,
+            "retained": 180,
+            "auto_ok": 92,
+            "auto_named": 103,
+            "review": 177,
+            "stacks": 144,
+            "every": 9,
+            "charged": 67.55,
+            "projected": 88.17
+          },
+          "high_confidence": {
+            "first": 500,
+            "calls": 494,
+            "right": 155,
+            "retained": 175,
+            "auto_ok": 92,
+            "auto_named": 102,
+            "review": 144,
+            "stacks": 116,
+            "every": 9,
+            "charged": 50.14,
+            "projected": 70.76
+          }
+        },
+        "Core ML": {
+          "fixed_36": {
+            "first": 475,
+            "calls": 471,
+            "right": 158,
+            "retained": 173,
+            "auto_ok": 93,
+            "auto_named": 104,
+            "review": 139,
+            "stacks": 110,
+            "every": 8,
+            "charged": 48.15,
+            "projected": 60.92
+          },
+          "yield": {
+            "first": 604,
+            "calls": 598,
+            "right": 160,
+            "retained": 179,
+            "auto_ok": 93,
+            "auto_named": 105,
+            "review": 164,
+            "stacks": 132,
+            "every": 9,
+            "charged": 60.23,
+            "projected": 73.01
+          },
+          "full_52": {
+            "first": 686,
+            "calls": 673,
+            "right": 161,
+            "retained": 180,
+            "auto_ok": 93,
+            "auto_named": 105,
+            "review": 175,
+            "stacks": 142,
+            "every": 9,
+            "charged": 67.68,
+            "projected": 80.46
+          },
+          "high_confidence": {
+            "first": 500,
+            "calls": 496,
+            "right": 158,
+            "retained": 175,
+            "auto_ok": 93,
+            "auto_named": 104,
+            "review": 140,
+            "stacks": 111,
+            "every": 9,
+            "charged": 50.43,
+            "projected": 63.2
+          }
+        }
+      }
+    },
+    "pooled_2025_26_change_with_yield": {
+      "MPS \u00b7 current": {
+        "estimated_minutes_saved_per_1000_vs_52": 11.32,
+        "correct_vs_52": -3,
+        "estimated_minutes_added_per_1000_vs_36": 8.43,
+        "correct_vs_36": 8,
+        "retained_vs_36": 20,
+        "review_vs_36": 41
+      },
+      "MPS \u00b7 high confidence": {
+        "estimated_minutes_saved_per_1000_vs_52": 11.32,
+        "correct_vs_52": -3,
+        "estimated_minutes_added_per_1000_vs_36": 8.43,
+        "correct_vs_36": 8,
+        "retained_vs_36": 20,
+        "review_vs_36": 41
+      },
+      "Core ML \u00b7 current": {
+        "estimated_minutes_saved_per_1000_vs_52": 4.85,
+        "correct_vs_52": -1,
+        "estimated_minutes_added_per_1000_vs_36": 15.16,
+        "correct_vs_36": 12,
+        "retained_vs_36": 22,
+        "review_vs_36": 64
+      },
+      "Core ML \u00b7 high confidence": {
+        "estimated_minutes_saved_per_1000_vs_52": 11.22,
+        "correct_vs_52": -3,
+        "estimated_minutes_added_per_1000_vs_36": 8.79,
+        "correct_vs_36": 10,
+        "retained_vs_36": 18,
+        "review_vs_36": 40
+      }
+    },
+    "coreml_full_52": "2025 lost two correct first sponsors and added two, two fewer known photos retained. 2026 added three, lost zero, retained the same number. Named automatic mismatches increased by one in 2026. Keep opt-in with all-image MPS fallback and separate caches.",
+    "prompt_projection_test": {
+      "method": "For >=256-token prompts, replace affine 4-bit projections with BF16 dequantization and matmul. Default decode. Eight synchronized order-balanced pairs after warmups. No runtime change.",
+      "effect": "A 2026 sponsor response became none. A 2025 evidence string changed. Keep the original path.",
+      "paired_raw_matches": 6,
+      "paired_margin_matches": 1,
+      "mean_wall_saved_seconds": 0.6049,
+      "bootstrap_95_seconds": [
+        0.3233,
+        0.9012
+      ]
+    },
+    "decision": "No demonstrated sub-hour configuration preserving every outcome. Core ML at full 52% would need sustained 4B calls under about 6.00 s in 2025 and 5.56 s in 2026. Current exit produces 52% and 45.8% on Core ML. Keep defaults. The 2026 high-confidence exit at 37.9% is a different policy.",
+    "limits": "Labels provisional. Review suggestions included in first-sponsor matches. Existing events used by fusion. No independent validation on other sponsors, merchandise or capture sessions. No post-review precision estimate.",
+    "field_units": "first is initial rows processed, calls includes rescue excluding fast paths and burst copies, charged is 4B min/1k, projected is estimated end-to-end min/1k."
+  },
+  "coreml_high_yield_default_2026_12_24": {
+    "default": "Album retrieval prefers Results/models/siglip2-b1.mlpackage with a verified manifest. MPS fallback for missing default package or unavailable backend. The Balanced app preset inherits the album CLI defaults.",
+    "policy": "High confidence required for either Every sponsor or a named in-context sponsor to count as a yield hit. After 30%, stop at two consecutive complete 4% blocks (at least 12 rows each) under 20%. The normal 52% ceiling and separate 3% exemplar rescue are unchanged. Supersedes the earlier opt-in decision.",
+    "controls": [
+      "--siglip-mps",
+      "--adaptive-stop-confidence any",
+      "--no-adaptive-stop"
+    ],
+    "checks": "Ten-photo default CLI with 4B matched every qualified image embedding. Replaying the production Stage 2 CLI with the qualified Core ML rankings and exact cached judgments reproduced the expected tiers, folders, primary and secondary sponsor lists on all 2030 photos. 295 backend tests and 62 web tests passed.",
+    "results": {
+      "2025": {
+        "photos": 710,
+        "first_pass": 369,
+        "first_pass_pct": 51.97,
+        "right": 161,
+        "labeled_in_context": 217,
+        "retained": 182,
+        "known": 221,
+        "review": 118,
+        "projected_minutes_per_1000": 83.65
+      },
+      "2026": {
+        "photos": 1320,
+        "first_pass": 500,
+        "first_pass_pct": 37.88,
+        "right": 158,
+        "labeled_in_context": 230,
+        "retained": 175,
+        "known": 230,
+        "review": 140,
+        "projected_minutes_per_1000": 63.2
+      }
+    },
+    "aggregate": {
+      "estimated_minutes_per_1000": 70.36,
+      "first_pass_pct": 42.81,
+      "first_sponsor_correct": 319,
+      "labeled_in_context": 447,
+      "first_sponsor_correct_pct": 71.36,
+      "retained_known_pct": 79.16,
+      "review_pct": 12.71,
+      "automatic_named_primary_matches": "200/214",
+      "full_coreml_correct_matches_preserved": "319/322"
+    },
+    "comparisons": {
+      "previous_mps_any_yield": {
+        "reference_minutes_per_1000": 78.26,
+        "runtime_change_percent": -10.1,
+        "correct_count_change": 3,
+        "review_count_change": -1
+      },
+      "coreml_fixed52": {
+        "reference_minutes_per_1000": 81.58,
+        "runtime_change_percent": -13.75,
+        "correct_count_change": -3,
+        "review_count_change": -35
+      },
+      "coreml_fixed36": {
+        "reference_minutes_per_1000": 61.57,
+        "runtime_change_percent": 14.27,
+        "correct_count_change": 10,
+        "review_count_change": 40
+      },
+      "coreml_any_yield": {
+        "reference_minutes_per_1000": 76.73,
+        "runtime_change_percent": -8.31,
+        "correct_count_change": -2,
+        "review_count_change": -24
+      }
+    },
+    "limits": "Projected times on previously used 2025 and 2026 albums. Same 4B settings, pooled fusion, no face matching or escalation. Provisional labels, including review suggestions. These are not measured cold elapsed times or results after human review.",
+    "artifacts": "Results/defaults-20261224/verification.log"
+  },
+  "prioritize_ready_replay_2026_12_24": {
+    "decision": "Optional --prioritize-ready on both backend CLIs. The default stays Core ML and high-confidence yield. No adapter or model changes.",
+    "selection": "Keep the first 25% in shortlist order and later safety-floor rows, explicit rescues, sponsor OCR, products, top visual z >=2.5 or ranker hint crop with top z >=1.5. Append new deferrals after existing background rows. Keep 3% exemplar rescue and all Ready guards.",
+    "metrics": "Photos. Named and ok refer to named automatic assignments and matching primaries. Right counts correct first sponsors across automatic and review tiers. Known is active known photos. Every is correct shared-only routing. Min4b, min1k, recorded_total and saved are estimated minutes per 1000 photos. No total for warm-cache 2024.",
+    "pooled_2025_26": {
+      "default": {
+        "n": 2030,
+        "first": 869,
+        "paid": 861,
+        "named": 214,
+        "ok": 200,
+        "auto": 243,
+        "right": 319,
+        "known": 357,
+        "review": 258,
+        "every": 16,
+        "min4b": 59.052,
+        "min1k": 70.357,
+        "recorded_total": 71.564,
+        "saved": 0.0,
+        "ready_pct": 93.458,
+        "right_pct": 71.365
+      },
+      "prioritize_ready": {
+        "n": 2030,
+        "first": 648,
+        "paid": 657,
+        "named": 213,
+        "ok": 200,
+        "auto": 239,
+        "right": 309,
+        "known": 338,
+        "review": 204,
+        "every": 15,
+        "min4b": 46.173,
+        "min1k": 57.477,
+        "recorded_total": 58.31,
+        "saved": 12.879,
+        "ready_pct": 93.897,
+        "right_pct": 69.128
+      }
+    },
+    "prioritize_ready_by_year": {
+      "2024": {
+        "n": 361,
+        "first": 98,
+        "paid": 94,
+        "named": 32,
+        "ok": 30,
+        "auto": 32,
+        "right": 47,
+        "known": 54,
+        "review": 42,
+        "every": 0,
+        "min4b": 39.558,
+        "min1k": null,
+        "recorded_total": null,
+        "saved": 14.012
+      },
+      "2025": {
+        "n": 710,
+        "first": 265,
+        "paid": 262,
+        "named": 109,
+        "ok": 107,
+        "auto": 122,
+        "right": 155,
+        "known": 171,
+        "review": 85,
+        "every": 7,
+        "min4b": 56.159,
+        "min1k": 64.729,
+        "recorded_total": 66.618,
+        "saved": 18.924
+      },
+      "2026": {
+        "n": 1320,
+        "first": 383,
+        "paid": 395,
+        "named": 104,
+        "ok": 93,
+        "auto": 117,
+        "right": 154,
+        "known": 167,
+        "review": 119,
+        "every": 8,
+        "min4b": 40.802,
+        "min1k": 53.576,
+        "recorded_total": 53.842,
+        "saved": 9.628
+      }
+    },
+    "paired_2025_26": "All 200 previously correct named Ready assignments retained with unchanged primary sponsors. One unmatched named automatic assignment removed. Lost 11 correct late review matches and gained one. No sponsor lost all its correct matches. Shared-only routing 16/54 to 15/54. All lost matches were deferred without a model call.",
+    "runtime": "Recorded original key times plus same-year average for new inputs and prior Core ML fixed costs. Counting actual newly timed calls instead gives 58.31 min/1000. 2025 alone projected at 64.73 and 2026 at 53.58. These are paired projections, not full cold measurements.",
+    "fresh_2025_check": {
+      "n": 24,
+      "raw_matches": 24,
+      "margin_matches": 24,
+      "mean_seconds": 8.054,
+      "projected_min1k_if_sustained": 58.11,
+      "sampling_only_interval": [
+        54.17,
+        62.13
+      ]
+    },
+    "checks": "Reproduced the candidate routing on all 2391 photos from 2024-26 through the CLI. 296 backend and 62 web tests passed. V2 ORPO rank 8 at 0.5. No new LoRA training. Selective BF16 prefill and Core ML request batching were tested separately and excluded.",
+    "limits": "Same development albums and pooled fusion, provisional labels, face matching and 9B escalation disabled. Outcomes on new events, sponsors, merchandise and capture sessions may differ. Short samples cannot measure sustained throttling.",
+    "artifacts": "Results/last-mile-20261224/REPORT.md"
+  },
+  "deferred_recheck_2026_12_24": {
+    "decision": "Optional --recheck-deferred. Defaults unchanged. Only use representative matching on albums with signed consent. The replay used existing local InsightFace buffalo_l embeddings for 2025 and 2026. No 2024 face processing.",
+    "protocol": "Core ML SigLIP2, high-confidence stopping, 52% ceiling, 3% exemplar rescue, Qwen3.5 4B 4-bit, ORPO v2 alpha 0.5, pooled meta fusion, no 9B or enum escape. Reuse exact original packets and keys. All scoring uses separate provisional reference labels.",
+    "selection": "After exemplar rescue, inspect at most floor(1.5% of album) skipped original shortlist packets. Eligible product references need verified event mapping where applicable, crop cosine >=0.50 and z >=5 relative to at least 50 deferred photos. Explicit face opt-in allows repeated appearances in two high-confidence single-sponsor judgments to nominate VLM calls, using >=0.75 cosine and existing exclusions. Neither signal directly assigns a folder.",
+    "metrics": "Calls exclude burst and shortcut rows. Ok counts matching named Ready assignments out of named. Right counts correct first sponsors out of 447, including Review. Known counts retained photos out of 451. Shared counts correct Every sponsor matches out of 54 shared-only photos. Time in estimated minutes per 1000.",
+    "pooled_2025_26": {
+      "default": {
+        "n": 2030,
+        "calls": 861,
+        "ok": 200,
+        "named": 214,
+        "right": 319,
+        "known": 357,
+        "review": 258,
+        "stacks": 217,
+        "shared": 16,
+        "min1k": 70.357
+      },
+      "default_with_face": {
+        "n": 2030,
+        "calls": 861,
+        "ok": 204,
+        "named": 218,
+        "right": 325,
+        "known": 361,
+        "review": 271,
+        "stacks": 227,
+        "shared": 16,
+        "min1k": 70.357
+      },
+      "prioritize_ready": {
+        "n": 2030,
+        "calls": 657,
+        "ok": 200,
+        "named": 213,
+        "right": 309,
+        "known": 338,
+        "review": 204,
+        "stacks": 171,
+        "shared": 15,
+        "min1k": 57.477
+      },
+      "prioritize_ready_with_face": {
+        "n": 2030,
+        "calls": 657,
+        "ok": 204,
+        "named": 217,
+        "right": 315,
+        "known": 342,
+        "review": 218,
+        "stacks": 182,
+        "shared": 15,
+        "min1k": 57.477
+      },
+      "prioritize_ready_with_product_rechecks": {
+        "n": 2030,
+        "calls": 668,
+        "ok": 200,
+        "named": 213,
+        "right": 313,
+        "known": 342,
+        "review": 211,
+        "stacks": 175,
+        "shared": 15,
+        "min1k": 58.238
+      },
+      "prioritize_ready_with_face_and_rechecks": {
+        "n": 2030,
+        "calls": 677,
+        "ok": 204,
+        "named": 217,
+        "right": 326,
+        "known": 353,
+        "review": 232,
+        "stacks": 190,
+        "shared": 15,
+        "min1k": 58.797
+      }
+    },
+    "combined_by_year": {
+      "2025": {
+        "n": 710,
+        "calls": 272,
+        "ok": 107,
+        "named": 109,
+        "right": 165,
+        "known": 179,
+        "review": 102,
+        "stacks": 91,
+        "shared": 7,
+        "min1k": 66.614
+      },
+      "2026": {
+        "n": 1320,
+        "calls": 405,
+        "ok": 97,
+        "named": 108,
+        "right": 161,
+        "known": 174,
+        "review": 130,
+        "stacks": 99,
+        "shared": 8,
+        "min1k": 54.592
+      }
+    },
+    "recovery": "Recovered 9 of 11 earlier first-sponsor losses, all in Review. Product outliers recovered all four Indomie photos. Repeat appearances led to four MentorMates and one Huawei recovery. Two 2025 misses remain. All 309 correct first sponsors and 200 matching Ready assignments in fast mode survived. Standard face fusion added four matching Ready assignments.",
+    "isolation": "Two additional 1Password photos promoted with face support changed the visual merchandise clusters. Limiting merchandise exemplars to primaries clearing the automatic threshold without the face term kept both displaced 1Password review matches. Correct first sponsors rose from 324 to 326 at the same 232 reviews.",
+    "timing": "Fast mode 57.48 to 58.80 projected minutes per 1000. Includes 20 additional judgments and 0.63 s of cached selection across both albums. Same original-key times, yearly mean for 67 new keys, fixed costs and overlapping face assumption as the earlier audit. Charging all recorded key times gives 59.45. No sustained cold wall measurement.",
+    "checks": "2025 and 2026 CLI controls and final replays. Of the 20 rechecks, 18 matched existing keys, two required new inference and all replayed from cache in the final validation. 2024 product-only control had no selections and unchanged decisions. 302 backend and 62 web tests passed.",
+    "limits": "The same development albums informed thresholds and evaluation. Missing labels cannot establish precision. Rechecks added 28 review photos relative to face-off fast mode, or 14 relative to face-on fast mode. New albums, product variants and sustained thermal performance remain unverified.",
+    "artifacts": "Results/last-mile-20261224/recovery/REPORT.md"
+  },
+  "ready_head_sweep_2026_12_24": {
+    "protocol": "15% to 28% by one percentage point with --prioritize-ready --recheck-deferred. Same settings as deferred_recheck_2026_12_24. Face rescue on 2025 and 2026 only. Identical ordered selections share a replay. Original shortlist ceiling, rescue, recheck and stopping rules unchanged.",
+    "recommendation": "17% for speed when a change of one Ready photo is acceptable. Keep 25% for the original set. Both CLIs accept --ready-head-percent with --prioritize-ready. Default 25 unchanged.",
+    "metrics": "Counts pool 2391 photos over 2024\u201326. Ready matches are named primary matches, correct first includes review, known is active labeled photos. Time is a weighted projection for 2025\u201326 only. Warm 2024 retrieval precludes a comparable total.",
+    "columns": [
+      "percent",
+      "estimated_min_1k_2025_26",
+      "correct_ready",
+      "named_ready",
+      "correct_first_of_510",
+      "known_of_519",
+      "review",
+      "shared_of_56",
+      "lost_correct_ready_vs25",
+      "new_correct_ready_vs25"
+    ],
+    "rows": [
+      [
+        15,
+        54.22,
+        233,
+        250,
+        365,
+        392,
+        263,
+        15,
+        2,
+        1
+      ],
+      [
+        16,
+        54.96,
+        234,
+        251,
+        367,
+        394,
+        265,
+        15,
+        1,
+        1
+      ],
+      [
+        17,
+        55.28,
+        234,
+        249,
+        368,
+        396,
+        256,
+        15,
+        1,
+        1
+      ],
+      [
+        18,
+        55.74,
+        233,
+        248,
+        369,
+        398,
+        258,
+        15,
+        1,
+        0
+      ],
+      [
+        19,
+        56.08,
+        233,
+        248,
+        368,
+        398,
+        257,
+        15,
+        1,
+        0
+      ],
+      [
+        20,
+        56.49,
+        233,
+        248,
+        368,
+        398,
+        258,
+        15,
+        1,
+        0
+      ],
+      [
+        21,
+        56.81,
+        233,
+        248,
+        369,
+        401,
+        261,
+        15,
+        1,
+        0
+      ],
+      [
+        22,
+        57.24,
+        233,
+        248,
+        370,
+        404,
+        267,
+        15,
+        1,
+        0
+      ],
+      [
+        23,
+        57.81,
+        233,
+        248,
+        372,
+        406,
+        270,
+        15,
+        1,
+        0
+      ],
+      [
+        24,
+        58.45,
+        233,
+        249,
+        373,
+        406,
+        274,
+        15,
+        1,
+        0
+      ],
+      [
+        25,
+        58.8,
+        234,
+        249,
+        373,
+        407,
+        274,
+        15,
+        0,
+        0
+      ],
+      [
+        26,
+        59.39,
+        234,
+        250,
+        373,
+        407,
+        274,
+        15,
+        0,
+        0
+      ],
+      [
+        27,
+        59.95,
+        234,
+        250,
+        373,
+        408,
+        278,
+        15,
+        0,
+        0
+      ],
+      [
+        28,
+        60.54,
+        234,
+        250,
+        373,
+        408,
+        279,
+        15,
+        0,
+        0
+      ]
+    ],
+    "tradeoff": "At 17% all nine prior recoveries remain correct. One 2026 AMD Ready photo moves to Review and one Huawei Review photo moves to Ready. Six correct first sponsors lost and one gained. No new unmatched named Ready assignments. 16% adds two unmatched Ready photos. 25% is the lowest tested setting retaining every originally correct Ready photo.",
+    "album_estimates_17": "2024 33.72 minutes/1000 4B only, 2025 65.19 total and 2026 49.95 total. For 2025 the evidence filters alone required 263 calls at 0% and projected 64.73 minutes/1000.",
+    "limits": "Provisional labels on development albums. Predictions use historical per-key durations or original same-year means, plus projected fixed costs. Using all recorded durations gives 55.74 instead of 55.28 at 17%. No full cold timing.",
+    "checks": "Validated 42 album settings. CLI rerun at 17% reproduced all 2391 tiers, folders and primary and secondary lists. 304 backend and 62 web tests passed.",
+    "artifacts": "Results/last-mile-20261224/recovery/sweep/compare.html, albums.csv and pooled.csv"
+  },
+  "rescue_and_review_replay_2026_12_24": {
+    "status": "Offline comparison only. No default or model changes. Unassigned review additions are simulated after fusion. No reviewer decisions measured.",
+    "inputs": "Same 361, 710 and 1320 photos and reference labels as ready_head_sweep_2026_12_24. Core ML rankings, high-confidence yield, 52% ceiling, 3% exemplar rescue and 1.5% recheck budget. Qwen3.5 4B MLX 4-bit revision 32f3e8ecf65426fc3306969496342d504bfa13f3, ORPO v2 0.5, pooled meta fusion, no 9B or enum escape. Consented cached InsightFace for 2025 and 2026 only.",
+    "defaults": "The Standard app enables representative matching and restricts the list of sponsor names with enum escape. The album CLI defaults to face matching off without headshots. Both enable 3% exemplar rescue. Prefix filtering and deferred rechecks are optional. No exact app benchmark here.",
+    "metrics": "For 2025 and 2026, Ready means any primary match among automatic named assignments. First means correct first name in Ready or Review among 447 in-context photos. Known means retained among 451 positives. Shared counts correct Every sponsor routes among 54. Minutes per 1000 use historical per-key times or same-year means and projected fixed costs.",
+    "candidate": "Keep protected signals after the prefix. In the 3% rescue list, withhold shared exemplars and all but the first eight candidates per named sponsor without backfill. Keep independent rechecks and face fusion. Count only still-filtered withheld photos and unjudged photos up to the 25% rank in unassigned Review. No extra attributed photos are credited for the queue.",
+    "pooled_2025_26": {
+      "control-25": {
+        "min_per_1000": 58.8,
+        "calls": 677,
+        "ready_matches": 204,
+        "ready_named": 217,
+        "first": 326,
+        "known": 353,
+        "review": 232,
+        "shared": 15
+      },
+      "shared-25": {
+        "min_per_1000": 57.44,
+        "calls": 657,
+        "ready_matches": 204,
+        "ready_named": 216,
+        "first": 326,
+        "known": 355,
+        "review": 249,
+        "shared": 15
+      },
+      "cap8-25": {
+        "min_per_1000": 56.57,
+        "calls": 644,
+        "ready_matches": 204,
+        "ready_named": 216,
+        "first": 326,
+        "known": 359,
+        "review": 262,
+        "shared": 15
+      },
+      "cap8-17": {
+        "min_per_1000": 52.93,
+        "calls": 587,
+        "ready_matches": 206,
+        "ready_named": 218,
+        "first": 325,
+        "known": 366,
+        "review": 312,
+        "shared": 15
+      }
+    },
+    "comparisons": "At 17% with the cap, the queue simulation adds 79 photos to 233 actual Review and 17 positives to 349 known. Compared with the original 25% run it keeps all 353 known, loses one AMD Ready match to correct Review, gains three Huawei Ready matches and loses one net first name. Compared with unfiltered high-confidence yield plus face it loses 11 known and adds 16. The historical same-album run retained 371 known.",
+    "coverage": "All three years at 17% with the cap and simulated queue have 420/519 known, 369/510 first, 236/250 named Ready and 362 Review. At 25% with the cap they have 413/519, 373/510, 234/248 and 305. 2024 retrieval was warm. Projected totals at 17% with the cap are 63.78 and 47.09 minutes per 1000 for 2025 and 2026.",
+    "checks": "30 matched cached replays including both prefixes, shared deferral and caps 4, 8 and 12. Six controls reproduced tiers, folders and primary and secondary lists. Twelve simulations giving shortcuts priority over cache hits yielded identical routing for control and cap 8. These were familiar development albums with provisional labels. No cold timing or precision claim.",
+    "artifacts": "Results/recall-speed-advice-20261224/REPORT.md, ablation.json, denominators.json, per-photo.csv, matched/ and cold-order/"
+  },
+  "web_standard_17_cold_2026_12_24": {
+    "control_artifact": "Prior forecast Results/recall-speed-advice-20261224/ablation.json SHA256 628ddd135bf488adfd8bf765bed8b5d3186b0a193fbf1e1a910e447743125cbd. No matched unmodified cold control.",
+    "decision": "Both measured trials finished under 60 minutes per 1000. Retain current defaults pending a separate rollout decision.",
+    "setup": "Standard web server argument builder and isolated instrumented CLI snapshot of working files based on 4c21b99e77b299d699befe025b2be6116803918e. Restricted sponsor names enabled. Qwen3.5 4B MLX 4-bit revision 32f3e8ecf65426fc3306969496342d504bfa13f3 with ORPO v2 at 0.5, Core ML SigLIP2, Apple Vision, product references, pooled meta fusion and consented InsightFace. 2025 organizer v4 context in both stages. 2026 event context unchanged.",
+    "policy": "17% guaranteed, protected later evidence, 52% ceiling and high-confidence yield. Skip shared nominations in the 3% rescue pool. Retain the first eight per named sponsor. No backfill. Recheck up to 1.5% independently. Route filtered withheld nominations and still-filtered photos through the 25% rank to unassigned Review after fusion.",
+    "boundary": "Sequential 2025 and 2026 on M2 16 GB on AC. One process launch through successful exit per album. Empty embedding, OCR, face and answer caches, installed models and OS caches retained. Includes final verification. Excludes intake, browser display, scoring and human decisions. 584 fresh model calls. No invalid rows, failed judgments or reused answers.",
+    "metrics": "Right and wrong use the first folder in Ready or Review for 451 known positives, including four shared-only 2025 references. Known includes unassigned review. Ready and Review include the full 2030. Separate shared-only scorer uses 54.",
+    "observed": {
+      "2025": {
+        "photos": 710,
+        "positive": 221,
+        "wall_s": 2371.532,
+        "minutes_per_1000": 55.67,
+        "right": 168,
+        "wrong": 12,
+        "unassigned": 1,
+        "lost": 40,
+        "known": 181,
+        "ready": 116,
+        "review": 126,
+        "auto_right": 104,
+        "auto_wrong": 4,
+        "shared_right": 7,
+        "shared": 30
+      },
+      "2026": {
+        "photos": 1320,
+        "positive": 230,
+        "wall_s": 3365.986,
+        "minutes_per_1000": 42.5,
+        "right": 154,
+        "wrong": 12,
+        "unassigned": 17,
+        "lost": 47,
+        "known": 183,
+        "ready": 116,
+        "review": 196,
+        "auto_right": 96,
+        "auto_wrong": 1,
+        "shared_right": 7,
+        "shared": 24
+      },
+      "combined": {
+        "photos": 2030,
+        "positive": 451,
+        "wall_s": 5737.518,
+        "minutes_per_1000": 47.106,
+        "right": 322,
+        "wrong": 24,
+        "unassigned": 18,
+        "lost": 87,
+        "known": 364,
+        "ready": 232,
+        "review": 322,
+        "auto_right": 200,
+        "auto_wrong": 5,
+        "shared_right": 14,
+        "shared": 54
+      }
+    },
+    "time": "Minutes per 1000 include 35.76 for the main 4B pass including startup, 7.34 for concurrent OCR and images, 1.72 for exemplar rescue and 1.77 for rechecks. Across all passes prefill alone used 24.82. Face embedding took 72.68 and 178.74 seconds respectively and finished during the main pass. Neither album triggered yield stopping.",
+    "isolated_checks": "Reproduced all 2030 tiers, folders and primary and secondary names. Relative to removing each step with other judgments fixed, final face fusion added 11 right folders, rechecks added 6, extra unassigned review retained 16 known in 78 entries, and 25 exemplar model calls gave zero net right folders but two additional correct Ready placements. Switching 576 matched calls back to earlier unrestricted answers added five right folders but also three wrong Ready assignments. Replay differences do not establish causation.",
+    "limits": "Comparisons with the previous forecast are directional. Familiar development albums, pooled fusion, training overlap, provisional labels. The first 10-photo pilot exceeded the queue budget. A separate 10-photo pilot passed. Neither pilot contributes to measurements.",
+    "artifacts": "Results/web-cold17-20261224/report.html, summary.json, known-photos.csv, benchmark.diff, sources.sha256, worker.sha256, telemetry.jsonl and per-year run directories."
+  },
+  "adaptive_sponsor_yield_trial_2026_12_24": {
+    "decision": "Keep app defaults unchanged. The six-judgment sponsor rule preserved right folders and correct Ready assignments, retained four more known positives net, and took longer in this cold comparison.",
+    "control": "web_standard_17_cold_2026_12_24. Also measured 361 photos from 2024 with no faces or product references, using a separate seven-name test gallery including the existing MLH reference after the initial incomplete gallery failed.",
+    "design": "17% head and global high-confidence stopping retained. Keep protected evidence and all possible burst anchors. For remaining visual leads, defer if fewer than 20% of the last six judgments for this visual owner confirmed the owner with high confidence. Run rescue and rechecks again. Keep the original detail crop when a deferred lead returns through exemplar rescue. Send still-filtered leads to unassigned Review.",
+    "validation": "The policy screen selected no density or agreement threshold. The six-judgment window qualified on 2024 plus 2025 only. Holding later nominations fixed overestimated damage. Rebuilding them and protecting all potential burst anchors preserved all 322 right folders. Reusing the original crop recovered one Arc\u2019teryx Ready assignment. This follow-up used visible development failures. The final fixed rule is exploratory, with one new cold run per 2025 and 2026 album. All 2030 final routing decisions matched replay. No weight or app changes.",
+    "control_2024_no_faces": {
+      "n": 361,
+      "positive": 68,
+      "right": 45,
+      "wrong": 3,
+      "unassigned": 5,
+      "lost": 15,
+      "known": 53,
+      "ready": 38,
+      "review": 42,
+      "auto_right": 37,
+      "auto_wrong": 1,
+      "shared_right": 0,
+      "shared": 2,
+      "covered": 5,
+      "n_resp": 70,
+      "wall_seconds": 666.623,
+      "minutes_per_1000": 30.777
+    },
+    "cold": {
+      "2025": {
+        "n": 710,
+        "positive": 221,
+        "right": 168,
+        "wrong": 11,
+        "unassigned": 3,
+        "lost": 39,
+        "known": 182,
+        "ready": 116,
+        "review": 134,
+        "auto_right": 104,
+        "auto_wrong": 4,
+        "shared_right": 7,
+        "shared": 30,
+        "covered": 15,
+        "n_resp": 243,
+        "wall_seconds": 2395.077,
+        "minutes_per_1000": 56.222
+      },
+      "2026": {
+        "n": 1320,
+        "positive": 230,
+        "right": 154,
+        "wrong": 11,
+        "unassigned": 21,
+        "lost": 44,
+        "known": 186,
+        "ready": 116,
+        "review": 236,
+        "auto_right": 96,
+        "auto_wrong": 1,
+        "shared_right": 7,
+        "shared": 24,
+        "covered": 14,
+        "n_resp": 270,
+        "wall_seconds": 3660.483,
+        "minutes_per_1000": 46.218
+      },
+      "2025-26": {
+        "n": 2030,
+        "positive": 451,
+        "right": 322,
+        "wrong": 22,
+        "unassigned": 24,
+        "lost": 83,
+        "known": 368,
+        "ready": 232,
+        "review": 370,
+        "auto_right": 200,
+        "auto_wrong": 5,
+        "shared_right": 14,
+        "shared": 54,
+        "covered": 29,
+        "n_resp": 513,
+        "wall_seconds": 6055.56,
+        "minutes_per_1000": 49.717
+      }
+    },
+    "face_off_replay": {
+      "2025": {
+        "n": 710,
+        "positive": 221,
+        "right": 160,
+        "wrong": 14,
+        "unassigned": 3,
+        "lost": 44,
+        "known": 177,
+        "ready": 117,
+        "review": 125,
+        "auto_right": 104,
+        "auto_wrong": 5,
+        "shared_right": 7,
+        "shared": 30,
+        "covered": 15,
+        "n_resp": 237
+      },
+      "2026": {
+        "n": 1320,
+        "positive": 230,
+        "right": 146,
+        "wrong": 11,
+        "unassigned": 27,
+        "lost": 46,
+        "known": 184,
+        "ready": 112,
+        "review": 221,
+        "auto_right": 92,
+        "auto_wrong": 1,
+        "shared_right": 7,
+        "shared": 24,
+        "covered": 14,
+        "n_resp": 266
+      },
+      "2025-26": {
+        "n": 2030,
+        "positive": 451,
+        "right": 306,
+        "wrong": 25,
+        "unassigned": 30,
+        "lost": 90,
+        "known": 361,
+        "ready": 229,
+        "review": 346,
+        "auto_right": 196,
+        "auto_wrong": 6,
+        "shared_right": 14,
+        "shared": 54,
+        "covered": 29,
+        "n_resp": 503
+      }
+    },
+    "comparison": "Known includes labels placed in unassigned Review. 2025 and 2026 have 451 positives including four shared-only discovery items. Prior 17% control without both face features recovered 357 with 307 right. On the cold candidate five previously lost positives entered Review, two wrong names became unassigned and DSC_0928.jpg was lost. No Ready photo changed tier or folder. Review stacks increased from 238 to 264.",
+    "timing": "Combined 47.106 to 49.717 minutes per 1000 against a 42.421 projection. Calls fell from 584 to 513. Removed calls cost 570.73 s in the control. Retained matched calls with unchanged decisions took 715.06 s longer. Other work added 173.71 s, including 151.20 s more in concurrent image processing and OCR. No causal attribution to temperature or scheduling. Face-off results reran nominations and routing from the new answers, without a face cache. No timing claim for them.",
+    "other_tests": "72 paired fresh model calls with a 448 versus 512 overview and identical detail crop saved 7.3% of model time but two right folders were lost after fusion. On 710 photos and 14 model calls, concurrent face work took 171.22 s to the join versus 178.76 s serially. Extra judgments on 33 unresolved reviews added two right and two wrong named placements among positives. All 205 two-channel agreement photos already reached primary processing across the three albums.",
+    "artifacts": "Results/adaptive-17-20261224/report.html, REPORT.md, results.csv, known.csv, changes.csv, heldout.csv, all-settings.csv, cold/step-times.csv, cold/decomposition.csv, cold/worker.diff, cold/worker.sha256 and per-year outputs."
+  },
+  "shortlist_recovery_2026_12_24": {
+    "scope": "Exploratory recovery of unjudged shortlist misses from the adaptive 17% cold runs with the original crop, 2025 and 2026. No production changes.",
+    "source": "Results/adaptive-17-20261224/cold/{2025,2026}/output, with fresh_off-{2025,2026} for both face features off. Two albums, 2030 photos, 451 known positives, 54 shared labels. Only these two years used signed face consent.",
+    "model": "Qwen3.5-4B-MLX-4bit",
+    "model_revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+    "settings": {
+      "temperature": 0.0,
+      "max_tokens": 192,
+      "enable_thinking": false,
+      "overview_max_edge": 768,
+      "overview_max_edge_cropped": 512,
+      "crop_max_edge": 512,
+      "visual_crop_z_min": 2.0,
+      "visual_crop_max_area_frac": 0.7,
+      "seed": 0,
+      "prompt_layout": "system_user_v1",
+      "enum_escape": true,
+      "lora_adapter": "lora-orpo-v2-r8-top8.safetensors:f42644dd0046",
+      "lora_alpha": 0.5
+    },
+    "why": "Of 1055 shortlisted photos, 554 had a Stage 2 record, 153 were otherwise kept and 348 remained unjudged and lost. Their 37 known positives (12 and 25) missed the 17% head and the OCR, product, safety and visual gates before sponsor-specific yield. 32 missed z 2.5 and five missed ranker-hint z 1.5. All were past the 25% Review buffer. None were rescued. Only four had the correct visual lead.",
+    "design": "Shortlist-order and mixed scene queues were frozen before scoring. Extra calls use actual new model responses with original inputs for common cases. Replay of the existing final fusion reproduced both baseline branches. Later exploratory tests froze existing decisions. Agreement asks the model to confirm either a re-scored verified product or a visual lead supported by the ranker crop or a similar Ready detail. Combined adds strong Ready detail nominations, deduplicates, drops conflicts, and limits by per-year savings. New suggestions require a matching high-confidence sponsor after guardrails, Review only.",
+    "timing": "Baseline 49.717 min/1000 measured, 513 calls vs 584 and 47.106 min/1000 earlier. Alternative times add measured call durations to the cold baseline, with existing-feature lookup for agreement and reference tests. No second full cold run. No face-off wall estimate. Counts of calls below refer to extra calls.",
+    "recommendation": "Test 35 ordinary judgments selected by Ready similarity plus a verified product check, and allow 35 additional Review entries. Seven names include four correct on known positives and three outside the known set. A further 28 unnamed entries retain seven positives. Known recall reaches 84.04%, 82.48% with both face features off. Ready stays fixed. Projected minutes per 1000 are 57.89 in 2025, 49.57 in 2026 and 52.48 combined. The 69-call combination gains one further right folder, reaching 59.24 minutes per 1000 in 2025.",
+    "measured_fresh_calls": 204,
+    "baseline": {
+      "calls": 0,
+      "right": 322,
+      "wrong": 22,
+      "unassigned": 24,
+      "known": 368,
+      "lost": 83,
+      "review": 370,
+      "ready": 232,
+      "auto_right": 200,
+      "auto_wrong": 5,
+      "shared_right": 14,
+      "picked_known": 0,
+      "model_s": 0,
+      "min_per_1000": 49.72
+    },
+    "face_on": {
+      "ordinary": {
+        "calls": 71,
+        "right": 323,
+        "wrong": 26,
+        "unassigned": 24,
+        "known": 373,
+        "lost": 78,
+        "review": 387,
+        "ready": 233,
+        "auto_right": 200,
+        "auto_wrong": 6,
+        "shared_right": 14,
+        "picked_known": 15,
+        "model_s": 606.34,
+        "min_per_1000": 54.7
+      },
+      "mixed": {
+        "calls": 71,
+        "right": 322,
+        "wrong": 26,
+        "unassigned": 24,
+        "known": 372,
+        "lost": 79,
+        "review": 386,
+        "ready": 233,
+        "auto_right": 200,
+        "auto_wrong": 6,
+        "shared_right": 14,
+        "picked_known": 13,
+        "model_s": 597.27,
+        "min_per_1000": 54.62
+      },
+      "product": {
+        "calls": 1,
+        "right": 323,
+        "wrong": 22,
+        "unassigned": 24,
+        "known": 369,
+        "lost": 82,
+        "review": 371,
+        "ready": 232,
+        "auto_right": 200,
+        "auto_wrong": 5,
+        "shared_right": 14,
+        "picked_known": 1,
+        "outside_names": 0,
+        "model_s": 9.19,
+        "min_per_1000": 49.79
+      },
+      "similar_product": {
+        "calls": 36,
+        "right": 326,
+        "wrong": 22,
+        "unassigned": 24,
+        "known": 372,
+        "lost": 79,
+        "review": 377,
+        "ready": 232,
+        "auto_right": 200,
+        "auto_wrong": 5,
+        "shared_right": 14,
+        "picked_known": 7,
+        "outside_names": 3,
+        "model_s": 333.2,
+        "min_per_1000": 52.48
+      },
+      "similar_product_review_35": {
+        "calls": 36,
+        "right": 326,
+        "wrong": 22,
+        "unassigned": 31,
+        "known": 379,
+        "lost": 72,
+        "review": 405,
+        "ready": 232,
+        "auto_right": 200,
+        "auto_wrong": 5,
+        "shared_right": 14,
+        "picked_known": 7,
+        "outside_names": 3,
+        "model_s": 333.2,
+        "min_per_1000": 52.48
+      },
+      "similar_product_review_71": {
+        "calls": 36,
+        "right": 326,
+        "wrong": 22,
+        "unassigned": 36,
+        "known": 384,
+        "lost": 67,
+        "review": 441,
+        "ready": 232,
+        "auto_right": 200,
+        "auto_wrong": 5,
+        "shared_right": 14,
+        "picked_known": 7,
+        "outside_names": 3,
+        "model_s": 333.2,
+        "min_per_1000": 52.48
+      },
+      "ready_match_product": {
+        "calls": 15,
+        "right": 325,
+        "wrong": 22,
+        "unassigned": 24,
+        "known": 371,
+        "lost": 80,
+        "review": 376,
+        "ready": 232,
+        "auto_right": 200,
+        "auto_wrong": 5,
+        "shared_right": 14,
+        "picked_known": 5,
+        "outside_names": 3,
+        "model_s": 144.46,
+        "min_per_1000": 50.93
+      },
+      "agreement": {
+        "calls": 43,
+        "right": 326,
+        "wrong": 22,
+        "unassigned": 24,
+        "known": 372,
+        "lost": 79,
+        "review": 379,
+        "ready": 232,
+        "auto_right": 200,
+        "auto_wrong": 5,
+        "shared_right": 14,
+        "picked_known": 9,
+        "outside_names": 5,
+        "model_s": 432.93,
+        "min_per_1000": 53.3
+      },
+      "combined": {
+        "calls": 69,
+        "right": 327,
+        "wrong": 22,
+        "unassigned": 24,
+        "known": 373,
+        "lost": 78,
+        "review": 381,
+        "ready": 232,
+        "auto_right": 200,
+        "auto_wrong": 5,
+        "shared_right": 14,
+        "picked_known": 12,
+        "outside_names": 6,
+        "model_s": 668.17,
+        "min_per_1000": 55.23
+      },
+      "combined_review_35": {
+        "calls": 69,
+        "right": 327,
+        "wrong": 22,
+        "unassigned": 30,
+        "known": 379,
+        "lost": 72,
+        "review": 405,
+        "ready": 232,
+        "auto_right": 200,
+        "auto_wrong": 5,
+        "shared_right": 14,
+        "picked_known": 12,
+        "outside_names": 6,
+        "model_s": 668.17,
+        "min_per_1000": 55.23
+      },
+      "combined_review_71": {
+        "calls": 69,
+        "right": 327,
+        "wrong": 22,
+        "unassigned": 35,
+        "known": 384,
+        "lost": 67,
+        "review": 441,
+        "ready": 232,
+        "auto_right": 200,
+        "auto_wrong": 5,
+        "shared_right": 14,
+        "picked_known": 12,
+        "outside_names": 6,
+        "model_s": 668.17,
+        "min_per_1000": 55.23
+      },
+      "reference_supplied": {
+        "calls": 35,
+        "right": 324,
+        "wrong": 22,
+        "unassigned": 24,
+        "known": 370,
+        "lost": 81,
+        "review": 374,
+        "ready": 232,
+        "auto_right": 200,
+        "auto_wrong": 5,
+        "shared_right": 14,
+        "picked_known": 6,
+        "outside_names": 2,
+        "model_s": 420.67,
+        "min_per_1000": 53.2
+      },
+      "ordinary_on_same_photos": {
+        "calls": 35,
+        "right": 325,
+        "wrong": 22,
+        "unassigned": 24,
+        "known": 371,
+        "lost": 80,
+        "review": 376,
+        "ready": 232,
+        "auto_right": 200,
+        "auto_wrong": 5,
+        "shared_right": 14,
+        "picked_known": 6,
+        "outside_names": 3,
+        "model_s": 324.01,
+        "min_per_1000": 52.4
+      }
+    },
+    "face_off": {
+      "baseline": {
+        "calls": 0,
+        "right": 306,
+        "wrong": 25,
+        "unassigned": 30,
+        "known": 361,
+        "lost": 90,
+        "review": 346,
+        "ready": 229,
+        "auto_right": 196,
+        "auto_wrong": 6,
+        "shared_right": 14,
+        "picked_known": 0,
+        "model_s": 0
+      },
+      "rank_71": {
+        "calls": 71,
+        "right": 309,
+        "wrong": 28,
+        "unassigned": 30,
+        "known": 367,
+        "lost": 84,
+        "review": 363,
+        "ready": 230,
+        "auto_right": 196,
+        "auto_wrong": 7,
+        "shared_right": 14,
+        "picked_known": 15,
+        "model_s": 606.01
+      },
+      "similar_product": {
+        "calls": 36,
+        "right": 310,
+        "wrong": 25,
+        "unassigned": 30,
+        "known": 365,
+        "lost": 86,
+        "review": 353,
+        "ready": 229,
+        "auto_right": 196,
+        "auto_wrong": 6,
+        "shared_right": 14,
+        "picked_known": 8,
+        "outside_names": 3,
+        "model_s": 325.95
+      },
+      "similar_product_review_35": {
+        "calls": 36,
+        "right": 310,
+        "wrong": 25,
+        "unassigned": 37,
+        "known": 372,
+        "lost": 79,
+        "review": 381,
+        "ready": 229,
+        "auto_right": 196,
+        "auto_wrong": 6,
+        "shared_right": 14,
+        "picked_known": 8,
+        "outside_names": 3,
+        "model_s": 325.95
+      },
+      "similar_product_review_71": {
+        "calls": 36,
+        "right": 310,
+        "wrong": 25,
+        "unassigned": 43,
+        "known": 378,
+        "lost": 73,
+        "review": 417,
+        "ready": 229,
+        "auto_right": 196,
+        "auto_wrong": 6,
+        "shared_right": 14,
+        "picked_known": 8,
+        "outside_names": 3,
+        "model_s": 325.95
+      },
+      "agreement": {
+        "calls": 45,
+        "right": 310,
+        "wrong": 25,
+        "unassigned": 30,
+        "known": 365,
+        "lost": 86,
+        "review": 355,
+        "ready": 229,
+        "auto_right": 196,
+        "auto_wrong": 6,
+        "shared_right": 14,
+        "picked_known": 10,
+        "outside_names": 5,
+        "model_s": 455.62
+      },
+      "combined": {
+        "calls": 68,
+        "right": 311,
+        "wrong": 25,
+        "unassigned": 30,
+        "known": 366,
+        "lost": 85,
+        "review": 357,
+        "ready": 229,
+        "auto_right": 196,
+        "auto_wrong": 6,
+        "shared_right": 14,
+        "picked_known": 14,
+        "outside_names": 6,
+        "model_s": 654.16
+      },
+      "combined_review_35": {
+        "calls": 68,
+        "right": 311,
+        "wrong": 25,
+        "unassigned": 36,
+        "known": 372,
+        "lost": 79,
+        "review": 381,
+        "ready": 229,
+        "auto_right": 196,
+        "auto_wrong": 6,
+        "shared_right": 14,
+        "picked_known": 14,
+        "outside_names": 6,
+        "model_s": 654.16
+      },
+      "combined_review_71": {
+        "calls": 68,
+        "right": 311,
+        "wrong": 25,
+        "unassigned": 43,
+        "known": 379,
+        "lost": 72,
+        "review": 417,
+        "ready": 229,
+        "auto_right": 196,
+        "auto_wrong": 6,
+        "shared_right": 14,
+        "picked_known": 14,
+        "outside_names": 6,
+        "model_s": 654.16
+      }
+    },
+    "diagnostic": "Selecting all 37 by label yielded 7 right, 8 wrong including 3 wrong Ready, 2 unassigned and 20 lost. A separate Huawei photo also returned through final routing. This is diagnostic only.",
+    "limits": "Wrong counts refer to known positives. Unnamed Review is included in known recall. More Review slots add no model calls. No human review time measured. New names outside the positive labels are unverified. Agreement, package scoring and reference variants were designed on the evaluation albums, with no independent validation. The product case got the organizer label right but described the wrong food.",
+    "artifacts": "Results/shortlist-recovery-20261224/REPORT.md, report.html, flow.csv, all-37.csv, runs.csv, review-options.csv, detail-scores.csv, agreement-scores.csv, agreement-photos.csv, measurements.csv, selection.sha256, details.sha256, agreement.sha256, combine.sha256 and per-test config, input arguments, raw.jsonl and manifests."
+  },
+  "mountain_madness_2026_12_26": {
+    "evaluated_local": "2026-12-26T05:20:39+07:00",
+    "scope": "External event. Committee and photographer sources, 879 files and 876 unique hashes. Huion, Indomie, RBC including Tech@RBC, SteelSeries. Other sponsors out of scope. No training or default changes.",
+    "fixtures": {
+      "binding": "5d4b70cb3909b4f4ec43f75ce9d3ee5912342329e81425e4c433ccf2181aed8c",
+      "source_manifest": "db16b5a7044680e6d49f2bd0eb335050d172df5ded90b8afd80f760aa01bc073",
+      "album_sha256": "f070ca1ef3ed6a3c09bc65f1a38aad2e9b0fbe25a734178dce75ca243d8a43c9",
+      "products": "StormHacks Indomie cup, packet and Chitato. One event logo per canonical sponsor."
+    },
+    "engine": "Core ML SigLIP2 b1, Qwen3.5-4B 4-bit MLX 32f3e8ecf65426fc3306969496342d504bfa13f3, LoRA 0.5, enum escape, meta fusion. Sponsor yield, 17% protected head, 52% ceiling, 3% exemplar rescue, deferred rechecks and consented InsightFace. Trial added 3.5% Review plus reference checks.",
+    "controls": "Album CLI with empty application caches. First pair overlapped independent face tests. Other system load uncontrolled. OCR overlaps image encoding. Face-off and extra Review without reference checks are exact-cache Stage 2 replays.",
+    "control": {
+      "minutes_per_1000": [
+        30.769,
+        43.644,
+        28.828
+      ],
+      "mean": 34.414,
+      "median": 30.769,
+      "mean_later_pairs": 36.236,
+      "calls": 135,
+      "ready": 46,
+      "review": 150,
+      "review_stacks": 79,
+      "matching_tier_folder_primary_across_repeats": true,
+      "seconds_by_run": [
+        {
+          "wall_s": 1617.222,
+          "stage1_s": 411.225,
+          "vision_s": 406.458,
+          "ocr_s": 243.452,
+          "rank_queue_s": 1.284,
+          "attribution_s": 1197.256,
+          "decode_prefill_s": 1162.402,
+          "other_s": 7.456
+        },
+        {
+          "wall_s": 2293.92,
+          "stage1_s": 408.478,
+          "vision_s": 403.443,
+          "ocr_s": 269.588,
+          "rank_queue_s": 1.242,
+          "attribution_s": 1876.995,
+          "decode_prefill_s": 1835.585,
+          "other_s": 7.205
+        },
+        {
+          "wall_s": 1515.186,
+          "stage1_s": 378.838,
+          "vision_s": 373.57,
+          "ocr_s": 241.704,
+          "rank_queue_s": 1.267,
+          "attribution_s": 1127.093,
+          "decode_prefill_s": 1094.7,
+          "other_s": 7.989
+        }
+      ]
+    },
+    "trial": {
+      "minutes_per_1000": [
+        36.502,
+        46.527,
+        35.546
+      ],
+      "mean": 39.525,
+      "median": 36.502,
+      "mean_later_pairs": 41.037,
+      "calls": 144,
+      "ready": 46,
+      "review": 181,
+      "review_stacks": 83,
+      "matching_tier_folder_primary_across_repeats": true,
+      "seconds_by_run": [
+        {
+          "wall_s": 1918.569,
+          "stage1_s": 400.48,
+          "vision_s": 395.797,
+          "ocr_s": 261.233,
+          "rank_queue_s": 1.236,
+          "attribution_s": 1511.164,
+          "decode_prefill_s": 1475.743,
+          "other_s": 5.689
+        },
+        {
+          "wall_s": 2445.452,
+          "stage1_s": 584.679,
+          "vision_s": 576.033,
+          "ocr_s": 331.656,
+          "rank_queue_s": 2.242,
+          "attribution_s": 1849.072,
+          "decode_prefill_s": 1791.038,
+          "other_s": 9.459
+        },
+        {
+          "wall_s": 1868.306,
+          "stage1_s": 364.955,
+          "vision_s": 360.311,
+          "ocr_s": 230.139,
+          "rank_queue_s": 1.221,
+          "attribution_s": 1496.047,
+          "decode_prefill_s": 1461.66,
+          "other_s": 6.082
+        }
+      ]
+    },
+    "workload": {
+      "initial_shortlist": 455,
+      "protected_head": 148,
+      "after_filtering": 168,
+      "sponsor_yield_omitted": 17,
+      "global_stop": false,
+      "exemplars": 9,
+      "deferred_checks": 2,
+      "fast_track": 13,
+      "burst": 14,
+      "trial_extra_review": 31,
+      "trial_extra_judgments": 9,
+      "new_names": 0,
+      "extra_judgment_s": [
+        70.772,
+        74.359,
+        67.068
+      ]
+    },
+    "outcomes": {
+      "1-control": {
+        "n": 19,
+        "Right folder": 14,
+        "Wrong folder": 1,
+        "Unassigned": 2,
+        "Lost": 2,
+        "Known recall": 17,
+        "Ready": 8,
+        "Right Ready": 8,
+        "Wrong Ready": 0,
+        "Review": 9
+      },
+      "1-trial": {
+        "n": 19,
+        "Right folder": 14,
+        "Wrong folder": 1,
+        "Unassigned": 2,
+        "Lost": 2,
+        "Known recall": 17,
+        "Ready": 8,
+        "Right Ready": 8,
+        "Wrong Ready": 0,
+        "Review": 9
+      },
+      "1-control-off-base": {
+        "n": 19,
+        "Right folder": 11,
+        "Wrong folder": 1,
+        "Unassigned": 2,
+        "Lost": 5,
+        "Known recall": 14,
+        "Ready": 8,
+        "Right Ready": 8,
+        "Wrong Ready": 0,
+        "Review": 6
+      },
+      "1-trial-off-ref": {
+        "n": 19,
+        "Right folder": 11,
+        "Wrong folder": 1,
+        "Unassigned": 2,
+        "Lost": 5,
+        "Known recall": 14,
+        "Ready": 8,
+        "Right Ready": 8,
+        "Wrong Ready": 0,
+        "Review": 6
+      }
+    },
+    "sponsors": {
+      "RBC": {
+        "n": 12,
+        "Right folder": 9,
+        "Wrong folder": 0,
+        "Unassigned": 2,
+        "Lost": 1,
+        "Known recall": 11,
+        "Ready": 6,
+        "Right Ready": 6,
+        "Wrong Ready": 0,
+        "Review": 5
+      },
+      "Huion": {
+        "n": 1,
+        "Right folder": 1,
+        "Wrong folder": 0,
+        "Unassigned": 0,
+        "Lost": 0,
+        "Known recall": 1,
+        "Ready": 0,
+        "Right Ready": 0,
+        "Wrong Ready": 0,
+        "Review": 1
+      },
+      "Indomie": {
+        "n": 6,
+        "Right folder": 4,
+        "Wrong folder": 1,
+        "Unassigned": 0,
+        "Lost": 1,
+        "Known recall": 5,
+        "Ready": 2,
+        "Right Ready": 2,
+        "Wrong Ready": 0,
+        "Review": 3
+      },
+      "SteelSeries": {
+        "n": 15,
+        "Right folder": 7,
+        "Wrong folder": 0,
+        "Unassigned": 0,
+        "Lost": 8,
+        "Known recall": 7,
+        "Ready": 2,
+        "Right Ready": 2,
+        "Wrong Ready": 0,
+        "Review": 5
+      }
+    },
+    "steel_trial": {
+      "n": 15,
+      "Right folder": 7,
+      "Wrong folder": 0,
+      "Unassigned": 1,
+      "Lost": 7,
+      "Known recall": 8,
+      "Ready": 2,
+      "Right Ready": 2,
+      "Wrong Ready": 0,
+      "Review": 6
+    },
+    "limitations": "19 exact delivered files, excluding 11 out-of-album Huion photos and one reel derivative. Deposited folders are incomplete positives. SteelSeries was independently screened, 16 clear files from 15 captures and 19 possibilities. Eight labeled Ready matches cannot establish overall precision. An additional Ready award photo showed JBL instead of the assigned Huion. No human utility or review time result.",
+    "findings": "Nine extra model calls gave the same routing as adding Review slots alone, including one unresolved SteelSeries item. Sponsor face rescue recovered three RBC photos missed by the first shortlist. Requiring distinct camera captures for face support removed ten Review items but cost one delivered match. Retain opt-in status.",
+    "privacy_audit": {
+      "still_captures": 32,
+      "selectable": 20,
+      "default_selection_correct": 4,
+      "known_raw": 5,
+      "threshold": 0.32,
+      "mean_raw_selectable_k123": [
+        0.738,
+        0.795,
+        0.8
+      ],
+      "mean_scene_held_out_selectable_k123": [
+        0.544,
+        0.604,
+        0.617
+      ],
+      "known_hits_standard": 4,
+      "known_hits_with_exploratory_tiles": 5,
+      "held_unique": 27,
+      "held_duplicate_files": 2,
+      "held_delivered": 1,
+      "limits": "Incomplete labels. Additional candidates and adjacent frames require manual verification. No automated removals. Private details are local only."
+    },
+    "artifacts": "Results/mountain-madness-20261226/final/REPORT.md, scores.json, outcomes.csv, runtimes.csv, changes.csv and local review pages"
+  },
+  "review_neighbors_2026_12_26": {
+    "evaluated_local": "2026-12-26T05:28:05+07:00",
+    "scope": "Post-hoc development on Mountain Madness after examining failures. Separate from the original unseen scores in mountain_madness_2026_12_26. No web default or model changes.",
+    "method": "Replayed the original control using the same Stage 1 files and exact model cache. Recomputed Stage 2 with and without consented sponsor face rescue. Applied frozen final routing to both archived StormHacks 2025 and 2026 controls. Replayed StormHacks 2024 without faces or enum constraint. No fresh VLM generations. SHA256-bound raw judgments, model settings, manifests, logs and private outputs retained locally.",
+    "options": {
+      "review_evidence": "Review product tie resolution, low-confidence scene suggestions from three distinct Ready neighbors with two direct signals plus shared saturated color, and downgrade unsupported near-threshold Ready. Respect crops added in rescue.",
+      "review_neighbors": "Includes review_evidence. Up to 1% rounded up, capped at 15 extra Review suggestions. Leading visual sponsor must agree with three distinct high-confidence original judgments, at least one Ready. No new Ready or chained suggestions."
+    },
+    "frozen_source_hash": "6a3be4638e792678962cc5106d064b8f3f89f46d534a19eda8bffd603c45fa69",
+    "mountain_madness": {
+      "on": {
+        "base": {
+          "n": 876,
+          "stacks": 79,
+          "ready": 46,
+          "review": 150,
+          "report": null,
+          "stat": {
+            "Delivered": {
+              "n": 19,
+              "Right folder": 14,
+              "Wrong folder": 1,
+              "Unassigned": 2,
+              "Lost": 2,
+              "Known recall": 17,
+              "Ready": 8,
+              "Right Ready": 8,
+              "Wrong Ready": 0,
+              "Review": 9
+            },
+            "RBC": {
+              "n": 12,
+              "Right folder": 9,
+              "Wrong folder": 0,
+              "Unassigned": 2,
+              "Lost": 1,
+              "Known recall": 11,
+              "Ready": 6,
+              "Right Ready": 6,
+              "Wrong Ready": 0,
+              "Review": 5
+            },
+            "Huion": {
+              "n": 1,
+              "Right folder": 1,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 0,
+              "Known recall": 1,
+              "Ready": 0,
+              "Right Ready": 0,
+              "Wrong Ready": 0,
+              "Review": 1
+            },
+            "Indomie": {
+              "n": 6,
+              "Right folder": 4,
+              "Wrong folder": 1,
+              "Unassigned": 0,
+              "Lost": 1,
+              "Known recall": 5,
+              "Ready": 2,
+              "Right Ready": 2,
+              "Wrong Ready": 0,
+              "Review": 3
+            },
+            "SteelSeries": {
+              "n": 15,
+              "Right folder": 7,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 8,
+              "Known recall": 7,
+              "Ready": 2,
+              "Right Ready": 2,
+              "Wrong Ready": 0,
+              "Review": 5
+            },
+            "SteelSeries files": {
+              "n": 16,
+              "Right folder": 8,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 8,
+              "Known recall": 8,
+              "Ready": 3,
+              "Right Ready": 3,
+              "Wrong Ready": 0,
+              "Review": 5
+            },
+            "AfterHolds": {
+              "n": 18,
+              "Right folder": 14,
+              "Wrong folder": 1,
+              "Unassigned": 1,
+              "Lost": 2,
+              "Known recall": 16,
+              "Ready": 8,
+              "Right Ready": 8,
+              "Wrong Ready": 0,
+              "Review": 8
+            }
+          },
+          "filtered": {
+            "auto_attributed": 46,
+            "needs_review": 146
+          }
+        },
+        "neighbors": {
+          "n": 876,
+          "stacks": 79,
+          "ready": 45,
+          "review": 156,
+          "report": {
+            "neighbor_reviews": 5,
+            "weak_ready": 1,
+            "product_ties": 1,
+            "scene_suggestions": 2,
+            "scene_candidates": 89,
+            "scene_anchors": 21,
+            "seconds": 1.9559906249996857
+          },
+          "stat": {
+            "Delivered": {
+              "n": 19,
+              "Right folder": 17,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 2,
+              "Known recall": 17,
+              "Ready": 8,
+              "Right Ready": 8,
+              "Wrong Ready": 0,
+              "Review": 9
+            },
+            "RBC": {
+              "n": 12,
+              "Right folder": 11,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 1,
+              "Known recall": 11,
+              "Ready": 6,
+              "Right Ready": 6,
+              "Wrong Ready": 0,
+              "Review": 5
+            },
+            "Huion": {
+              "n": 1,
+              "Right folder": 1,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 0,
+              "Known recall": 1,
+              "Ready": 0,
+              "Right Ready": 0,
+              "Wrong Ready": 0,
+              "Review": 1
+            },
+            "Indomie": {
+              "n": 6,
+              "Right folder": 5,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 1,
+              "Known recall": 5,
+              "Ready": 2,
+              "Right Ready": 2,
+              "Wrong Ready": 0,
+              "Review": 3
+            },
+            "SteelSeries": {
+              "n": 15,
+              "Right folder": 11,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 4,
+              "Known recall": 11,
+              "Ready": 2,
+              "Right Ready": 2,
+              "Wrong Ready": 0,
+              "Review": 9
+            },
+            "SteelSeries files": {
+              "n": 16,
+              "Right folder": 12,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 4,
+              "Known recall": 12,
+              "Ready": 3,
+              "Right Ready": 3,
+              "Wrong Ready": 0,
+              "Review": 9
+            },
+            "AfterHolds": {
+              "n": 18,
+              "Right folder": 16,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 2,
+              "Known recall": 16,
+              "Ready": 8,
+              "Right Ready": 8,
+              "Wrong Ready": 0,
+              "Review": 8
+            }
+          },
+          "filtered": {
+            "auto_attributed": 45,
+            "needs_review": 152
+          }
+        }
+      },
+      "off": {
+        "base": {
+          "n": 876,
+          "stacks": 80,
+          "ready": 43,
+          "review": 132,
+          "report": null,
+          "stat": {
+            "Delivered": {
+              "n": 19,
+              "Right folder": 11,
+              "Wrong folder": 1,
+              "Unassigned": 2,
+              "Lost": 5,
+              "Known recall": 14,
+              "Ready": 8,
+              "Right Ready": 8,
+              "Wrong Ready": 0,
+              "Review": 6
+            },
+            "RBC": {
+              "n": 12,
+              "Right folder": 6,
+              "Wrong folder": 0,
+              "Unassigned": 2,
+              "Lost": 4,
+              "Known recall": 8,
+              "Ready": 6,
+              "Right Ready": 6,
+              "Wrong Ready": 0,
+              "Review": 2
+            },
+            "Huion": {
+              "n": 1,
+              "Right folder": 1,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 0,
+              "Known recall": 1,
+              "Ready": 0,
+              "Right Ready": 0,
+              "Wrong Ready": 0,
+              "Review": 1
+            },
+            "Indomie": {
+              "n": 6,
+              "Right folder": 4,
+              "Wrong folder": 1,
+              "Unassigned": 0,
+              "Lost": 1,
+              "Known recall": 5,
+              "Ready": 2,
+              "Right Ready": 2,
+              "Wrong Ready": 0,
+              "Review": 3
+            },
+            "SteelSeries": {
+              "n": 15,
+              "Right folder": 7,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 8,
+              "Known recall": 7,
+              "Ready": 2,
+              "Right Ready": 2,
+              "Wrong Ready": 0,
+              "Review": 5
+            },
+            "SteelSeries files": {
+              "n": 16,
+              "Right folder": 8,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 8,
+              "Known recall": 8,
+              "Ready": 3,
+              "Right Ready": 3,
+              "Wrong Ready": 0,
+              "Review": 5
+            },
+            "AfterHolds": {
+              "n": 18,
+              "Right folder": 11,
+              "Wrong folder": 1,
+              "Unassigned": 1,
+              "Lost": 5,
+              "Known recall": 13,
+              "Ready": 8,
+              "Right Ready": 8,
+              "Wrong Ready": 0,
+              "Review": 5
+            }
+          },
+          "filtered": {
+            "auto_attributed": 43,
+            "needs_review": 128
+          }
+        },
+        "neighbors": {
+          "n": 876,
+          "stacks": 80,
+          "ready": 42,
+          "review": 138,
+          "report": {
+            "neighbor_reviews": 5,
+            "weak_ready": 1,
+            "product_ties": 1,
+            "scene_suggestions": 2,
+            "scene_candidates": 91,
+            "scene_anchors": 24,
+            "seconds": 2.0891377500011004
+          },
+          "stat": {
+            "Delivered": {
+              "n": 19,
+              "Right folder": 14,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 5,
+              "Known recall": 14,
+              "Ready": 8,
+              "Right Ready": 8,
+              "Wrong Ready": 0,
+              "Review": 6
+            },
+            "RBC": {
+              "n": 12,
+              "Right folder": 8,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 4,
+              "Known recall": 8,
+              "Ready": 6,
+              "Right Ready": 6,
+              "Wrong Ready": 0,
+              "Review": 2
+            },
+            "Huion": {
+              "n": 1,
+              "Right folder": 1,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 0,
+              "Known recall": 1,
+              "Ready": 0,
+              "Right Ready": 0,
+              "Wrong Ready": 0,
+              "Review": 1
+            },
+            "Indomie": {
+              "n": 6,
+              "Right folder": 5,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 1,
+              "Known recall": 5,
+              "Ready": 2,
+              "Right Ready": 2,
+              "Wrong Ready": 0,
+              "Review": 3
+            },
+            "SteelSeries": {
+              "n": 15,
+              "Right folder": 11,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 4,
+              "Known recall": 11,
+              "Ready": 2,
+              "Right Ready": 2,
+              "Wrong Ready": 0,
+              "Review": 9
+            },
+            "SteelSeries files": {
+              "n": 16,
+              "Right folder": 12,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 4,
+              "Known recall": 12,
+              "Ready": 3,
+              "Right Ready": 3,
+              "Wrong Ready": 0,
+              "Review": 9
+            },
+            "AfterHolds": {
+              "n": 18,
+              "Right folder": 13,
+              "Wrong folder": 0,
+              "Unassigned": 0,
+              "Lost": 5,
+              "Known recall": 13,
+              "Ready": 8,
+              "Right Ready": 8,
+              "Wrong Ready": 0,
+              "Review": 5
+            }
+          },
+          "filtered": {
+            "auto_attributed": 42,
+            "needs_review": 134
+          }
+        }
+      }
+    },
+    "regression": {
+      "2024_off": {
+        "control-2024": {
+          "n": 361,
+          "positive": 68,
+          "known": 54,
+          "right": 44,
+          "wrong": 4,
+          "lost": 14,
+          "unassigned": 6,
+          "ready": 32,
+          "review": 53,
+          "auto_right": 30
+        },
+        "neighbors-2024": {
+          "n": 361,
+          "positive": 68,
+          "known": 54,
+          "right": 44,
+          "wrong": 4,
+          "lost": 14,
+          "unassigned": 6,
+          "ready": 32,
+          "review": 53,
+          "auto_right": 30
+        }
+      },
+      "2025_on": {
+        "base": {
+          "positive": 221,
+          "right": 168,
+          "wrong": 11,
+          "unassigned": 3,
+          "lost": 39,
+          "known": 182,
+          "ready": 116,
+          "review": 134,
+          "auto_right": 104,
+          "auto_wrong": 4,
+          "shared": 30,
+          "shared_right": 7
+        },
+        "neighbors": {
+          "positive": 221,
+          "right": 169,
+          "wrong": 11,
+          "unassigned": 3,
+          "lost": 38,
+          "known": 183,
+          "ready": 116,
+          "review": 135,
+          "auto_right": 104,
+          "auto_wrong": 4,
+          "shared": 30,
+          "shared_right": 7
+        }
+      },
+      "2025_off": {
+        "base": {
+          "positive": 221,
+          "right": 160,
+          "wrong": 14,
+          "unassigned": 3,
+          "lost": 44,
+          "known": 177,
+          "ready": 117,
+          "review": 125,
+          "auto_right": 104,
+          "auto_wrong": 5,
+          "shared": 30,
+          "shared_right": 7
+        },
+        "neighbors": {
+          "positive": 221,
+          "right": 161,
+          "wrong": 14,
+          "unassigned": 3,
+          "lost": 43,
+          "known": 178,
+          "ready": 117,
+          "review": 126,
+          "auto_right": 104,
+          "auto_wrong": 5,
+          "shared": 30,
+          "shared_right": 7
+        }
+      },
+      "2026_on": {
+        "base": {
+          "positive": 230,
+          "right": 154,
+          "wrong": 11,
+          "unassigned": 21,
+          "lost": 44,
+          "known": 186,
+          "ready": 116,
+          "review": 236,
+          "auto_right": 96,
+          "auto_wrong": 1,
+          "shared": 24,
+          "shared_right": 7
+        },
+        "neighbors": {
+          "positive": 230,
+          "right": 154,
+          "wrong": 11,
+          "unassigned": 21,
+          "lost": 44,
+          "known": 186,
+          "ready": 116,
+          "review": 236,
+          "auto_right": 96,
+          "auto_wrong": 1,
+          "shared": 24,
+          "shared_right": 7
+        }
+      },
+      "2026_off": {
+        "base": {
+          "positive": 230,
+          "right": 146,
+          "wrong": 11,
+          "unassigned": 27,
+          "lost": 46,
+          "known": 184,
+          "ready": 112,
+          "review": 221,
+          "auto_right": 92,
+          "auto_wrong": 1,
+          "shared": 24,
+          "shared_right": 7
+        },
+        "neighbors": {
+          "positive": 230,
+          "right": 146,
+          "wrong": 11,
+          "unassigned": 27,
+          "lost": 46,
+          "known": 184,
+          "ready": 112,
+          "review": 221,
+          "auto_right": 92,
+          "auto_wrong": 1,
+          "shared": 24,
+          "shared_right": 7
+        }
+      }
+    },
+    "workload": "On 876 unique photos, 1.96 seconds for the additional checks in the face-on replay. 135 VLM cache hits, no new calls. One questionable award moved from Ready to Review. Five extra Review suggestions, four clear SteelSeries screen matches and one possible. Review stacks unchanged at 79. Separate high-resolution OCR probe took 16.1 seconds for 13 photos and was excluded from routing. No new full cold timing.",
+    "sensitivity": "Withdrawing one key gaming example erased all four additional clear SteelSeries matches. Withdrawing any one of three booth examples erased both new RBC suggestions. Single-album labels are sparse and incomplete. No estimate of overall precision. Keep opt-in pending evaluation on a new event.",
+    "artifacts": "Results/mountain-madness-20261226/validated/REPORT.md, metrics.json, 2024.json, routing-differences.csv, sensitivity.csv and local review-neighbors/index.html"
+  },
+  "multi_sponsor_folder_audit_2026_12_26": {
+    "evaluated": "2026-12-26T12:59:31+07:00",
+    "correction": "Earlier Mountain Madness and review_neighbors right/wrong figures used the first primary only. Use the following membership scores for actual exports. Right and extra wrong can overlap. No original predictions changed.",
+    "metrics": {
+      "MM-on-base": {
+        "n": 19,
+        "known": 17,
+        "right": 15,
+        "wrong_only": 0,
+        "extra_unmatched": 1,
+        "right_only": 14,
+        "unassigned": 2,
+        "lost": 2,
+        "ready": 8,
+        "first": 14,
+        "multiple": 1
+      },
+      "eligible-on-base": {
+        "n": 18,
+        "known": 16,
+        "right": 15,
+        "wrong_only": 0,
+        "extra_unmatched": 1,
+        "right_only": 14,
+        "unassigned": 1,
+        "lost": 2,
+        "ready": 8,
+        "first": 14,
+        "multiple": 1
+      },
+      "Indomie-on-base": {
+        "n": 6,
+        "known": 5,
+        "right": 5,
+        "wrong_only": 0,
+        "extra_unmatched": 1,
+        "right_only": 4,
+        "unassigned": 0,
+        "lost": 1,
+        "ready": 2,
+        "first": 4,
+        "multiple": 1
+      },
+      "RBC-on-base": {
+        "n": 12,
+        "known": 11,
+        "right": 9,
+        "wrong_only": 0,
+        "extra_unmatched": 0,
+        "right_only": 9,
+        "unassigned": 2,
+        "lost": 1,
+        "ready": 6,
+        "first": 9,
+        "multiple": 0
+      },
+      "SteelSeries-on-base": {
+        "n": 15,
+        "known": 7,
+        "right": 7,
+        "wrong_only": 0,
+        "extra_unmatched": 0,
+        "right_only": 7,
+        "unassigned": 0,
+        "lost": 8,
+        "ready": 2,
+        "first": 7,
+        "multiple": 0
+      },
+      "links-base": 193,
+      "MM-off-base": {
+        "n": 19,
+        "known": 14,
+        "right": 12,
+        "wrong_only": 0,
+        "extra_unmatched": 1,
+        "right_only": 11,
+        "unassigned": 2,
+        "lost": 5,
+        "ready": 8,
+        "first": 11,
+        "multiple": 1
+      },
+      "eligible-off-base": {
+        "n": 18,
+        "known": 13,
+        "right": 12,
+        "wrong_only": 0,
+        "extra_unmatched": 1,
+        "right_only": 11,
+        "unassigned": 1,
+        "lost": 5,
+        "ready": 8,
+        "first": 11,
+        "multiple": 1
+      },
+      "Indomie-off-base": {
+        "n": 6,
+        "known": 5,
+        "right": 5,
+        "wrong_only": 0,
+        "extra_unmatched": 1,
+        "right_only": 4,
+        "unassigned": 0,
+        "lost": 1,
+        "ready": 2,
+        "first": 4,
+        "multiple": 1
+      },
+      "RBC-off-base": {
+        "n": 12,
+        "known": 8,
+        "right": 6,
+        "wrong_only": 0,
+        "extra_unmatched": 0,
+        "right_only": 6,
+        "unassigned": 2,
+        "lost": 4,
+        "ready": 6,
+        "first": 6,
+        "multiple": 0
+      },
+      "SteelSeries-off-base": {
+        "n": 15,
+        "known": 7,
+        "right": 7,
+        "wrong_only": 0,
+        "extra_unmatched": 0,
+        "right_only": 7,
+        "unassigned": 0,
+        "lost": 8,
+        "ready": 2,
+        "first": 7,
+        "multiple": 0
+      },
+      "MM-on-new": {
+        "n": 19,
+        "known": 17,
+        "right": 17,
+        "wrong_only": 0,
+        "extra_unmatched": 1,
+        "right_only": 16,
+        "unassigned": 0,
+        "lost": 2,
+        "ready": 8,
+        "first": 17,
+        "multiple": 1
+      },
+      "eligible-on-new": {
+        "n": 18,
+        "known": 16,
+        "right": 16,
+        "wrong_only": 0,
+        "extra_unmatched": 1,
+        "right_only": 15,
+        "unassigned": 0,
+        "lost": 2,
+        "ready": 8,
+        "first": 16,
+        "multiple": 1
+      },
+      "Indomie-on-new": {
+        "n": 6,
+        "known": 5,
+        "right": 5,
+        "wrong_only": 0,
+        "extra_unmatched": 1,
+        "right_only": 4,
+        "unassigned": 0,
+        "lost": 1,
+        "ready": 2,
+        "first": 5,
+        "multiple": 1
+      },
+      "RBC-on-new": {
+        "n": 12,
+        "known": 11,
+        "right": 11,
+        "wrong_only": 0,
+        "extra_unmatched": 0,
+        "right_only": 11,
+        "unassigned": 0,
+        "lost": 1,
+        "ready": 6,
+        "first": 11,
+        "multiple": 0
+      },
+      "SteelSeries-on-new": {
+        "n": 15,
+        "known": 11,
+        "right": 11,
+        "wrong_only": 0,
+        "extra_unmatched": 0,
+        "right_only": 11,
+        "unassigned": 0,
+        "lost": 4,
+        "ready": 2,
+        "first": 11,
+        "multiple": 0
+      },
+      "links-new": 198,
+      "MM-off-new": {
+        "n": 19,
+        "known": 14,
+        "right": 14,
+        "wrong_only": 0,
+        "extra_unmatched": 1,
+        "right_only": 13,
+        "unassigned": 0,
+        "lost": 5,
+        "ready": 8,
+        "first": 14,
+        "multiple": 1
+      },
+      "eligible-off-new": {
+        "n": 18,
+        "known": 13,
+        "right": 13,
+        "wrong_only": 0,
+        "extra_unmatched": 1,
+        "right_only": 12,
+        "unassigned": 0,
+        "lost": 5,
+        "ready": 8,
+        "first": 13,
+        "multiple": 1
+      },
+      "Indomie-off-new": {
+        "n": 6,
+        "known": 5,
+        "right": 5,
+        "wrong_only": 0,
+        "extra_unmatched": 1,
+        "right_only": 4,
+        "unassigned": 0,
+        "lost": 1,
+        "ready": 2,
+        "first": 5,
+        "multiple": 1
+      },
+      "RBC-off-new": {
+        "n": 12,
+        "known": 8,
+        "right": 8,
+        "wrong_only": 0,
+        "extra_unmatched": 0,
+        "right_only": 8,
+        "unassigned": 0,
+        "lost": 4,
+        "ready": 6,
+        "first": 8,
+        "multiple": 0
+      },
+      "SteelSeries-off-new": {
+        "n": 15,
+        "known": 11,
+        "right": 11,
+        "wrong_only": 0,
+        "extra_unmatched": 0,
+        "right_only": 11,
+        "unassigned": 0,
+        "lost": 4,
+        "ready": 2,
+        "first": 11,
+        "multiple": 0
+      },
+      "2024-off-base": {
+        "n": 68,
+        "known": 54,
+        "right": 44,
+        "wrong_only": 4,
+        "extra_unmatched": 0,
+        "right_only": 44,
+        "unassigned": 6,
+        "lost": 14,
+        "ready": 32,
+        "first": 44,
+        "multiple": 0
+      },
+      "2024-off-new": {
+        "n": 68,
+        "known": 54,
+        "right": 44,
+        "wrong_only": 4,
+        "extra_unmatched": 0,
+        "right_only": 44,
+        "unassigned": 6,
+        "lost": 14,
+        "ready": 32,
+        "first": 44,
+        "multiple": 0
+      },
+      "2025-on-base": {
+        "n": 221,
+        "known": 182,
+        "right": 168,
+        "wrong_only": 11,
+        "extra_unmatched": 1,
+        "right_only": 167,
+        "unassigned": 3,
+        "lost": 39,
+        "ready": 108,
+        "first": 168,
+        "multiple": 6
+      },
+      "2025-on-new": {
+        "n": 221,
+        "known": 183,
+        "right": 169,
+        "wrong_only": 11,
+        "extra_unmatched": 1,
+        "right_only": 168,
+        "unassigned": 3,
+        "lost": 38,
+        "ready": 108,
+        "first": 169,
+        "multiple": 6
+      },
+      "2025-off-base": {
+        "n": 221,
+        "known": 177,
+        "right": 160,
+        "wrong_only": 14,
+        "extra_unmatched": 1,
+        "right_only": 159,
+        "unassigned": 3,
+        "lost": 44,
+        "ready": 109,
+        "first": 160,
+        "multiple": 6
+      },
+      "2025-off-new": {
+        "n": 221,
+        "known": 178,
+        "right": 161,
+        "wrong_only": 14,
+        "extra_unmatched": 1,
+        "right_only": 160,
+        "unassigned": 3,
+        "lost": 43,
+        "ready": 109,
+        "first": 161,
+        "multiple": 6
+      },
+      "2026-on-base": {
+        "n": 230,
+        "known": 186,
+        "right": 154,
+        "wrong_only": 11,
+        "extra_unmatched": 1,
+        "right_only": 153,
+        "unassigned": 21,
+        "lost": 44,
+        "ready": 97,
+        "first": 154,
+        "multiple": 1
+      },
+      "2026-on-new": {
+        "n": 230,
+        "known": 186,
+        "right": 154,
+        "wrong_only": 11,
+        "extra_unmatched": 1,
+        "right_only": 153,
+        "unassigned": 21,
+        "lost": 44,
+        "ready": 97,
+        "first": 154,
+        "multiple": 1
+      },
+      "2026-off-base": {
+        "n": 230,
+        "known": 184,
+        "right": 146,
+        "wrong_only": 11,
+        "extra_unmatched": 1,
+        "right_only": 145,
+        "unassigned": 27,
+        "lost": 46,
+        "ready": 93,
+        "first": 146,
+        "multiple": 1
+      },
+      "2026-off-new": {
+        "n": 230,
+        "known": 184,
+        "right": 146,
+        "wrong_only": 11,
+        "extra_unmatched": 1,
+        "right_only": 145,
+        "unassigned": 27,
+        "lost": 46,
+        "ready": 93,
+        "first": 146,
+        "multiple": 1
+      }
+    },
+    "limits": "Extra unmatched is confirmed wrong for the Mountain Madness headphone prize. Unmatched additional destinations on StormHacks cannot establish errors with incomplete labels. The new heuristics were developed on Mountain Madness. Seven single-image diagnostic generations do not measure overall accuracy.",
+    "observations": "Two additional correct RBC folders. Indomie was already in the export along with an incorrect SteelSeries entry. The original OCR failed to read the headphone brand. A detail crop and tiled OCR each recovered JBL in the description without consistently correcting the selected sponsor. The original image also failed without LoRA and with free names.",
+    "routing_scores": {
+      "SteelSeries": 0.5371,
+      "Indomie": 0.3837
+    },
+    "product_z": 5.2125,
+    "model": "Same frozen Qwen3.5-4B and LoRA as mountain_madness_2026_12_26, plus three probes without adapter. No model or threshold changes.",
+    "source_manifest": "0ca7abefdacfced939a0bb81868f8194f9271cc38a1603d29cec71593ef01c39",
+    "artifacts": "Results/mountain-madness-20261226/folder-audit/REPORT.md, coverage.json, scores.json, trace.json and review-folders/index.html"
+  },
+  "product_contradictions_2026_12_26": {
+    "status": "Experimental read-only audit on existing Review and neighbor manifests. No web or export changes.",
+    "method": "Recheck unsupported dual primaries or package claims with an initial model code. Use 4608-pixel tiled Vision OCR. Require a repeated unlisted mark and nearby repeated model code for a direct review proposal. Same-code matches are warnings only.",
+    "timing_scope": "Three fresh processes per album, rotating order, including launch and file validation. The broader diagnostic and optional base Qwen3.5-4B crop check were timed separately. No full pipeline retiming.",
+    "timings": {
+      "albums": {
+        "StormHacks 2024": {
+          "photos": 361,
+          "reread": 0,
+          "text_flags": 0,
+          "direct": 0,
+          "linked": 0,
+          "wall_s": [
+            0.1619,
+            0.1593,
+            0.1588
+          ],
+          "mean_s": 0.16,
+          "seconds_per_1000": 0.4432,
+          "broad_reads": 4,
+          "broad_seconds": 3.9525
+        },
+        "StormHacks 2025": {
+          "photos": 710,
+          "reread": 1,
+          "text_flags": 1,
+          "direct": 0,
+          "linked": 0,
+          "wall_s": [
+            1.0243,
+            1.1051,
+            1.319
+          ],
+          "mean_s": 1.1495,
+          "seconds_per_1000": 1.619,
+          "broad_reads": 26,
+          "broad_seconds": 32.8896
+        },
+        "StormHacks 2026": {
+          "photos": 1320,
+          "reread": 1,
+          "text_flags": 0,
+          "direct": 0,
+          "linked": 0,
+          "wall_s": [
+            2.4126,
+            2.509,
+            2.4509
+          ],
+          "mean_s": 2.4575,
+          "seconds_per_1000": 1.8617,
+          "broad_reads": 15,
+          "broad_seconds": 26.2888
+        },
+        "Mountain Madness 2026": {
+          "photos": 876,
+          "reread": 4,
+          "text_flags": 0,
+          "direct": 1,
+          "linked": 2,
+          "wall_s": [
+            6.7156,
+            7.2039,
+            7.253
+          ],
+          "mean_s": 7.0575,
+          "seconds_per_1000": 8.0565,
+          "broad_reads": 16,
+          "broad_seconds": 25.6254
+        }
+      },
+      "photos": 3267,
+      "reread": 6,
+      "trials_s": [
+        10.3144,
+        10.9773,
+        11.1817
+      ],
+      "mean_s": 10.8245,
+      "seconds_per_1000": 3.3133,
+      "broad_reads": 61,
+      "broad_seconds": 88.7563,
+      "blind_setup_s": 7.7226,
+      "blind_crop_s": 15.9952
+    },
+    "results": "Identical decisions across three repeats. Text alone missed JBL and flagged a conference poster. The targeted and broader scans each found one direct JBL conflict. Two related Huion Review frames shared its model code. An independent crop read JBL in all three frames.",
+    "folder_replay": "If approved, keep Indomie and remove one extra SteelSeries assignment. Confirmed extra wrong folders on Mountain Madness fall from 1/19 to 0/19. Right folder and known recall stay 17/19 or 14/19 without sponsor face matching. No change in Ready, Lost, privacy holds or any StormHacks folder.",
+    "limits": "Developed on a known error. One product across related frames cannot establish general precision or recall. An unsupported single claim with no initial code can still escape.",
+    "script_sha256": "ffc8fad37029a1145b3ca62c741dfd0ffa052bbb53db0210a349eb4be60dd306",
+    "artifacts": "Results/mountain-madness-20261226/contradiction/REPORT.md, score.json, verified/, focused/, rest/ and blind.jsonl"
+  },
+  "standard_product_warnings_2026_12_26": {
+    "standard_web": "Balanced adds --prioritize-ready --ready-head-percent 17 --sponsor-yield --recheck-deferred --review-neighbors. Keep the default 52% ceiling, 3% exemplar rescue and high-confidence yield. No new face permissions. Plan for an hour per 1000 on the test Mac.",
+    "scope": "All web presets and full Stage 2 runs enable package warnings. Skip for --no-product-check, --cache-only or --max-photos. Review displays flagged frames individually. No automatic removals or tier changes by this safeguard.",
+    "validation": "Matched Mountain Madness assignments on 876 photos using 135 cached model judgments, both with and without Review neighbors against respective baselines. One direct and two related warnings. None on the three archived StormHacks albums. Reviewed desktop and mobile rendering. 333 script and 64 web tests passed.",
+    "seconds_per_1000": {
+      "mean_neighbors_s": 0.629,
+      "mean_checks_s": 1.898,
+      "warnings_s": 3.04
+    },
+    "method": "Three timed replays for neighbor search and inclusive Review checks. One integrated Mountain Madness warning pass and supplemental warning passes on saved StormHacks manifests. The three values exclude deferred rechecks. No combined cold timing.",
+    "recheck_comparison": {
+      "MM": {
+        "calls": 2,
+        "historical_seconds": 13.48,
+        "right_delta": 0,
+        "known_delta": 0
+      },
+      "2025": {
+        "calls": 9,
+        "historical_seconds": 89.58,
+        "right_delta": 4,
+        "known_delta": 4
+      },
+      "2026": {
+        "calls": 19,
+        "historical_seconds": 186.42,
+        "right_delta": 4,
+        "known_delta": -1
+      }
+    },
+    "artifacts": "Results/mountain-madness-20261226/contradiction/default-check/REPORT.md"
+  },
+  "deferred_review_fallback_2026_12_26": {
+    "change": "Preserve a buffered unassigned Review slot after a clean unnamed deferred miss that still has no match after neighbor recovery. Retain guardrail and verifier decisions.",
+    "protocol": "Paired Standard Stage 2 replays with deferred rechecks enabled on both sides. Same raw output hashes. Metrics use [before, after]. Sponsor faces enabled where consented. The 2024 archive has no sponsor faces or enum escape. Web groups include individual brand warnings.",
+    "scope": "3267 photos, 538 known positives before privacy holds. Separate SteelSeries screen excluded. No restored photo was on a Mountain Madness hold. Changes are to Review only.",
+    "by_album": {
+      "2024-off": {
+        "known": [
+          54,
+          54
+        ],
+        "review": [
+          53,
+          53
+        ],
+        "review_groups": [
+          48,
+          48
+        ],
+        "right": [
+          44,
+          44
+        ],
+        "ready_all": [
+          32,
+          32
+        ]
+      },
+      "2025-on": {
+        "known": [
+          183,
+          183
+        ],
+        "review": [
+          135,
+          135
+        ],
+        "review_groups": [
+          110,
+          110
+        ],
+        "right": [
+          169,
+          169
+        ],
+        "ready_all": [
+          116,
+          116
+        ]
+      },
+      "2026-on": {
+        "known": [
+          186,
+          190
+        ],
+        "review": [
+          236,
+          243
+        ],
+        "review_groups": [
+          154,
+          157
+        ],
+        "right": [
+          154,
+          154
+        ],
+        "ready_all": [
+          116,
+          116
+        ]
+      },
+      "MM-on": {
+        "known": [
+          17,
+          17
+        ],
+        "review": [
+          156,
+          157
+        ],
+        "review_groups": [
+          81,
+          82
+        ],
+        "right": [
+          17,
+          17
+        ],
+        "ready_all": [
+          45,
+          45
+        ]
+      }
+    },
+    "pooled": {
+      "known": [
+        440,
+        444
+      ],
+      "review": [
+        580,
+        588
+      ],
+      "review_groups": [
+        393,
+        397
+      ],
+      "right": [
+        384,
+        384
+      ],
+      "ready_all": [
+        309,
+        309
+      ]
+    },
+    "pooled_without_sponsor_faces": {
+      "known": [
+        430,
+        433
+      ],
+      "review": [
+        538,
+        543
+      ],
+      "review_groups": [
+        380,
+        383
+      ],
+      "right": [
+        365,
+        365
+      ],
+      "ready_all": [
+        303,
+        303
+      ]
+    },
+    "timing": "0.53 seconds total to restore and regroup on the Standard replay. No additional model calls. No end-to-end cold timing.",
+    "checks": "335 script tests and 64 web tests passed. All baseline labels matched the previous folder audit. All Ready and named placements stayed unchanged.",
+    "artifacts": "Results/mountain-madness-20261226/deferred-fallback-20261226/REPORT.md and metrics.json"
+  },
+  "named_recheck_2026_12_26": {
+    "change": "Preserve the sponsor that triggered each deferred recheck for low-confidence Review after other rescues finish. Product and repeat signals remain outside the model prompts and Ready decisions.",
+    "method": "Paired cached replays across 3,267 photos with byte-identical raw judgments. Standard uses a 17% protected head, 52% ceiling, yield stopping, 3% exemplar rescue, Review neighbors and product checks. Sponsor faces enabled for 2025, 2026 and Mountain Madness. The 2024 archive lacks sponsor faces and constrained name escape.",
+    "coverage": "538 labeled positives including 19 Mountain Madness delivered originals before privacy holds. Separate SteelSeries screen excluded. One positive on hold. None of the eight changed photos was held. Four changed photos lack positive labels.",
+    "comparison": "Counts compare unresolved recheck fallback with sponsor-specific Review. All four labeled changes reached the right folder in StormHacks 2026, moving it from 154/230 to 158/230. Three used product matches and one used a repeat appearance.",
+    "standard": {
+      "known": [
+        444,
+        444
+      ],
+      "right": [
+        384,
+        388
+      ],
+      "wrong_only": [
+        26,
+        26
+      ],
+      "unassigned": [
+        34,
+        30
+      ],
+      "lost": [
+        94,
+        94
+      ],
+      "ready_all": [
+        309,
+        309
+      ],
+      "review": [
+        588,
+        588
+      ],
+      "review_groups": [
+        397,
+        397
+      ]
+    },
+    "without_sponsor_faces": {
+      "known": [
+        433,
+        433
+      ],
+      "right": [
+        365,
+        368
+      ],
+      "wrong_only": [
+        29,
+        29
+      ],
+      "unassigned": [
+        39,
+        36
+      ],
+      "lost": [
+        105,
+        105
+      ],
+      "ready_all": [
+        303,
+        303
+      ],
+      "review": [
+        543,
+        543
+      ],
+      "review_groups": [
+        383,
+        381
+      ]
+    },
+    "other_unresolved": "260 Review photos still lack a sponsor, including 30 labeled positives. Choosing the strongest allowed visual match would agree with 11/30. No direct eligible OCR or product hits among the 260.",
+    "timing": "No additional model calls. The entire fallback including regrouping took 0.67 seconds across the Standard replay. No cold timing.",
+    "checks": "336 pipeline tests and 64 web tests passed. Checked effective web folders, sponsor coverage, held photos, link destinations and unchanged Ready assignments.",
+    "artifacts": "Results/mountain-madness-20261226/named-recheck-20261226/REPORT.md and metrics.json"
+  },
+  "named_recheck_organizer_feedback_2026_12_26": {
+    "scope": "Follow-up to named_recheck_2026_12_26. Four prior positive labels and four organizer-confirmed negatives among eight restored Review photos. The two Indomie negatives are the previously unlabeled pair. The other two are the Enactus SFU and RBC suggestions.",
+    "result": "Product suggestions matched 3/5 prior positives and repeat appearances matched 1/3. The four negatives count as false alarms in Review. None reached Ready. This sample cannot estimate overall precision.",
+    "standard": "Known recall remains 444/538, right folder 388/538 and wrong folder only 26/538. Model output remains 588 Review photos in 397 groups. Applying the organizer decisions to a separate scoring copy leaves 584 photos in 394 groups.",
+    "without_sponsor_faces": "3/5 correct suggestions. Two further negatives were in the ordinary unresolved buffer. The same four decisions reduce 543 to 539 Review photos. Known recall remains 433/538.",
+    "exploratory": "At least three local crops reaching cosine 0.50 for the same verified reference or three distinct sponsor photos supporting a repeat appearance separated these eight examples. Chosen after reading the labels. No independent validation. No default change.",
+    "inputs": "Same frozen outputs as named_recheck_2026_12_26, cached vectors and prior match logs. No new inference. Organizer feedback recorded for scoring by original SHA256 only.",
+    "corrections": "Results/organizer-role-corrections/recheck-review-20261226.json",
+    "artifacts": "Results/mountain-madness-20261226/recheck-adjudication-20261226/REPORT.md"
+  },
+  "recheck_support_three_2026_12_26": {
+    "method": "Frozen experiment across four albums, same configuration as named_recheck_2026_12_26. Only the fallback after a model miss and all other rescues required three local crops at cosine 0.50 for one verified product reference or three distinct supporting photos for a face cluster. Standard defaults unchanged.",
+    "standard": "3,267 photos. Known recall stayed 444/538 and right folder stayed 388/538. All 309 Ready assignments remained. Review fell from 588 to 584 photos and 397 to 394 grouped decisions. All four removals matched the organizer-confirmed negatives. Three were in StormHacks 2026, one in Mountain Madness. No held photo changed.",
+    "without_sponsor_faces": "Known recall stayed 433/538 and right folder stayed 368/538. Review fell from 543 to 541 photos and 381 to 380 grouped decisions. Ready stayed at 303.",
+    "early_cutoff": "Before model rechecks, 17 to 18 calls were skipped depending on reference choice. Both variants lost four correct MentorMates photos in StormHacks 2025. Known recall fell to 440/538 and right folder fell to 384/538. Review fell to 584 photos and 393 grouped decisions. The four confirmed negatives stayed in unresolved Review.",
+    "timing": "The final cutoff preserved all 30 rechecks and byte-identical raw judgments. Historical generation time on the skipped early calls was 165 to 174 seconds total. No cold timing.",
+    "limits": "Post hoc threshold. Eight eligible fallback photos across two albums, none in 2024 or 2025. Same provisional labels and privacy handling as the preceding comparison. This result does not independently validate the rule.",
+    "artifacts": "Results/mountain-madness-20261226/recheck-support-three-20261226/REPORT.md"
+  },
+  "default_support_and_loss_audit_2026_12_26": {
+    "default": "Standard now applies the three-support rule only to the final recheck fallback. Selection, model judgments and Ready routes were preserved. The four confirmed negatives left Review. The optional --review-bursts test remains off by default.",
+    "inputs": "Matched saved model answers across 3,267 photos. Standard configurations as in recheck_support_three_2026_12_26, with sponsor faces on where consented. Also tested without sponsor faces. Labels and organizer corrections were used only for scoring.",
+    "losses": {
+      "Outside shortlist": 27,
+      "Model returned none": 24,
+      "Late evidence filter": 40,
+      "Below fusion threshold": 1,
+      "Burst copy": 1,
+      "Host guard": 1
+    },
+    "diagnosis": "67/94 never reached a model call. Of these, 40 were inside the shortlist beyond the protected head and 27 fell outside the shortlist. None had a direct hit for the expected sponsor and only five had it as top visual lead. No album triggered the global yield stop. Four 2024 misses had no eligible matching sponsor in the configured roster.",
+    "trial": "One suggestion per source photo, same camera within 45 seconds, cosine at least 0.80 and top sponsor margin at least 0.05. A prior model miss requires two sources. Review only. No additional model calls. No changes to named assignments, known negatives or privacy holds.",
+    "standard": {
+      "known": [
+        444,
+        450
+      ],
+      "right": [
+        388,
+        395
+      ],
+      "wrong_only": [
+        26,
+        26
+      ],
+      "unassigned": [
+        30,
+        29
+      ],
+      "lost": [
+        94,
+        88
+      ],
+      "review": [
+        584,
+        604
+      ],
+      "review_groups": [
+        394,
+        396
+      ],
+      "ready_all": [
+        309,
+        309
+      ]
+    },
+    "without_sponsor_faces": {
+      "known": [
+        433,
+        438
+      ],
+      "right": [
+        368,
+        375
+      ],
+      "review": [
+        541,
+        564
+      ],
+      "review_groups": [
+        380,
+        380
+      ],
+      "ready_all": [
+        303,
+        303
+      ]
+    },
+    "measured_burst_seconds": {
+      "2024-off": 0.366,
+      "2025-on": 0.923,
+      "2026-on": 1.051,
+      "MM-on": 0.918
+    },
+    "estimated_min_per_1000": {
+      "2024-off": 31.83,
+      "2025-on": 56.32,
+      "2026-on": 46.29,
+      "MM-on": 30.95
+    },
+    "coverage": "The 538 main positives include 19 delivered Mountain Madness originals before holds. Six lost and one unresolved photo reached a correct folder. One additional correct suggestion on the separate SteelSeries screen, 11/15 to 12/15. Nineteen other suggestions unverified. Thresholds selected on development albums. Timing uses archived cold wall times plus replay overhead, including an adjustment for three additional 2024 calls. No new end-to-end cold run.",
+    "checks": "341 pipeline and 64 web tests passed. The default matched the prior trial across all seven configurations. The optional burst replay used identical raw judgments and preserved every Ready row.",
+    "artifacts": "Results/mountain-madness-20261226/loss-audit-20261226/REPORT.md, photos.html, misses.csv, burst-results.json"
+  },
+  "unified_evidence_2026_12_26": {
+    "status": "Superseded by standard_combined_review_2026_12_26. Historical experiment used mismatched text indices and OCR-initialized visual fields.",
+    "design": "Leave one whole album out for the new sponsor scorer. Same feature definitions and training settings across four folds. No sponsor identity or event identifier in the learned features. The downstream pipeline has prior StormHacks history.",
+    "scope": "3267 unique originals, 538 main positives before delivery exclusions. The 15 SteelSeries examples form a separate check. The scorer combines photo evidence, within-album reference matches, camera times and consented representative-face evidence.",
+    "retrieval": "At 830 candidates the protected rerank included 405 known positives versus 409 with Standard. The scorer put the correct name first on 407 of 529 eligible named positives. First guesses do not measure final folder accuracy.",
+    "comparison": "Raising the protected portion to 18% used 735 calls and yielded 389 right, 444 recovered and 574 Review. Weak deferral used 702 calls with 387 right and reintroduced a confirmed negative. Adding a strong bypass used 686 calls with 381 right and lost 14 correct Ready placements.",
+    "outcomes": {
+      "standard": {
+        "known": 444,
+        "right": 388,
+        "wrong_only": 26,
+        "unassigned": 30,
+        "lost": 94,
+        "review": 584,
+        "review_groups": 394,
+        "ready_all": 309,
+        "right_ready": 238
+      },
+      "bursts": {
+        "known": 450,
+        "right": 395,
+        "wrong_only": 26,
+        "unassigned": 29,
+        "lost": 88,
+        "review": 604,
+        "review_groups": 396,
+        "ready_all": 309,
+        "right_ready": 238
+      },
+      "priority_only": {
+        "known": 445,
+        "right": 392,
+        "wrong_only": 26,
+        "unassigned": 27,
+        "lost": 93,
+        "review": 586,
+        "review_groups": 394,
+        "ready_all": 309,
+        "right_ready": 238
+      },
+      "bursts_plus_priority": {
+        "known": 451,
+        "right": 399,
+        "wrong_only": 26,
+        "unassigned": 26,
+        "lost": 87,
+        "review": 606,
+        "review_groups": 398,
+        "ready_all": 309,
+        "right_ready": 238
+      },
+      "bursts_plus_priority_without_faces": {
+        "known": 438,
+        "right": 376,
+        "wrong_only": 29,
+        "unassigned": 33,
+        "lost": 100,
+        "review": 565,
+        "review_groups": 392,
+        "ready_all": 303,
+        "right_ready": 234
+      }
+    },
+    "interpretation": "Exploratory 1% cap prioritizing eligible existing unresolved Review. Over bursts alone, 31 suggestions named three known positives correctly and recovered one lost positive. The other 27 are unlabelled. No Ready changes, no confirmed negatives or held originals suggested. No gain on the 19 delivered Mountain Madness originals.",
+    "timing": "Exact-key replays plus 22 fresh model calls across the three changed-routing comparisons. Burst and Review suggestions require zero additional model calls over Standard. Three scoring repeats reproduced every suggestion. Approximate cold projections include historical timing and measured incremental work.",
+    "added_score_seconds": 5.826,
+    "projected_minutes_per_1000": {
+      "2024-off": 31.87,
+      "2025-on": 56.36,
+      "2026-on": 46.32,
+      "MM-on": 30.97,
+      "pooled": 42.79
+    },
+    "artifacts": "Results/mountain-madness-20261226/unified-loao-20261226/REPORT.md"
+  },
+  "standard_combined_review_2026_12_26": {
+    "status": "Enabled for new Standard web runs only",
+    "settings": [
+      "--review-bursts",
+      "--review-unified"
+    ],
+    "scope": "Both additions are Review only. CLI flags remain opt-in. Existing runs are unchanged.",
+    "model_sha256": "ad98a77c57e0d36ce7f54483d48ce402e5509a97db4aa269815baea88f5716c0",
+    "training": "Frozen logistic coefficients using 26 combined features or 23 without faces. Pooled training on four development albums. No runtime labels. Exact text-to-vector lookup and zero-initialized visual features replace the original experimental implementation.",
+    "organizer": "27 SHA-matched decisions. Six sponsor-deliverable matches. Red Bull is recognizable but mostly out of frame and excluded from delivery positives. Twenty others have no sponsor photo. Feedback held out from training.",
+    "adjudicated": {
+      "base": {
+        "n": 544,
+        "known": 449,
+        "right": 388,
+        "wrong_only": 26,
+        "extra_unmatched": 3,
+        "right_only": 385,
+        "unassigned": 35,
+        "lost": 95,
+        "ready": 245,
+        "first": 388,
+        "multiple": 8,
+        "review": 584,
+        "groups": 394
+      },
+      "bursts": {
+        "n": 544,
+        "known": 455,
+        "right": 395,
+        "wrong_only": 26,
+        "extra_unmatched": 3,
+        "right_only": 392,
+        "unassigned": 34,
+        "lost": 89,
+        "ready": 245,
+        "first": 395,
+        "multiple": 8,
+        "review": 604,
+        "groups": 396
+      },
+      "corrected_held_out": {
+        "n": 544,
+        "known": 455,
+        "right": 403,
+        "wrong_only": 26,
+        "extra_unmatched": 3,
+        "right_only": 400,
+        "unassigned": 26,
+        "lost": 89,
+        "ready": 245,
+        "first": 403,
+        "multiple": 8,
+        "review": 604,
+        "groups": 401,
+        "overlap": 9,
+        "no": 4,
+        "useful": 5
+      },
+      "production": {
+        "n": 544,
+        "known": 455,
+        "right": 402,
+        "wrong_only": 26,
+        "extra_unmatched": 3,
+        "right_only": 399,
+        "unassigned": 27,
+        "lost": 89,
+        "ready": 245,
+        "first": 402,
+        "multiple": 8,
+        "review": 604,
+        "groups": 402,
+        "overlap": 9,
+        "no": 4,
+        "useful": 4,
+        "partial": 1
+      },
+      "base_off": {
+        "n": 544,
+        "known": 438,
+        "right": 368,
+        "wrong_only": 29,
+        "extra_unmatched": 3,
+        "right_only": 365,
+        "unassigned": 41,
+        "lost": 106,
+        "ready": 242,
+        "first": 368,
+        "multiple": 8,
+        "review": 541,
+        "groups": 380
+      },
+      "off": {
+        "n": 544,
+        "known": 443,
+        "right": 381,
+        "wrong_only": 29,
+        "extra_unmatched": 3,
+        "right_only": 378,
+        "unassigned": 33,
+        "lost": 101,
+        "ready": 242,
+        "first": 381,
+        "multiple": 8,
+        "review": 564,
+        "groups": 389
+      }
+    },
+    "original_538": {
+      "eligible_known": 16,
+      "eligible_n": 18,
+      "eligible_ready_all": 45,
+      "eligible_review": 160,
+      "eligible_right": 16,
+      "extra_unmatched": 3,
+      "first": 398,
+      "known": 450,
+      "lost": 88,
+      "multiple": 8,
+      "n": 538,
+      "photos": 3267,
+      "ready": 245,
+      "ready_all": 309,
+      "review": 604,
+      "review_groups": 402,
+      "right": 398,
+      "right_only": 395,
+      "right_ready": 238,
+      "steel_known": 12,
+      "steel_n": 15,
+      "steel_right": 12,
+      "unassigned": 26,
+      "wrong_only": 26
+    },
+    "unreviewed": 18,
+    "added_seconds": 6.591,
+    "projected_minutes_per_1000": {
+      "2024-off": 31.86,
+      "2025-on": 56.33,
+      "2026-on": 46.31,
+      "MM-on": 30.96,
+      "standard": 42.78
+    },
+    "checks": "Pilot, seven cached production replays, seven held-out selection comparisons, 351 pipeline and 64 web tests, web production build. Identical 721 model responses, 309 Ready rows unchanged. One suggestion on a delivery hold excluded from inspection. No previously rejected rechecks suggested.",
+    "artifacts": "Results/mountain-madness-20261226/unified-loao-20261226/release/REPORT.md"
+  },
+  "strict_unified_review_2026_12_26": {
+    "status": "Offline comparison only. Burst recovery and the current unified scorer remain enabled in Standard.",
+    "scope": "Four Standard replays with matching archived nominations. The same 721 model responses covered 3267 originals. Applied vetoes after the 1% cap without replacing suggestions. Excluded one held suggestion from the 30 assessed. All were already in Review.",
+    "assessment": "7 useful, 18 unsupported or wrong product, 3 incidental, 1 outside request and 1 uncertain. These include the 18 organizer decisions outstanding in the previous entry. Each assessment refers to the proposed name and delivery value.",
+    "rules": {
+      "current": {
+        "useful_kept_of_7": 7,
+        "unwanted_removed_of_23": 0,
+        "right_of_544": 402,
+        "review_groups": 402,
+        "held_out_kept_of_8": 8,
+        "face_disabled_kept_of_6": 6,
+        "earlier_other_kept_of_2": 0,
+        "gate_ms_per_1000": 0.0,
+        "median_paired_change_seconds_all_albums": 0.0
+      },
+      "verified_products": {
+        "useful_kept_of_7": 7,
+        "unwanted_removed_of_23": 9,
+        "right_of_544": 402,
+        "review_groups": 398,
+        "held_out_kept_of_8": 8,
+        "face_disabled_kept_of_6": 6,
+        "earlier_other_kept_of_2": 2,
+        "gate_ms_per_1000": 0.112,
+        "median_paired_change_seconds_all_albums": 0.00555
+      },
+      "one_visual_or_repeat": {
+        "useful_kept_of_7": 7,
+        "unwanted_removed_of_23": 10,
+        "right_of_544": 402,
+        "review_groups": 399,
+        "held_out_kept_of_8": 8,
+        "face_disabled_kept_of_6": 3,
+        "earlier_other_kept_of_2": 2,
+        "gate_ms_per_1000": 0.112,
+        "median_paired_change_seconds_all_albums": 0.00089
+      },
+      "strong_direct_or_repeat": {
+        "useful_kept_of_7": 5,
+        "unwanted_removed_of_23": 19,
+        "right_of_544": 400,
+        "review_groups": 396,
+        "held_out_kept_of_8": 6,
+        "face_disabled_kept_of_6": 0,
+        "earlier_other_kept_of_2": 2,
+        "gate_ms_per_1000": 0.111,
+        "median_paired_change_seconds_all_albums": 0.00523
+      },
+      "detail_plus_context_exploratory": {
+        "useful_kept_of_7": 7,
+        "unwanted_removed_of_23": 18,
+        "right_of_544": 402,
+        "review_groups": 396,
+        "held_out_kept_of_8": 8,
+        "face_disabled_kept_of_6": 3,
+        "earlier_other_kept_of_2": 2,
+        "gate_ms_per_1000": 0.114,
+        "median_paired_change_seconds_all_albums": 0.01238
+      },
+      "also_check_repeat_scene_exploratory": {
+        "useful_kept_of_7": 7,
+        "unwanted_removed_of_23": 20,
+        "right_of_544": 402,
+        "review_groups": 396,
+        "held_out_kept_of_8": 8,
+        "face_disabled_kept_of_6": 3,
+        "earlier_other_kept_of_2": 1,
+        "gate_ms_per_1000": 0.115,
+        "median_paired_change_seconds_all_albums": 0.00064
+      }
+    },
+    "fixed": "All 309 Ready assignments, 604 Review photos and 455 of 544 known positives stayed fixed. Without face matching, 443 of 544 positives remained in Ready or Review. The product check alone preserved all six known good suggestions in that configuration.",
+    "limits": "The last two rules followed inspection of the failures. The four album-held-out model fits share the same development events. Four such nominations were unrated. The extra face check would suppress a confirmed Trulioo example in a separate test of 18 historical proposals. Six warm timing repetitions include cached features and regrouping. No new cold run.",
+    "artifacts": "Results/mountain-madness-20261226/unified-loao-20261226/release/strict-review-20261226/REPORT.md"
+  },
+  "web_standard_unified_checks_2026_12_26": {
+    "status": "Enabled for new Standard web runs. Other presets, existing runs and CLI defaults are unchanged.",
+    "settings": "After burst recovery, apply --review-unified-checks detail-context to the top 1% of unjudged Review suggestions. Do not refill withheld names. Product verification, cached InsightFace at existing thresholds and detail with context apply. If the user disables matching and supplies no headshots, use --review-unified-checks product.",
+    "checks": "12-photo smoke test, four detail-context and four product-only Stage 2 replays. Matched archived model responses, exact expected suggestion IDs, sponsor folders and Review groups. No fresh model calls. All 309 Standard Ready decisions unchanged. 356 pipeline and 65 web tests passed, frontend production build passed. Verified all gallery originals by SHA-256 and tested gallery navigation.",
+    "standard": {
+      "n": 544,
+      "right": 402,
+      "known": 455,
+      "lost": 89,
+      "wrong_only": 26,
+      "unassigned": 27,
+      "ready_all": 309,
+      "review": 604,
+      "groups": 396,
+      "calls": 721,
+      "suggestions": 12,
+      "useful": 7,
+      "time_s": 3.4148
+    },
+    "faces_disabled": {
+      "n": 544,
+      "right": 381,
+      "known": 443,
+      "lost": 101,
+      "wrong_only": 29,
+      "unassigned": 33,
+      "ready_all": 303,
+      "review": 564,
+      "groups": 385,
+      "calls": 710,
+      "suggestions": 20,
+      "useful": 6,
+      "time_s": 3.2169
+    },
+    "scope": "Development replay on four albums. The 2024 detail-context test had no face data. Only three albums had consented InsightFace caches. 7 of 12 eligible names useful, 18 of 23 unwanted names withheld. Four unsupported suggestions and one uncertain headset remained. One held nomination was excluded from the comparison. The earlier benchmark of 544 positives includes one held positive. The fallback kept all six known useful suggestions. Neither the fallback nor the whole album is fully labelled. time_s measures the whole unified step with cached inputs.",
+    "artifacts": "Results/mountain-madness-20261226/unified-loao-20261226/release/standard-context-20261226"
+  },
+  "representative_exclusion_experiment_2026_12_26": {
+    "status": "Offline evaluation only. No application changes.",
+    "scope": "Four Standard replays on 3267 originals, 721 cached model responses, 544 known positives. StormHacks 2024 was the face-free control. Primary results cover Unified Review only. Direct timing uses eight warm repetitions.",
+    "primary": {
+      "base": {
+        "exec_removed": 0,
+        "kept": 7,
+        "right": 402,
+        "known": 455,
+        "review": 604,
+        "groups": 396,
+        "names": 12,
+        "direct_ms_per_1000": 0.0
+      },
+      "diverse": {
+        "exec_removed": 0,
+        "kept": 7,
+        "right": 402,
+        "known": 455,
+        "review": 604,
+        "groups": 396,
+        "names": 12,
+        "direct_ms_per_1000": 0.146
+      },
+      "filtered": {
+        "exec_removed": 2,
+        "kept": 3,
+        "right": 398,
+        "known": 455,
+        "review": 604,
+        "groups": 397,
+        "names": 8,
+        "direct_ms_per_1000": 0.918
+      },
+      "both": {
+        "exec_removed": 2,
+        "kept": 3,
+        "right": 398,
+        "known": 455,
+        "review": 604,
+        "groups": 397,
+        "names": 8,
+        "direct_ms_per_1000": 0.963
+      }
+    },
+    "earlier": "Applying both to ordinary Stage 3 plus Unified Review left 451 known and 393 right, with 302 Ready and 580 Review.",
+    "exploratory": "After the cap, restrict only face-dependent names with at least five other filtered matches and comparable same-camera sponsor references spanning under ten minutes. Both Huawei errors removed, all seven confirmed names retained. 402 right, 455 known. No replacements. The extra check took 0.64 ms per 1000. Four matches lost one RBC suggestion under the held-out fits. Five retained all eight but was chosen after inspection. These results concern one executive.",
+    "artifacts": "Results/mountain-madness-20261226/unified-loao-20261226/release/standard-context-20261226/face-exclusion-20261226/REPORT.md"
+  },
+  "standard_unified_face_guard_2026_12_26": {
+    "spec": "docs/standard-web-preset.md",
+    "scope": "New Standard web runs with matching use detail-context-guarded in Unified Review only. Explicit opt-out without headshots keeps product. Stage 3 and its face bank are unchanged.",
+    "rule": "After the cap, withhold only a face-dependent suggestion when every qualifying representative has at least five other distinct filtered matches at cosine >= 0.40 and no same-camera sponsor anchor span >= 600 seconds. Require a comparable pair. No replacement.",
+    "validation": "Four development albums replayed with cached judgments, then four opt-out controls. No new inference. StormHacks 2024 used no faces and archived decoding settings. Five matches was chosen after examining one executive. The pooled scorer was fitted on these albums.",
+    "metrics": "n counts labelled positives. ready counts labelled positives in Ready. ready_all includes all Ready photos. names and useful cover inspected Unified Review suggestions. calls counts cached judgments.",
+    "standard": {
+      "photos": 3267,
+      "n": 544,
+      "known": 455,
+      "right": 402,
+      "wrong_only": 26,
+      "unassigned": 27,
+      "lost": 89,
+      "ready_all": 309,
+      "ready": 245,
+      "ready_right": 238,
+      "review": 604,
+      "groups": 396,
+      "calls": 721,
+      "names": 10,
+      "useful": 7,
+      "face_checked": 7,
+      "face_withheld": 2
+    },
+    "by_album": {
+      "2024-off": {
+        "photos": 361,
+        "n": 68,
+        "known": 54,
+        "right": 45,
+        "wrong_only": 4,
+        "unassigned": 5,
+        "lost": 14,
+        "ready_all": 32,
+        "ready": 32,
+        "ready_right": 30,
+        "review": 57,
+        "groups": 48,
+        "calls": 73,
+        "names": 1,
+        "useful": 1,
+        "face_checked": 0,
+        "face_withheld": 0
+      },
+      "2025-on": {
+        "photos": 710,
+        "n": 225,
+        "known": 189,
+        "right": 176,
+        "wrong_only": 11,
+        "unassigned": 2,
+        "lost": 36,
+        "ready_all": 116,
+        "ready": 108,
+        "ready_right": 104,
+        "review": 138,
+        "groups": 110,
+        "calls": 243,
+        "names": 3,
+        "useful": 3,
+        "face_checked": 3,
+        "face_withheld": 0
+      },
+      "2026-on": {
+        "photos": 1320,
+        "n": 231,
+        "known": 194,
+        "right": 164,
+        "wrong_only": 11,
+        "unassigned": 19,
+        "lost": 37,
+        "ready_all": 116,
+        "ready": 97,
+        "ready_right": 96,
+        "review": 245,
+        "groups": 159,
+        "calls": 270,
+        "names": 5,
+        "useful": 3,
+        "face_checked": 4,
+        "face_withheld": 2
+      },
+      "MM-on": {
+        "photos": 876,
+        "n": 20,
+        "known": 18,
+        "right": 17,
+        "wrong_only": 0,
+        "unassigned": 1,
+        "lost": 2,
+        "ready_all": 45,
+        "ready": 8,
+        "ready_right": 8,
+        "review": 164,
+        "groups": 79,
+        "calls": 135,
+        "names": 1,
+        "useful": 0,
+        "face_checked": 0,
+        "face_withheld": 0
+      }
+    },
+    "without_rep_matching": {
+      "photos": 3267,
+      "n": 544,
+      "known": 443,
+      "right": 381,
+      "wrong_only": 29,
+      "unassigned": 33,
+      "lost": 101,
+      "ready_all": 303,
+      "ready": 242,
+      "ready_right": 234,
+      "review": 564,
+      "groups": 385,
+      "calls": 710,
+      "names": 20,
+      "useful": 6,
+      "face_checked": 0,
+      "face_withheld": 0
+    },
+    "shared_stormhacks": {
+      "labelled": 56,
+      "every_sponsor": 14,
+      "any_recovered": 20,
+      "overlap_with_main_set": 4
+    },
+    "comparison": "All 309 Ready rows and all tier decisions matched. Two incorrect Huawei suggestions returned to unresolved Review. Seven useful suggestions retained out of ten remaining, previously seven of twelve. No opt-out assignments changed.",
+    "timing": {
+      "selected_face_check_ms": 1.5663,
+      "unified_review_seconds": 3.2677,
+      "estimated_cold_minutes_per_1000": 42.78,
+      "source": "Post-selection timer excludes feature preparation. Cold estimates use previous cold runs plus measured recovery work."
+    },
+    "verification": {
+      "pipeline_tests": 361,
+      "web_tests": 65,
+      "frontend_build": "passed"
+    },
+    "artifacts": "Results/mountain-madness-20261226/unified-loao-20261226/release/standard-context-20261226/guarded-standard-20261226"
+  },
+  "clean_standard_preset_2026_12_26": {
+    "summary": "Removed overfit post-Stage-3 modules (review_unified, review_model, review_evidence, review_neighbors), folded recover_bursts into Stage 3, made product_check opt-in, disabled dead adaptive_stop under prioritize_ready, capped Company unresolved at 5% (min 15), added min_distinct_anchors=2 burst/dup collapsing to Stage 3 face bank, raised t_auto to 0.73, and gated Every sponsor Ready on Stage 1 shared_hits.",
+    "tests": {
+      "scripts": "331/331 passed",
+      "web": "65/65 passed"
+    },
+    "cold_mountain_madness_876": {
+      "seconds": 1725.02,
+      "minutes_per_1000": 32.82,
+      "stage1_seconds": 355.16,
+      "stage2_seconds": 1355.56,
+      "fresh_calls": 135,
+      "cache_hits": 0,
+      "artifacts": "Results/clean-preset-20261226/cold-mm/output/completion.json"
+    },
+    "replays_v2": {
+      "total_photos": 3267,
+      "ready": 258,
+      "review": 538,
+      "company_unresolved": 160,
+      "review_stacks": 371,
+      "rejected": 2471,
+      "vlm_calls": 721,
+      "face_rescues": 46,
+      "albums": {
+        "2024-off": {
+          "photos": 361,
+          "calls": 73,
+          "ready": 25,
+          "review": 63,
+          "unres": 19,
+          "stacks": 50
+        },
+        "2025-on": {
+          "photos": 710,
+          "calls": 243,
+          "ready": 95,
+          "ready_prec": "94/95 (98.95%)",
+          "known": "186/221 (84.16%)",
+          "right": "172/221 (77.83%)",
+          "review": 159,
+          "unres": 33,
+          "stacks": 124
+        },
+        "2026-on": {
+          "photos": 1320,
+          "calls": 270,
+          "ready": 101,
+          "ready_prec": "91/91 (100.00%)",
+          "known": "191/230 (83.04%)",
+          "right": "161/230 (70.00%)",
+          "review": 207,
+          "unres": 65,
+          "stacks": 141
+        },
+        "MM-on": {
+          "photos": 876,
+          "calls": 135,
+          "ready": 37,
+          "audited_ready_prec": "33/37 (89.2%)",
+          "rbc_rep_face_prec": "11/12 (91.7%)",
+          "review": 109,
+          "unres": 43,
+          "unres_missed_pos": 4,
+          "stacks": 56,
+          "delivered_19_known": 14,
+          "delivered_19_right": 13
+        }
+      },
+      "artifacts": "Results/clean-preset-20261226/replays-v2/"
+    },
+    "mm_audit_artifacts": "Results/mountain-madness-20261226/label-audit-20261226/mm-audited-labels.json"
+  },
+  "opus_audit_generalized_improvements_2026_12_26": {
+    "name": "opus_audit_generalized_improvements_2026_12_26",
+    "date": "2026-12-26",
+    "changes": [
+      "web/server.py _gallery() sets visually_verified=True on product uploads; SetupWizard.tsx adds multi-word description guidance.",
+      "Stage 3 Review-only product_z_review (z>=3.0, cos>=0.65, per-ref cap) and non-destructive also_check UI chips (no Ready/named-Review mutation).",
+      "Stage 2.5 build_exemplar_bank filters anchor tiles by evidence_crop overlap (legacy callers and compute_exemplar_zscores unchanged).",
+      "Stage 1 Core ML OCR GPU prewarm (RAM>=12GB, opt-out --no-ocr-prewarm, prewarmed entries never override fast-track) and direct-evidence ordering inside protected head only.",
+      "Speculative early-none exit wired as opt-in only (--early-none-margin, default off) after empirical calibration showed overlapping margins."
+    ],
+    "verification": {
+      "scripts_tests": "334/334 passed",
+      "web_tests": "65/65 passed",
+      "frontend_build": "passed",
+      "cos_floor_sweep": {
+        "cos_0_58": "2026 added 4 false positives (Sprite/Canada Dry matching Monster can cos=0.618-0.642, Chitato thumbnail cos=0.584-0.595)",
+        "cos_0_65": "2025: 0 added, 1 also_check; 2026: 0 added, 0 also_check; MM Indomie: 0 added; SteveMM held-out (n=873): +4 confirmed Review, 4 also_check, 0 new FP (19/71 -> 23/71 in folder, 27/71 surfaced)"
+      },
+      "early_none_probe_12": "pos=[+0.250, +5.875], neg=[-3.125, +0.250]; kept opt-in",
+      "exemplar_crop_bank": "bank crops cut 74-86%; 2025 right_bank 0->2, 2026 right_bank 1->0, SteveMM 2/26->2/26"
     }
   }
 }

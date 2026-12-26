@@ -110,7 +110,7 @@ class TranslationTests(unittest.TestCase):
         self.assertTrue(check["ready"])
         self.assertTrue(check["low_power_mode"])
         self.assertEqual(check["photo_count"], 5)
-        self.assertEqual(check["estimated_minutes"], 2)  # 5 photos at 5.5 hours per 1,000 in Low Power Mode
+        self.assertEqual(check["estimated_minutes"], 1)  # 5 photos at 2.5 hours per 1,000 in Low Power Mode
         issues = {i["code"]: i for i in check["issues"]}
         self.assertEqual(issues["missing_logos"]["severity"], "info")
         self.assertIn("SFU Club", issues["host_collision"]["message"])
@@ -223,9 +223,9 @@ class StudioTests(unittest.TestCase):
         endpoint = "/api/intake/lint"
         balanced = self.client.post(endpoint, json={"draft": draft}).json()
         self.assertEqual(balanced["photo_count"], 100)
-        self.assertEqual(balanced["estimated_minutes"], 13)
+        self.assertEqual(balanced["estimated_minutes"], 6)
         self.assertEqual(balanced["preset_rates_hours_per_1k"],
-                         dict(balanced=2.2, high_recall=2.8, fast_named=2.0))
+                         dict(balanced=1.0, high_recall=2.8, fast_named=2.0))
         for preset, expected in (("fast_named", 12), ("high_recall", 17)):
             result = self.client.post(endpoint, json=dict(draft=draft, preset=preset)).json()
             self.assertEqual(result["estimated_minutes"], expected)
@@ -238,7 +238,7 @@ class StudioTests(unittest.TestCase):
             slow = self.client.post(endpoint, json=request).json()
         self.assertEqual(slow["estimated_minutes"], 50)
         self.assertEqual(slow["preset_rates_hours_per_1k"],
-                         dict(balanced=5.5, high_recall=8.25, fast_named=5.0))
+                         dict(balanced=2.5, high_recall=8.25, fast_named=5.0))
         self.assertEqual(self.client.post(endpoint, json=dict(draft=draft, preset="other")).status_code, 422)
 
     def launch_run(self, draft, **options):
@@ -254,6 +254,17 @@ class StudioTests(unittest.TestCase):
     def test_rep_face_rescue_defaults_on_for_balanced_without_booth(self):
         _, argv = self.launch_run(self.upload(kind="logo"), preset="balanced")
         self.assertEqual(argv.count("--enable-rep-face-rescue"), 1)
+        self.assertIn("--prioritize-ready", argv)
+        self.assertIn("--recheck-deferred", argv)
+        self.assertNotIn("--review-unified", argv)
+        self.assertNotIn("--review-unified-checks", argv)
+        self.assertNotIn("--review-neighbors", argv)
+
+    def test_balanced_omits_face_matching_when_disabled(self):
+        _, argv = self.launch_run(self.upload(kind="logo"), preset="balanced", enable_rep_face_rescue=False)
+        self.assertNotIn("--enable-rep-face-rescue", argv)
+        self.assertNotIn("--review-unified", argv)
+        self.assertNotIn("--review-unified-checks", argv)
 
     def test_rep_face_rescue_can_be_disabled_for_high_recall_with_booth(self):
         _, argv = self.launch_run(self.upload(kind="booth"), preset="high_recall", enable_rep_face_rescue=False)
@@ -282,10 +293,27 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(args[args.index("--product-gallery") + 1], str(product_file))
         entry, = json.loads(product_file.read_text())["references"]
         self.assertEqual(entry["kind"], "product")
+        self.assertTrue(entry["visually_verified"])
         self.assertFalse(Path(entry["file"]).is_absolute())
         self.assertEqual((root / entry["file"]).resolve(strict=True), Path(product["file"]))
         self.assertEqual(entry["sha256"], product["sha256"])
         self.assertEqual(entry["source_sha256"], hashlib.sha256(product_svg).hexdigest())
+        self.assertTrue(all("visually_verified" not in r for r in gallery["references"]))
+
+    def test_headshot_upload_stays_out_of_stage1_gallery_and_wires_rep_headshots(self):
+        draft = self.upload(kind="logo")
+        draft["references"].extend(self.upload("headshot", draft["draft_id"])["references"])
+        check = self.client.post("/api/intake/lint", json={"draft": draft}).json()
+        self.assertTrue(check["ready"], check)
+        info = next(i for i in check["issues"] if i["code"] == "headshot_references")
+        self.assertEqual(info["severity"], "info")
+        root, argv = self.launch_run(draft, preset="balanced", enable_rep_face_rescue=False)
+        gallery = json.loads((root / "gallery.json").read_text())
+        self.assertEqual([r["kind"] for r in gallery["references"]], ["logo"])
+        hs_json = json.loads((root / "rep-headshots.json").read_text())
+        self.assertEqual(len(hs_json["headshots"]), 1)
+        self.assertIn("--rep-headshots", argv)
+        self.assertIn("--enable-rep-face-rescue", argv)
 
     def fixture(self):
         root = server.RUNS / "demo" / "output" / "stage2-attribution"
@@ -505,10 +533,11 @@ class StudioTests(unittest.TestCase):
         response = self.client.get(url + "/export-readiness")
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json(), dict(
-            run_id="demo", missing_count=3,
+            run_id="demo", missing_count=4,
             coverage=[
                 dict(sponsor="acme", approved=0, pending=0, rejected=0, total=0, missing=True),
                 dict(sponsor="First", approved=0, pending=1, rejected=1, total=2, missing=True),
+                dict(sponsor="Second", approved=0, pending=1, rejected=1, total=2, missing=True),
                 dict(sponsor="Zulu", approved=0, pending=0, rejected=0, total=0, missing=True),
                 dict(sponsor="Beta", approved=1, pending=0, rejected=0, total=1, missing=False),
                 dict(sponsor="Every sponsor", approved=0, pending=1, rejected=0, total=1, missing=False),
@@ -516,6 +545,49 @@ class StudioTests(unittest.TestCase):
             privacy=dict(sessions=0, confirmed_excluded=0, unresolved_candidates=0,
                          unresolved_photo_ids=[], unprocessed_people=0),
         ))
+
+    def test_brand_warnings_are_individually_visible_without_rerouting(self):
+        path = self.fixture()
+        data = json.loads(path.read_text())
+        warning = dict(reason="mark_and_code", disputed_owner="Second", possible_brand="ABC", code="MODEL123")
+        data["needs_review"][0]["product_warning"] = warning
+        data["needs_review"][1]["product_warning"] = dict(warning, reason="same_code_only")
+        path.write_text(json.dumps(data))
+        manifest = self.client.get("/api/runs/demo/manifest").json()
+        self.assertEqual(manifest["needs_review_unique_stacks"], 2)
+        self.assertEqual(manifest["stack_sizes"], {})
+        self.assertIsNone(manifest["items"][0]["product_warning"])
+        self.assertEqual(manifest["items"][1]["product_warning"], warning)
+        self.assertEqual(manifest["items"][2]["product_warning"]["reason"], "same_code_only")
+        for item in manifest["items"][1:3]:
+            self.assertIsNone(item["review_stack_id"])
+            self.assertEqual(item["effective_tier"], "needs_review")
+            self.assertEqual(item["effective_sponsors"], ["First", "Second"])
+
+    def test_equal_named_sponsors_survive_approval_and_single_vendor_override(self):
+        path = self.fixture()
+        data = json.loads(path.read_text())
+        data["needs_review"][0].update(primary_scores={"First": .48, "Second": .48})
+        data["needs_review"][1].update(folder="Every sponsor", route="every_sponsor", primary_sponsors=[])
+        path.write_text(json.dumps(data))
+        api = "/api/runs/demo"
+        manifest = self.client.get(api + "/manifest").json()
+        self.assertEqual(manifest["counts"]["total"], 4)
+        self.assertEqual(manifest["items"][1]["primary_scores"], {"First": .48, "Second": .48})
+        for name, expected in ((None, {"First": 2, "Second": 2}), ("First", {"First": 2, "Second": 1})):
+            res = self.client.put(api + "/overrides/b", json={"decision": "approved", "folder": name})
+            self.assertEqual(res.status_code, 200, res.text)
+            dest = self.temp / ("export-" + str(name))
+            out = self.client.post(api + "/export", json=dict(export_dir=str(dest), link_mode="symlink",
+                                                              include_needs_review=True))
+            self.assertEqual(out.status_code, 200, out.text)
+            exported = json.loads((dest / "manifest.json").read_text())
+            self.assertEqual(exported["folder_counts"]["auto_attributed"], expected)
+            self.assertEqual(exported["folder_counts"]["needs_review"], {"Every sponsor": 1})
+            self.assertEqual(out.json()["auto_count"], 2)
+            self.assertEqual(out.json()["links_created"], sum(expected.values()) + 1)
+            coverage = self.client.get(api + "/export-readiness").json()["coverage"]
+            self.assertEqual({r["sponsor"]: r["approved"] for r in coverage if r["approved"]}, expected)
 
     def test_export_readiness_deduplicates_run_takedowns_without_changing_sessions(self):
         self.fixture()
@@ -552,7 +624,8 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(response.text, 'Sponsor,Approved,Pending,Rejected,Total,Status\r\n'
                                         '"Café, ""Inc.""",0,0,0,0,missing\r\n'
                                         'Every sponsor,0,0,0,0,shared\r\n'
-                                        'First,1,2,1,4,ok\r\n')
+                                        'First,1,2,1,4,ok\r\n'
+                                        'Second,1,2,1,4,ok\r\n')
 
     def test_export_holds_only_unresolved_photos_otherwise_included(self):
         self.fixture()
@@ -734,6 +807,16 @@ class StudioTests(unittest.TestCase):
             self.assertIn("--enum-escape", argv)
             self.assertEqual(argv[argv.index("--fusion-mode") + 1], "meta")
             self.assertEqual("--named-only" in argv, preset == "fast_named")
+            self.assertNotIn("--product-check", argv)
+            for flag in ("--prioritize-ready", "--ready-head-percent", "--sponsor-yield",
+                         "--recheck-deferred"):
+                self.assertEqual(flag in argv, preset == "balanced")
+            for removed in ("--review-neighbors", "--review-bursts", "--review-unified",
+                            "--review-unified-checks"):
+                self.assertNotIn(removed, argv)
+            if preset == "balanced":
+                self.assertEqual(argv[argv.index("--ready-head-percent") + 1], "17")
+                self.assertNotIn("--shortlist-fraction", argv)
             self.assertEqual(argv.count("--enable-rep-face-rescue"), 1)
             self.assertEqual("--review-fraction" in argv, preset == "high_recall")
 

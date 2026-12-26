@@ -150,13 +150,22 @@ POLICY_PROMPT = (
     "Output valid JSON ONLY with fields in order: evidence (first describe the exact visible text/logo/object you see, <=180 chars), route, primary_sponsors, secondary_sponsors, confidence (high only when the visible sponsor cue is clear, prominent, and unambiguous; medium/low otherwise)."
 )
 
-# Tightened multi-sponsor cues (no bare 'shirt' or 'tote' which caused plain host apparel false positives)
-MULTI_SPONSOR_CUES = (
-    'grid', 'multiple', 'several', 'sponsors', 'logos', 'companies',
-    'sponsor wall', 'sponsor list', 'all sponsor', 'shared', 'back of',
+# Plural people, trophies, and host apparel alone say nothing about sponsor count.
+_MULTI_SPONSOR_RE = re.compile(
+    r'\b(?:multi[ -]?(?:sponsor|brand|logo)s?'
+    r'|(?:sponsor|partner|brand|company|logo)s?[ -]+(?:wall|grid|list|lineup|collage|logos)'
+    r'|(?:wall|grid|list|row|collage|array)[ -]+of[ -]+(?:sponsor[ -]+)?(?:logos|sponsors|brands|companies)'
+    r'|(?:multiple|several|many|various|different|two|other|all|our)[ -]+'
+    r'(?:(?:small|different|sponsor|company|brand)[ -]+)*(?:sponsors|logos|brands|companies)'
+    r')\b', re.IGNORECASE,
 )
-SHARED_GARMENT_CUES = ('tote bag', 'tote', 't-shirt', 'shirt', 'lanyard')
-INDIVIDUAL_SCENE_CUES = ('booth', 'banner', 'standee', 'tablecloth', 'podium', 'can', 'pizza box', 'noodle', 'award', 'trophy', 'slide', 'laptop', 'monitor')
+_QUOTE_TRANSLATION = str.maketrans({'‘': "'", '’': "'", '“': '"', '”': '"', '‑': '-', '‐': '-'})
+SHARED_GARMENT_CUES = ('tote bag', 'tote', 'totes', 't-shirt', 't-shirts', 'shirt', 'shirts', 'lanyard', 'lanyards')
+INDIVIDUAL_SCENE_CUES = (
+    'booth', 'banner', 'standee', 'tablecloth', 'podium',
+    'energy can', 'drink can', 'soda can', 'beverage can', 'aluminum can', 'red bull can', 'monster can',
+    'pizza box', 'noodle', 'award', 'trophy', 'slide', 'laptop', 'monitor',
+)
 BACKGROUND_CUES = ('background', 'partially obscured', 'partially cut off', 'small logo', 'distant', 'blurry', 'faint', 'tiny')
 
 
@@ -167,16 +176,37 @@ def _compile_cue_re(terms):
     return re.compile(r'\b(?:' + '|'.join(parts) + r')\b', re.IGNORECASE)
 
 
-_MULTI_SPONSOR_RE = _compile_cue_re(MULTI_SPONSOR_CUES)
+_FAST_TRACK_VETO_RE = _compile_cue_re(INCIDENTAL_CUES + (
+    'incidental', 'obscured', 'occluded', 'blurred', 'small logos', 'poster', 'posters',
+    'grid', 'grids', 'sponsors', 'logos', 'shared merchandise', 'shared merch', 'sponsor board',
+))
 _SHARED_GARMENT_RE = _compile_cue_re(SHARED_GARMENT_CUES)
 _INDIVIDUAL_SCENE_RE = _compile_cue_re(INDIVIDUAL_SCENE_CUES)
 _BACKGROUND_RE = _compile_cue_re(BACKGROUND_CUES)
 
 
+def _evidence_text(text):
+    return ' '.join(str(text).translate(_QUOTE_TRANSLATION).casefold().split())
+
+
+def _has_multi_sponsor_evidence(text, cctx):
+    """Match distinct complete names, taking the longest span when names overlap."""
+    if _MULTI_SPONSOR_RE.search(text):
+        return True
+    hosts = {canon_key(name) for key in ('host_names', 'organizer_names') for name in cctx.get(key) or []}
+    names = {_evidence_text(sp) for sp in cctx.get('sponsors') or []
+             if len(canon_key(sp)) >= 3 and canon_key(sp) not in hosts}
+    if len(names) < 2:
+        return False
+    alternatives = '|'.join(re.escape(name) for name in sorted(names, key=len, reverse=True))
+    matches = re.findall(r'(?<!\w)(?:' + alternatives + r')(?!\w)', text)
+    return len(set(matches)) >= 2
+
+
 def _host_cue_re(cctx):
     terms = set()
     for name in cctx.get('host_names', []):
-        low = str(name).strip().lower()
+        low = _evidence_text(name)
         if len(low) >= 3:
             terms.add(low)
         for tok in re.findall(r'[a-z0-9]{3,}', low):
@@ -323,6 +353,11 @@ def compact_context(ctx):
         out['opt_out_sponsors'] = list(ctx['opt_out_sponsors'])
     if ctx.get('generic_ocr_stop'):
         out['generic_ocr_stop'] = [str(x).strip().lower() for x in ctx['generic_ocr_stop'] if str(x).strip()]
+    organizers = list(ctx.get('organizer_names') or [])
+    organizers.extend(name for name, role in (ctx.get('company_roles') or {}).items()
+                      if str(role).lower() in ('organizer', 'host'))
+    if organizers:
+        out['organizer_names'] = organizers
     return out
 
 
@@ -514,6 +549,7 @@ def extract_ocr_evidence(ocr_row, lexicon, width, height):
                     'owner': ent['owner'],
                     'term': t,
                     'alnum_len': len(ent['alnum']),
+                    'exact_token': bool(short_term or pt in matched_item['padded']),
                     'kind': ent['kind'],
                     'height': matched_item['h'],
                     'rot': angle,
@@ -536,6 +572,7 @@ def select_evidence_crop(
     max_area_frac=0.70,
     shared_hits=None,
     rescue_crop=None,
+    ranker_hint=None,
 ):
     """Smart crop gating: attach a detail crop ONLY when Stage 1/shared/rescue found a localized signal."""
     ocr_with_box = [h for h in sorted(ocr_hits, key=lambda x: (-x['alnum_len'], -x['height'])) if h.get('crop_box')]
@@ -555,6 +592,14 @@ def select_evidence_crop(
             return bx, f"visual_z:{visual_top5[0]['owner']}"
     if shared_hits and shared_hits[0].get('crop_box'):
         return shared_hits[0]['crop_box'], f"shared_merch:{shared_hits[0].get('variant', 'shared')}"
+    if ranker_hint and ranker_hint.get('crop_box'):
+        bx = ranker_hint['crop_box']
+        area_frac = ((bx[2] - bx[0]) * (bx[3] - bx[1])) / max(1.0, float(width * height))
+        owner = ranker_hint.get('owner')
+        top2_agree = owner in {v['owner'] for v in (visual_top5 or [])[:2] if v.get('z_score', -9.0) >= 0.25}
+        margin_ok = float(ranker_hint.get('margin_z', -9.0)) >= 2.0
+        if area_frac < max_area_frac and (top2_agree or margin_ok):
+            return bx, f"ranker_hint:{owner}"
     return None, 'none'
 
 
@@ -575,12 +620,17 @@ def build_safety_floor(ocr_hits, prod_hits, generic_ocr_stop=None):
     return {'eligible': bool(sf_sponsors), 'sponsors': sf_sponsors, 'reasons': sf_reasons}
 
 
+def _prompt_context(cctx):
+    """Keep local shortcut and OCR filters out of the VLM prompt and cache key."""
+    return {k: v for k, v in (cctx or {}).items() if k not in ('generic_ocr_stop', 'organizer_names')}
+
+
 def build_system_prompt(cctx, addendum=None):
     """Static per-album system prompt (policy + optional addendum + event facts)."""
     parts = [POLICY_PROMPT]
     if addendum:
         parts.append(addendum)
-    parts.append('Event Context (user-supplied):\n' + json.dumps(cctx, ensure_ascii=False, separators=(',', ':')))
+    parts.append('Event Context (user-supplied):\n' + json.dumps(_prompt_context(cctx), ensure_ascii=False, separators=(',', ':')))
     return '\n\n'.join(parts)
 
 
@@ -614,40 +664,143 @@ def build_prompt(cctx, ocr_lines, has_crop):
     return build_system_prompt(cctx) + '\n\n' + build_user_prompt(ocr_lines, has_crop)
 
 
-def find_tight_burst_representatives(
+def _positive_conflict(pkt, owner):
+    """Defer shared merchandise and competing sponsor evidence to the VLM."""
+    return (
+        bool(pkt.get('shared_hits'))
+        or pkt.get('fused_top1') not in (None, owner)
+        or any(h.get('owner') != owner for key in ('ocr_hits', 'product_hits') for h in pkt.get(key) or [])
+        or any(v.get('owner') != owner and (v.get('z_score') or 0) >= 2.0 for v in pkt.get('visual_top5') or [])
+        or any(sp != owner and n >= 2 for sp, n in (pkt.get('family_counts') or {}).items())
+        or any(sp != owner for sp in (pkt.get('safety_floor') or {}).get('sponsors', []))
+    )
+
+
+def _eligible_owner(owner, cctx):
+    if not owner or owner not in (cctx.get('sponsors') or []):
+        return False
+    excluded = {canon_key(name) for key in ('host_names', 'organizer_names', 'opt_out_sponsors')
+                for name in cctx.get(key) or []}
+    excluded.update(('', 'everysponsor', 'organizer', 'host', canon_key(cctx.get('event', ''))))
+    return canon_key(owner) not in excluded
+
+
+def _strong_product_similarity(pkt):
+    return max((h['similarity'] for h in pkt.get('product_hits') or []
+                if 0.78 <= (h.get('similarity') or 0) <= 1.0), default=None)
+
+
+def _ocr_veto_text(row):
+    """Keep notes and full-frame text beyond the prompt's line and character caps local."""
+    parts = [row.get('notes'), row.get('ocr_notes')]
+    for rotation in row.get('rotations', []):
+        for item in rotation.get('text', []):
+            if item.get('region_index', 0) == 0:
+                parts.extend((item.get('text'), item.get('note'), item.get('notes')))
+    return ' '.join(str(part) for part in parts if part)
+
+
+def _fast_track_text_conflict(pkt, cctx):
+    parts = []
+    for source in (pkt, *(pkt.get('ocr_hits') or []), *(pkt.get('product_hits') or [])):
+        for key in ('ocr_lines', 'ocr_text', 'ocr_notes', 'text', 'notes', 'note'):
+            value = source.get(key)
+            if value:
+                parts.extend(value if isinstance(value, (list, tuple)) else [value])
+    text = _evidence_text(' '.join(map(str, parts)))
+    return bool(text and (_FAST_TRACK_VETO_RE.search(text) or _has_multi_sponsor_evidence(text, cctx)))
+
+
+def can_fast_track_positive(pkt, cctx):
+    """Require two independent signals for the same unambiguous, listed sponsor."""
+    visual = pkt.get('visual_top5') or []
+    if not visual or pkt.get('burst_only'):
+        return False
+    owner = visual[0].get('owner')
+    z = visual[0].get('z_score') or 0
+    if not math.isfinite(z) or z < 2.0 or not _eligible_owner(owner, cctx) or _positive_conflict(pkt, owner):
+        return False
+    if _fast_track_text_conflict(pkt, cctx):
+        return False
+    if _strong_product_similarity(pkt) is not None:
+        return True
+
+    hits = pkt.get('ocr_hits') or []
+    if len(hits) != 1 or hits[0].get('exact_token') is not True:
+        return False
+    hit = hits[0]
+    term = canon_key(hit.get('term') or '')
+    if len(term) < 4 or (hit.get('alnum_len', len(term)) or 0) < 4:
+        return False
+    blocked = {canon_key(t) for t in cctx.get('generic_ocr_stop') or []}
+    for name in [cctx.get('event', ''), *(cctx.get('host_names') or []), *(cctx.get('organizer_names') or [])]:
+        blocked.add(canon_key(name))
+        blocked.update(re.findall(r'[a-z0-9]+', str(name).lower()))
+    return term not in blocked and term not in _SPONSOR_STOP_TOKENS and term not in ('organizer', 'host')
+
+
+def _fast_track_record(meta, pkt):
+    top = pkt['visual_top5'][0]
+    product = _strong_product_similarity(pkt)
+    cue = f'product similarity {product:.3f}' if product is not None else f"exact OCR '{pkt['ocr_hits'][0]['term']}'"
+    return dict(meta, fast_track_positive=True, cache_hit=False, seconds=0.0, parsed={
+        'evidence': f"Stage 1 {cue} agrees with {top['owner']} visual match (z={top['z_score']:.3f}).",
+        'route': 'sponsor',
+        'primary_sponsors': [top['owner']],
+        'secondary_sponsors': [],
+        'confidence': 'high',
+    })
+
+
+def _read_burst_frame(path, emb_path):
+    from stage1_signal_fusion import _read_exif_meta
+
+    ts, cam = _read_exif_meta(path)
+    if ts is None or not cam or not cam.replace('|', '').strip():
+        return None
+    try:
+        with np.load(emb_path, allow_pickle=False) as archive:
+            vec = archive['features'][0].astype(np.float32)
+    except Exception:
+        return None
+    norm = float(np.linalg.norm(vec))
+    if not math.isfinite(norm) or norm <= 1e-6:
+        return None
+    return ts, cam, vec / norm
+
+
+POS_BURST_MAX_SECONDS = 10.0
+POS_BURST_MIN_SIM = 0.94
+
+
+def find_tight_burst_details(
     packets,
     embedding_by_id,
-    dt_max_seconds=15.0,
-    sim_min=0.90,
+    dt_max_seconds=POS_BURST_MAX_SECONDS,
+    sim_min=POS_BURST_MIN_SIM,
+    *,
+    frame_cache=None,
 ):
-    """Map tight same-camera near-duplicate burst siblings -> lowest-rank representative ID.
+    """Map same-camera siblings to their earlier-ranked representative and direct measurements.
 
     Only groups consecutive photos from the same camera (EXIF Make|Model|Serial) taken within
     dt_max_seconds whose full-frame normalized SigLIP cosine similarity >= sim_min.
     """
-    from stage1_signal_fusion import _read_exif_meta
-
-    rank_idx = {p['id']: i for i, p in enumerate(packets)}
+    if frame_cache is None:
+        frame_cache = {}
     by_cam = defaultdict(list)
     vecs = {}
-    for p in packets:
+    for rank, p in enumerate(packets):
         pid = p['id']
         emb_path = embedding_by_id.get(pid)
         if not emb_path:
             continue
-        ts, cam = _read_exif_meta(p['file'])
-        if ts is None or not cam:
+        if pid not in frame_cache:
+            frame_cache[pid] = _read_burst_frame(p['file'], emb_path)
+        if frame_cache[pid] is None:
             continue
-        try:
-            with np.load(emb_path, allow_pickle=False) as archive:
-                vec = archive['features'][0].astype(np.float32)
-        except Exception:
-            continue
-        norm = float(np.linalg.norm(vec))
-        if norm <= 1e-6:
-            continue
-        vecs[pid] = vec / norm
-        by_cam[cam].append((ts, rank_idx[pid], pid))
+        ts, cam, vecs[pid] = frame_cache[pid]
+        by_cam[cam].append((ts, rank, pid))
 
     rep_of = {}
     for items in by_cam.values():
@@ -668,24 +821,55 @@ def find_tight_burst_representatives(
                     used[j] = True
             if len(cluster) > 1:
                 cluster.sort(key=lambda x: x[1])
-                rep_id = cluster[0][2]
-                rep_pos = cluster[0][1]
-                for _, sib_pos, sib_id in cluster[1:]:
-                    if rep_pos < sib_pos:
-                        rep_of[sib_id] = rep_id
+                rep_ts, rep_pos, rep_id = cluster[0]
+                rep_vec = vecs[rep_id]
+                for sib_ts, sib_pos, sib_id in cluster[1:]:
+                    dt = abs(sib_ts - rep_ts)
+                    sim = float(vecs[sib_id] @ rep_vec)
+                    if rep_pos < sib_pos and dt <= dt_max_seconds and sim >= sim_min:
+                        rep_of[sib_id] = {'rep_id': rep_id, 'dt': dt, 'scene_sim': sim}
     return rep_of
+
+
+def find_tight_burst_representatives(packets, embedding_by_id, dt_max_seconds=15.0, sim_min=0.90):
+    details = find_tight_burst_details(packets, embedding_by_id, dt_max_seconds, sim_min)
+    return {pid: info['rep_id'] for pid, info in details.items()}
+
+
+def can_skip_positive_burst_sibling(pkt, rep_pkt, rep_rec, dt, scene_sim, cctx):
+    """Propagate only a direct, unambiguous positive to a review-only near duplicate."""
+    if not rep_pkt or not rep_rec or not (0 <= dt <= POS_BURST_MAX_SECONDS and scene_sim >= POS_BURST_MIN_SIM):
+        return False
+    if rep_rec.get('burst_dedup_skipped') or rep_rec.get('burst_rep_id') or rep_rec.get('fast_track_positive') or rep_pkt.get('burst_only'):
+        return False
+    parsed = rep_rec.get('parsed') or {}
+    primary = parsed.get('primary_sponsors') or []
+    if (parsed.get('route') != 'sponsor' or parsed.get('confidence') != 'high'
+            or len(primary) != 1 or parsed.get('secondary_sponsors')):
+        return False
+    owner = primary[0]
+    if not _eligible_owner(owner, cctx) or _positive_conflict(pkt, owner) or _positive_conflict(rep_pkt, owner):
+        return False
+    if any(cue in (parsed.get('evidence') or '').lower() for cue in INCIDENTAL_CUES):
+        return False
+    decision = apply_guardrails(parsed, rep_pkt, cctx)
+    return decision['route'] == 'sponsor' and decision['primary_sponsors'] == primary
 
 
 def can_skip_burst_sibling(pkt, rep_pkt, rep_rec):
     """Return True iff sibling pkt can safely skip VLM because its tight burst rep is cleanly negative."""
-    if not rep_pkt or not rep_rec or 'parsed' not in rep_rec:
+    if not rep_pkt or not rep_rec or 'parsed' not in rep_rec or rep_rec.get('burst_dedup_skipped'):
         return False
     rep_parsed = rep_rec['parsed']
     if (
         rep_parsed.get('route') != 'none'
         or rep_parsed.get('primary_sponsors')
         or rep_parsed.get('secondary_sponsors')
+        or rep_parsed.get('confidence') == 'low'
     ):
+        return False
+    lp_margin = (rep_rec.get('logprob_margins') or {}).get('route_sponsor_vs_none')
+    if lp_margin is not None and float(lp_margin) > -1.0:
         return False
     if rep_pkt.get('safety_floor', {}).get('eligible'):
         return False
@@ -693,9 +877,30 @@ def can_skip_burst_sibling(pkt, rep_pkt, rep_rec):
         pkt.get('safety_floor', {}).get('eligible')
         or pkt.get('ocr_hits')
         or pkt.get('product_hits')
+        or pkt.get('shared_hits')
     ):
         return False
+    if pkt.get('crop_source') not in (None, 'none'):
+        return False
+    if any(float(v.get('z_score', -9.0)) >= 2.0 for v in (pkt.get('visual_top5') or [])):
+        return False
     return True
+
+
+def _burst_record(meta, link, primary=None):
+    kind = 'positive' if primary else 'negative'
+    rep_id = link['rep_id']
+    return dict(
+        meta, cache_hit=False, seconds=0.0, burst_dedup_skipped=True,
+        burst_rep_id=rep_id, burst_dt=link['dt'], burst_sim=link['scene_sim'],
+        parsed={
+            'evidence': f'Tight same-camera burst duplicate of {kind} photo {rep_id[:8]}.',
+            'route': 'sponsor' if primary else 'none',
+            'primary_sponsors': [primary] if primary else [],
+            'secondary_sponsors': [],
+            'confidence': 'medium' if primary else 'high',
+        },
+    )
 
 
 def _maybe_clear_mlx_cache(mx, call_count, every=25, soft_limit_bytes=10 << 30, force=False):
@@ -708,6 +913,84 @@ def _maybe_clear_mlx_cache(mx, call_count, every=25, soft_limit_bytes=10 << 30, 
             mx.clear_cache()
     except Exception:
         pass
+
+
+# Benchmark only. On 12 interleaved 2024 photos (LoRA BF16, lowpowermode 0),
+# 8-bit vision matched 9/12 routes + primaries at 10.068 vs 9.972 s/photo.
+# Compiled decode matched 12/12 at 9.663 s/photo (+3.20%, below the 5% gate).
+def quantize_vision_tower_8bit(model, mx):
+    """Quantize only compatible dense vision projections, returning the number converted."""
+    import mlx.nn as nn
+
+    tower = getattr(model, 'vision_tower', None)
+    if tower is None:
+        return 0
+    converted = 0
+
+    def eligible(path, layer):
+        nonlocal converted
+        if (isinstance(layer, nn.Linear) and not isinstance(layer, nn.QuantizedLinear)
+                and not hasattr(layer, 'scales') and layer.weight.shape[-1] % 64 == 0):
+            converted += 1
+            return True
+        return False
+
+    nn.quantize(tower, bits=8, group_size=64, class_predicate=eligible)
+    mx.eval(tower.parameters())
+    return converted
+
+
+def _compile_single_token_decode(lm, mx, vlm_cache, base_cache):
+    """Experimental Qwen3.5 decode. Pass recurrent state and KV buffers through the graph.
+
+    Python mutations only run at trace time. Keep KV capacity fixed within a block,
+    mask unused slots, and pass the actual cursor and M-RoPE positions as arrays.
+    """
+    if any(type(c) not in (vlm_cache.KVCache, vlm_cache.ArraysCache) for c in base_cache):
+        raise ValueError('Compiled decode requires KVCache and ArraysCache')
+    is_kv = [isinstance(c, vlm_cache.KVCache) for c in base_cache]
+
+    class DecodeKV(vlm_cache.KVCache):
+        def make_mask(self, *args, **kwargs):
+            return (mx.arange(self.keys.shape[2]) <= self.cursor)[None, None, None, :]
+
+        def update_and_fetch(self, keys, values):
+            self.keys = mx.slice_update(self.keys, keys, self.cursor, axes=(2,))
+            self.values = mx.slice_update(self.values, values, self.cursor, axes=(2,))
+            return self.keys, self.values
+
+    @mx.compile
+    def step(token, cursor, positions, states):
+        layers = []
+        for kv, state in zip(is_kv, states):
+            if kv:
+                layer = DecodeKV()
+                layer.cursor = cursor
+            else:
+                layer = vlm_cache.ArraysCache(size=len(state))
+            layer.state = state
+            layers.append(layer)
+        logits = lm(token, cache=layers, position_ids=positions).logits[:, -1, :]
+        return logits, [c.state for c in layers]
+
+    def decode(token, cache, rope_deltas):
+        offset = cache[lm.model.fa_idx].offset
+        states = []
+        for kv, layer in zip(is_kv, cache):
+            if kv:
+                layer.prefix_cache_reserve(offset + 1)
+                states.append((layer.keys, layer.values))
+            else:
+                states.append(layer.state)
+        positions = mx.broadcast_to(offset + rope_deltas, (3, 1, 1))
+        logits, updated = step(token, mx.array([offset]), positions, states)
+        for kv, layer, state in zip(is_kv, cache, updated):
+            layer.state = state
+            if kv:
+                layer.offset = offset + 1
+        return logits
+
+    return decode
 
 
 class StaticSystemPrefixCache:
@@ -734,6 +1017,7 @@ class StaticSystemPrefixCache:
         self.apply_chat_template = apply_fn
         self.prepare_inputs = prepare_fn
         self.generate_fn = generate_fn
+        self.compiled_decode = None
 
     @classmethod
     def try_build(cls, model, processor, system_text, enable_thinking=False):
@@ -789,7 +1073,7 @@ class StaticSystemPrefixCache:
                 cloned.append(copy.deepcopy(c))
         return cloned
 
-    def generate(self, images, user_text, *, temperature, max_tokens, seed, logits_processors):
+    def generate(self, images, user_text, *, temperature, max_tokens, seed, logits_processors, early_none_margin=None):
         full = self.apply_chat_template(
             self.processor, self.model.config,
             [{'role': 'system', 'content': self.system_text}, {'role': 'user', 'content': user_text}],
@@ -822,6 +1106,7 @@ class StaticSystemPrefixCache:
                 return self._generate_jump_forward(
                     u_ids, inputs, full_pos, r_deltas,
                     max_tokens=max_tokens, llg_lp=llg_lp, probe=probe,
+                    early_none_margin=early_none_margin,
                 )
         return self.generate_fn(
             self.model, self.processor, suffix,
@@ -838,7 +1123,7 @@ class StaticSystemPrefixCache:
             verbose=False,
         )
 
-    def _generate_jump_forward(self, u_ids, inputs, full_pos, r_deltas, *, max_tokens, llg_lp, probe=None):
+    def _generate_jump_forward(self, u_ids, inputs, full_pos, r_deltas, *, max_tokens, llg_lp, probe=None, early_none_margin=None):
         """Greedy prefix-cached decode using llguidance compute_ff_tokens() multi-token extend."""
         from types import SimpleNamespace
         import llguidance as llg
@@ -859,9 +1144,68 @@ class StaticSystemPrefixCache:
             u_ids, inputs.get('pixel_values'),
             mask=inputs.get('attention_mask'), image_grid_thw=inputs.get('image_grid_thw'),
         )
-        out = lm(u_ids, cache=cache, inputs_embeds=emb.inputs_embeds, position_ids=full_pos, rope_deltas=r_deltas)
-        logits = out.logits[:, -1, :]
+        out = None
+        logits = None
+        try:
+            out = lm(
+                u_ids,
+                cache=cache,
+                inputs_embeds=emb.inputs_embeds,
+                position_ids=full_pos,
+                rope_deltas=r_deltas,
+                skip_logits=True,
+                return_hidden=True,
+            )
+            hidden_states = getattr(out, 'hidden_states', None)
+            if hidden_states:
+                last_h = hidden_states[-1][:, -1:, :]
+                if getattr(getattr(lm, 'args', None), 'tie_word_embeddings', False):
+                    logits = lm.model.embed_tokens.as_linear(last_h)[:, 0, :]
+                elif hasattr(lm, 'lm_head'):
+                    logits = lm.lm_head(last_h)[:, 0, :]
+        except TypeError:
+            logits = None
+        if logits is None:
+            out = lm(u_ids, cache=cache, inputs_embeds=emb.inputs_embeds, position_ids=full_pos, rope_deltas=r_deltas)
+            logits = out.logits[:, -1, :]
+        mx.eval(logits)
         prefill_s = max(1e-6, time.monotonic() - t_prefill)
+
+        if early_none_margin is not None:
+            probe_prefix = tok.encode('{"route": "', add_special_tokens=False)
+            route_ids = {}
+            for lbl in ('sponsor', 'every_sponsor', 'uncertain', 'none'):
+                enc = tok.encode(lbl, add_special_tokens=False)
+                if enc:
+                    route_ids[lbl] = int(enc[0])
+            if probe_prefix and 'none' in route_ids and len(route_ids) > 1:
+                probe_cache = _clone_cache_list(cache, mx, self.vlm_cache)
+                p_logits = lm(mx.array([probe_prefix], dtype=mx.int32), cache=probe_cache).logits[:, -1, :]
+                mx.eval(p_logits)
+                vec = p_logits[-1]
+                none_l = float(vec[route_ids['none']])
+                pos_l = max(float(vec[tid]) for lbl, tid in route_ids.items() if lbl != 'none')
+                margin = pos_l - none_l
+                del probe_cache
+                if math.isfinite(margin) and margin <= float(early_none_margin):
+                    prompt_toks = int(u_ids.shape[1])
+                    early_text = json.dumps({
+                        'evidence': 'No sponsor branding visible.',
+                        'route': 'none',
+                        'primary_sponsors': [],
+                        'secondary_sponsors': [],
+                        'confidence': 'high',
+                    })
+                    return SimpleNamespace(
+                        text=early_text,
+                        prompt_tokens=prompt_toks,
+                        generation_tokens=0,
+                        prompt_tps=prompt_toks / prefill_s,
+                        generation_tps=0.0,
+                        ff_tokens_skipped=0,
+                        early_none_exit=True,
+                        probe_route_margin=round(margin, 4),
+                    )
 
         matcher = llg.LLMatcher(llg_lp.llg_tokenizer, llg_lp.grammar)
         vocab_size = llg_lp.llg_tokenizer.vocab_size
@@ -872,6 +1216,12 @@ class StaticSystemPrefixCache:
         generated = []
         ff_skipped = 0
         t_gen = time.monotonic()
+
+        def decode(chunk):
+            ids = mx.array([chunk], dtype=mx.int32)
+            if len(chunk) == 1 and self.compiled_decode is not None:
+                return self.compiled_decode(ids, cache, r_deltas)
+            return lm(ids, cache=cache).logits[:, -1, :]
 
         while len(generated) < max_tokens and not matcher.is_stopped():
             ff = matcher.compute_ff_tokens()
@@ -886,8 +1236,7 @@ class StaticSystemPrefixCache:
                     ff_skipped += len(ff)
                     break
                 ff_skipped += max(0, len(ff) - 1)
-                out = lm(mx.array([ff], dtype=mx.int32), cache=cache)
-                logits = out.logits[:, -1, :]
+                logits = decode(ff)
                 continue
 
             if probe is not None and generated:
@@ -918,8 +1267,7 @@ class StaticSystemPrefixCache:
                 chunk = [next_tok] + ff_after
             else:
                 chunk = [next_tok]
-            out = lm(mx.array([chunk], dtype=mx.int32), cache=cache)
-            logits = out.logits[:, -1, :]
+            logits = decode(chunk)
 
         gen_s = max(1e-6, time.monotonic() - t_gen)
         prompt_toks = int(u_ids.shape[1])
@@ -1046,6 +1394,8 @@ def apply_guardrails(parsed, packet, cctx):
     conf = parsed.get('confidence', 'low')
     ev = str(parsed.get('evidence', '')).strip()
     ev_low = ev.lower()
+    shared_text = _evidence_text(ev)
+    has_multi = _has_multi_sponsor_evidence(shared_text, cctx)
     host_re = _host_cue_re(cctx)
     opt_out = {canon_key(x) for x in cctx.get('opt_out_sponsors', [])}
 
@@ -1060,8 +1410,7 @@ def apply_guardrails(parsed, packet, cctx):
 
     # 1. Host-only shared guard: plain host/event text without multi-sponsor grid -> none
     if route == 'every_sponsor':
-        has_host = bool(host_re and host_re.search(ev_low))
-        has_multi = bool(_MULTI_SPONSOR_RE.search(ev_low))
+        has_host = bool(host_re and host_re.search(shared_text))
         if has_host and not has_multi:
             route = 'none'
             primary = []
@@ -1106,16 +1455,11 @@ def apply_guardrails(parsed, packet, cctx):
     # even though evidence shows host branding + shared_hits OR >=2 listed sponsors printed on the garment
     # (and no distinct individual booth/banner/product/slide), redirect to Every sponsor.
     if route == 'sponsor' and primary:
-        has_garment = bool(_SHARED_GARMENT_RE.search(ev_low))
+        has_garment = bool(_SHARED_GARMENT_RE.search(shared_text))
         has_indiv_scene = bool(_INDIVIDUAL_SCENE_RE.search(ev_low))
         if has_garment and not has_indiv_scene:
-            ev_k_check = canon_key(ev)
-            mentioned_sponsors = [
-                sp for sp in cctx.get('sponsors', [])
-                if len(canon_key(sp)) >= 3 and canon_key(sp) in ev_k_check
-            ]
-            has_host_ev = bool(host_re and host_re.search(ev_low))
-            if len(mentioned_sponsors) >= 2 or (has_host_ev and bool(packet.get('shared_hits'))):
+            has_host_ev = bool(host_re and host_re.search(shared_text))
+            if has_multi or (has_host_ev and bool(packet.get('shared_hits'))):
                 route = 'every_sponsor'
                 primary = []
                 secondary = []
@@ -1160,7 +1504,12 @@ def apply_guardrails(parsed, packet, cctx):
 
     # 4c. Deterministic partner_display_mappings post-resolver: if VLM routed a partner prize/display
     # (e.g. 'Best Use of ElevenLabs') to every_sponsor/none/uncertain, route to the mapped sponsor.
-    if route in ('every_sponsor', 'none', 'uncertain') and ev_low and cctx.get('partner_display_mappings'):
+    if (
+        route in ('every_sponsor', 'none', 'uncertain')
+        and ev_low
+        and cctx.get('partner_display_mappings')
+        and not has_multi
+    ):
         display_cue = bool(re.search(r'\b(?:best\s+use|booth|display|panel|banner|table|prize|challenge|track|slide)\b', ev_low))
         if display_cue:
             matched_partner_sponsors = []
@@ -1173,9 +1522,12 @@ def apply_guardrails(parsed, packet, cctx):
                     if resolved_sp and canon_key(resolved_sp) not in opt_out and resolved_sp not in matched_partner_sponsors:
                         matched_partner_sponsors.append(resolved_sp)
             if matched_partner_sponsors:
+                prev_route = route
                 route = 'sponsor'
                 primary = matched_partner_sponsors
-                if conf == 'low':
+                if prev_route in ('none', 'uncertain') and conf == 'high':
+                    conf = 'medium'
+                elif conf == 'low':
                     conf = 'medium'
 
     # 5. Safety-floor override: never silently drop corroborated Stage 1 exact OCR or strong product match
@@ -1209,7 +1561,6 @@ def apply_guardrails(parsed, packet, cctx):
         }
 
     if route == 'every_sponsor':
-        has_multi = bool(_MULTI_SPONSOR_RE.search(ev_low))
         has_shared_ref = bool(packet.get('shared_hits'))
         corroborated = has_multi or has_shared_ref
         tier = 'auto_attributed' if (conf == 'high' and corroborated) else 'needs_review'
@@ -1261,6 +1612,7 @@ def apply_guardrails(parsed, packet, cctx):
         return {
             'tier': tier,
             'route': 'sponsor',
+            'confidence': conf,
             'primary_sponsors': primary,
             'secondary_sponsors': secondary,
             'folder': top_owner,
@@ -1348,9 +1700,41 @@ def build_stage1_packets(
         mean = M.mean(axis=0)
         std = np.maximum(M.std(axis=0), 1e-6)
         M_z = (M - mean) / std
+        if len(owners) >= 2:
+            top2 = np.partition(M, -2, axis=1)[:, -2:]
+            winners = np.argmax(M, axis=1)
+            competitors = np.repeat(top2.max(axis=1)[:, None], len(owners), axis=1)
+            competitors[np.arange(N), winners] = top2.min(axis=1)
+            margin_mat = M - competitors
+            margin_z_mat = (margin_mat - margin_mat.mean(axis=0)) / np.maximum(margin_mat.std(axis=0), 1e-6)
+        else:
+            margin_z_mat = np.zeros((N, len(owners)), dtype=np.float64)
     else:
         M_z = np.zeros((N, 0), dtype=np.float64)
+        margin_z_mat = np.zeros((N, 0), dtype=np.float64)
     id_to_row = {i: idx for idx, i in enumerate(ids)}
+
+    ranker_hints_by_id = {}
+    preds_path = s1 / 'ranking' / 'predictions.json'
+    if preds_path.exists():
+        cand_names_map = read_json(preds_path).get('candidate_names') or {}
+        for img_id, entry in cand_names_map.items():
+            raw_names = entry.get('names') if isinstance(entry, dict) else []
+            resolved = []
+            for nm in raw_names or []:
+                rn = resolve(nm)
+                if rn and rn not in resolved:
+                    resolved.append(rn)
+            if len(resolved) == 1 and resolved[0] in o_idx and img_id in id_to_row:
+                ow = resolved[0]
+                bx = best_crop.get((img_id, ow))
+                if bx:
+                    ri_h = id_to_row[img_id]
+                    ranker_hints_by_id[img_id] = {
+                        'owner': ow,
+                        'crop_box': bx,
+                        'margin_z': float(margin_z_mat[ri_h, o_idx[ow]]),
+                    }
 
     prods = {}
     prod_path = s1 / 'product-candidates.json'
@@ -1459,6 +1843,7 @@ def build_stage1_packets(
             max_area_frac=settings['visual_crop_max_area_frac'],
             shared_hits=shared_hits,
             rescue_crop=rc,
+            ranker_hint=ranker_hints_by_id.get(img_id),
         )
         sf = build_safety_floor(ocr_hits, prod_hits, generic_ocr_stop=generic_stop)
         ft1 = fusion['fused_top1_by_id'].get(img_id)
@@ -1469,6 +1854,7 @@ def build_stage1_packets(
             'size': [int(width), int(height)],
             'stage1_rank': rank_idx,
             'ocr_lines': ocr_lines,
+            'ocr_text': _ocr_veto_text(ocr_map.get(img_id, {})),
             'ocr_hits': ocr_hits,
             'product_hits': prod_hits,
             'shared_hits': shared_hits,
@@ -1493,6 +1879,8 @@ def build_stage1_packets(
         'shared_promoted_ids': shared_promoted,
         'multi_ocr_promoted_ids': multi_ocr_promoted,
         'make_packet': _make_packet,
+        'ranking_by_id': r_by_id,
+        'ocr_cache_by_id': ocr_cache_by_id,
         'rescue_crops': rescue_crops,
         'file_by_id': {r['id']: r['file'] for r in inputs},
         'embedding_by_id': {r['id']: r['embedding_file'] for r in rankings['images']},
@@ -1513,7 +1901,7 @@ def cache_key_for(packet, cctx, model_rev, settings, json_schema=None, policy_te
         'schema': SCHEMA_VERSION,
         'id': packet['id'],
         'policy_sha256': hashlib.sha256((policy_text or POLICY_PROMPT).encode('utf-8')).hexdigest(),
-        'context_sha256': sha256_json(cctx),
+        'context_sha256': sha256_json(_prompt_context(cctx)),
         'ocr_lines': packet['ocr_lines'],
         'evidence_crop': packet['evidence_crop'],
         'model_revision': model_rev,
@@ -1629,6 +2017,19 @@ def _zero_copy_link(src, dest, mode='clone'):
     return 'symlink'
 
 
+def sponsor_folders(row):
+    """Distinct destinations for one photo. Shared merchandise has a single destination."""
+    primary = row.get('primary_sponsors') or []
+    if row.get('route') == 'sponsor' and len(primary) > 1:
+        return list(dict.fromkeys(primary))
+    return [row.get('folder') or 'Company unresolved']
+
+
+def folder_counts(rows):
+    """Count memberships. A photo in two folders still counts once in its tier."""
+    return dict(Counter(name for row in rows for name in sponsor_folders(row)))
+
+
 def export_symlink_folders(manifest, export_dir, link_mode='clone'):
     """Create zero-copy sponsor folders (APFS CoW clone by default for instant Finder thumbnails, zero extra SSD space).
 
@@ -1640,11 +2041,7 @@ def export_symlink_folders(manifest, export_dir, link_mode='clone'):
     created = 0
     for tier_name in ('auto_attributed', 'needs_review'):
         for row in manifest[tier_name]:
-            prim = row.get('primary_sponsors') or []
-            if row.get('route') == 'sponsor' and len(prim) > 1:
-                folders = list(dict.fromkeys(safe_folder_name(s) for s in prim))
-            else:
-                folders = [safe_folder_name(row['folder'] or 'Company unresolved')]
+            folders = dict.fromkeys(safe_folder_name(s) for s in sponsor_folders(row))
             src = Path(row['file']).resolve(strict=True)
             link_name = f"{src.stem}__{row['id'][:12]}{src.suffix.lower()}"
             for folder in folders:
@@ -1656,7 +2053,7 @@ def export_symlink_folders(manifest, export_dir, link_mode='clone'):
     return created
 
 
-def attach_lora_adapter(model, lora_adapter_path, lora_alpha, mx):
+def attach_lora_adapter(model, lora_adapter_path, lora_alpha, mx, fuse_lora=False):
     """Attach a saved LoRA adapter (language layers + optional vision_tower.merger projector) with WiSE-FT scaling."""
     from mlx.utils import tree_unflatten
     from mlx_vlm.trainer import get_peft_model
@@ -1664,6 +2061,8 @@ def attach_lora_adapter(model, lora_adapter_path, lora_alpha, mx):
 
     adapter_path = Path(lora_adapter_path).resolve(strict=True)
     meta = read_json(adapter_path.with_suffix('.json'))
+    if float(lora_alpha) == 0.0:
+        return meta
     model.freeze()
     layers = model.language_model.model.layers
     rank = int(meta['rank'])
@@ -1693,15 +2092,243 @@ def attach_lora_adapter(model, lora_adapter_path, lora_alpha, mx):
             )
 
     weights = mx.load(str(adapter_path))
+    cast_weights = [(k, v.astype(mx.bfloat16) if v.dtype == mx.float32 else v) for k, v in weights.items()]
     scope = meta.get('weight_scope', 'language_model')
     target_mod = model if scope == 'model' else model.language_model
-    target_mod.update(tree_unflatten(list(weights.items())))
+    target_mod.update(tree_unflatten(cast_weights))
     eff_scale = (alpha / float(rank)) * float(lora_alpha)
     for _, mod in target_mod.named_modules():
         if isinstance(mod, LoRALinear):
             mod.scale = eff_scale
+    if fuse_lora:
+        def _fuse_recursive(mod):
+            for k in list(mod.keys()):
+                v = mod[k]
+                if isinstance(v, LoRALinear):
+                    mod[k] = v.fuse()
+                elif isinstance(v, dict):
+                    _fuse_recursive(v)
+                elif isinstance(v, list):
+                    for ii, item in enumerate(v):
+                        if isinstance(item, LoRALinear):
+                            v[ii] = item.fuse()
+                        elif hasattr(item, 'keys'):
+                            _fuse_recursive(item)
+                elif hasattr(v, 'keys'):
+                    _fuse_recursive(v)
+        _fuse_recursive(target_mod)
     mx.eval(target_mod.parameters())
     return meta
+
+
+def _clone_cache_list(cache, mx, vlm_cache):
+    """Clone an arbitrary KV/Arrays cache list without mutating source tensors."""
+    import copy
+    cloned = []
+    for c in cache:
+        if isinstance(c, vlm_cache.KVCache):
+            nc = vlm_cache.KVCache()
+            k, v = c.state
+            nc.keys = mx.array(k)
+            nc.values = mx.array(v)
+            nc.offset = c.offset
+            cloned.append(nc)
+        elif hasattr(vlm_cache, 'ArraysCache') and isinstance(c, vlm_cache.ArraysCache):
+            nc = vlm_cache.ArraysCache(size=len(c.cache))
+            nc.cache = [mx.array(x) if x is not None else None for x in c.cache]
+            cloned.append(nc)
+        else:
+            cloned.append(copy.deepcopy(c))
+    return cloned
+
+
+def _order_protected_head_evidence_first(packets, album_size, head_percent):
+    """Stable-sort the protected head so direct-evidence photos run before weak photos.
+
+    Leaves the non-head tail in exact Stage 1 shortlist order so sponsor_yield never shifts.
+    """
+    head = min(len(packets), max(0, int(album_size) * int(head_percent) // 100))
+    if head <= 1:
+        return packets
+    head_slice = packets[:head]
+    def _is_weak(pkt):
+        has_direct = bool(pkt.get('ocr_hits') or pkt.get('product_hits') or pkt.get('shared_hits'))
+        best_z = max((v['z_score'] for v in pkt.get('visual_top5') or ()), default=-math.inf)
+        return 0 if (has_direct or best_z >= 2.0) else 1
+    head_slice.sort(key=_is_weak)
+    return head_slice + packets[head:]
+
+
+def prewarm_ocr_vlm_cache(
+    *,
+    inputs_manifest,
+    ocr_readings,
+    context_path,
+    model_path,
+    cache_dir,
+    stop_event,
+    lora_adapter=None,
+    lora_alpha=0.5,
+    use_enum_escape=False,
+    settings=None,
+):
+    """Fill the exact-key VLM cache for OCR-hit photos during idle Stage 1 GPU time.
+
+    Each written cache entry is marked `prewarmed: True` so Stage 2 never lets it override
+    a deterministic `can_fast_track_positive` shortcut.
+    """
+    if stop_event.is_set():
+        return {'prewarmed': 0, 'candidates': 0}
+    cctx = compact_context(read_json(context_path))
+    model_dir = Path(model_path).resolve()
+    model_rev = infer_model_revision(model_dir)
+    eff_settings = dict(DEFAULT_SETTINGS)
+    if settings:
+        eff_settings.update({k: v for k, v in settings.items() if v is not None})
+    eff_settings['enum_escape'] = bool(use_enum_escape)
+    if lora_adapter:
+        lora_p = Path(lora_adapter).resolve()
+        eff_settings['lora_adapter'] = f'{lora_p.name}:{sha256_file(lora_p)[:12]}'
+        eff_settings['lora_alpha'] = float(lora_alpha)
+    active_schema = build_json_schema(cctx, use_enum_escape=use_enum_escape)
+    sys_addendum = ENUM_ESCAPE_ADDENDUM if use_enum_escape else None
+    active_policy_text = build_system_prompt(cctx, addendum=sys_addendum)
+    cdir = Path(cache_dir).resolve()
+    cdir.mkdir(parents=True, exist_ok=True)
+
+    from ocr_reference_candidates import match_text
+    ocr_by_id = {r['id']: r for r in ocr_readings.get('images', [])}
+    candidates = []
+    for row in inputs_manifest.get('images', []):
+        pid = row['id']
+        reading = ocr_by_id.get(pid)
+        if not reading:
+            continue
+        lines = reading.get('lines') or []
+        hits = []
+        for line in lines:
+            txt = str(line.get('text', '')).strip()
+            if not txt:
+                continue
+            matched = match_text(txt, cctx)
+            if matched:
+                hits.append({'text': txt, 'box': line.get('box'), 'owners': matched})
+        if not hits:
+            continue
+        ocr_lines = [str(l.get('text', '')).strip() for l in lines if str(l.get('text', '')).strip()][:40]
+        box = hits[0].get('box')
+        if not box or len(box) != 4:
+            continue
+        pkt = {
+            'id': pid,
+            'file': row['file'],
+            'ocr_lines': ocr_lines,
+            'ocr_hits': hits,
+            'visual_top5': [],
+            'product_hits': [],
+            'shared_hits': [],
+            'evidence_crop': box,
+            'crop_source': f"ocr:{hits[0]['owners'][0]}",
+        }
+        key = cache_key_for(pkt, cctx, model_rev, eff_settings, json_schema=active_schema, policy_text=active_policy_text)
+        if (cdir / f'{key}.json').exists():
+            continue
+        candidates.append((pkt, key))
+
+    if not candidates or stop_event.is_set():
+        return {'prewarmed': 0, 'candidates': len(candidates)}
+
+    import mlx.core as mx
+    from mlx_vlm import load
+    from mlx_vlm.structured import build_json_schema_logits_processor as _build_logits
+    model, processor = load(str(model_dir))
+    if lora_adapter:
+        attach_lora_adapter(model, lora_adapter, lora_alpha, mx)
+    prefix_cache = StaticSystemPrefixCache.try_build(model, processor, active_policy_text, eff_settings['enable_thinking'])
+    schema_lp = _build_logits(processor.tokenizer, active_schema)
+    prewarmed = 0
+    try:
+        for pkt, key in candidates:
+            if stop_event.is_set():
+                break
+            cfile = cdir / f'{key}.json'
+            if cfile.exists():
+                continue
+            imgs = []
+            try:
+                with open_rgb(pkt['file']) as decoded:
+                    ov_edge = eff_settings.get('overview_max_edge_cropped', eff_settings['overview_max_edge'])
+                    imgs.append(resize_max(decoded, ov_edge))
+                    x0, y0, x1, y1 = pkt['evidence_crop']
+                    imgs.append(resize_max(decoded.crop((x0, y0, x1, y1)), eff_settings['crop_max_edge']))
+                user_text = build_user_prompt(pkt, cctx)
+                out = prefix_cache.generate(
+                    imgs, user_text,
+                    temperature=eff_settings['temperature'],
+                    max_tokens=eff_settings['max_tokens'],
+                    seed=eff_settings['seed'],
+                    logits_processors=[schema_lp],
+                ) if prefix_cache is not None else None
+                if out is None:
+                    break
+                parsed = json.loads(out.text)
+                if not isinstance(parsed, dict) or set(parsed) != set(JSON_SCHEMA['required']):
+                    continue
+                rec = {
+                    'id': pkt['id'],
+                    'cache_key': key,
+                    'raw': out.text,
+                    'parsed': parsed,
+                    'prewarmed': True,
+                    'schema': SCHEMA_VERSION,
+                }
+                tmp = cfile.with_name(f'{cfile.name}.{os.getpid()}.tmp')
+                tmp.write_text(json.dumps(rec))
+                tmp.replace(cfile)
+                prewarmed += 1
+            except Exception:
+                continue
+            finally:
+                for im in imgs:
+                    im.close()
+    finally:
+        del prefix_cache, model, processor
+        _maybe_clear_mlx_cache(mx, 1, force=True)
+    return {'prewarmed': prewarmed, 'candidates': len(candidates)}
+
+
+def _prioritize_ready(packets, album_size, rescued_ids, head_percent=25):
+    """Defer weak later candidates while keeping the requested portion and explicit rescues."""
+    keep, deferred = [], []
+    if not isinstance(head_percent, int) or not 0 <= head_percent <= 100:
+        raise ValueError('head_percent must be an integer from 0 to 100')
+    head = album_size * head_percent // 100
+    rescued = set(rescued_ids)
+    for index, packet in enumerate(packets):
+        if (index < head or packet['id'] in rescued
+                or packet['safety_floor']['eligible'] or packet['ocr_hits'] or packet['product_hits']):
+            keep.append(packet)
+            continue
+        # Use the strong visual agreement threshold from the attribution guards.
+        # A ranker hint provides a second signal for a weaker visual match.
+        best_z = max((v['z_score'] for v in packet['visual_top5']), default=-math.inf)
+        if best_z >= 2.5 or (best_z >= 1.5 and packet['crop_source'].startswith('ranker_hint:')):
+            keep.append(packet)
+        else:
+            deferred.append({key: packet[key] for key in ('id', 'file', 'stage1_rank')})
+    return keep, deferred
+
+
+def _counts_for_yield(parsed, sponsors_lc, confidence='high'):
+    """Only the stopping decision uses this confidence filter."""
+    if confidence == 'high' and parsed.get('confidence') != 'high':
+        return False
+    route = parsed.get('route')
+    return route == 'every_sponsor' or (
+        route == 'sponsor' and any(
+            str(name).lower() in sponsors_lc for name in parsed.get('primary_sponsors') or []
+        )
+    )
 
 
 def run_stage2(
@@ -1724,7 +2351,8 @@ def run_stage2(
     vgr_max_calls=40,
     escalation_model_path=None,
     escalation_budget_seconds=3600.0,
-    enable_rep_face_rescue=False,
+    enable_rep_face_rescue=None,
+    rep_headshots=None,
     named_only=False,
     fusion_mode='meta',
     meta_model_path=None,
@@ -1735,12 +2363,44 @@ def run_stage2(
     skip_photo_hash_verify=False,
     overlap_rep_face=True,
     use_enum_escape=False,
+    positive_fast_track=True,
+    skip_pos_burst_dups=True,
+    adaptive_stop=True,
+    adaptive_stop_min_yield=0.20,
+    adaptive_stop_min_fraction=0.30,
+    adaptive_stop_block_fraction=0.04,
+    adaptive_stop_patience=2,
+    adaptive_stop_confidence='high',
+    prioritize_ready=False,
+    recheck_deferred=False,
+    ready_head_percent=25,
+    sponsor_yield=False,
+    extra_review_fraction=0.0,
+    max_unresolved_fraction=0.05,
+    reference_recovery=False,
+    product_check=False,
+    ocr_binary=None,
+    review_bursts=True,
+    product_z_review=True,
+    early_none_margin=None,
 ):
     """Execute Stage 2 auto-attribution end-to-end with RRF/CombMNZ fusion, consensus gating, and time-bounded selective escalation."""
     os.environ['HF_HUB_OFFLINE'] = '1'
     os.environ['TRANSFORMERS_OFFLINE'] = '1'
 
+    from review_recovery import SponsorYield, extend_review, restore_recheck_reviews, validate_options
+    validate_options(sponsor_yield, prioritize_ready, extra_review_fraction, max_unresolved_fraction)
+    # Keep only one VLM budget stopper active so prioritize_ready does not leave dead adaptive_stop code.
+    adaptive_stop = bool(adaptive_stop and not prioritize_ready)
     job_start = time.monotonic()
+    if adaptive_stop_confidence not in ('high', 'any'):
+        raise ValueError('adaptive_stop_confidence must be high or any')
+    positive_fast_track = positive_fast_track and not cache_only
+    product_check = product_check and max_photos is None and not cache_only
+    ocr_binary = Path(ocr_binary).resolve() if ocr_binary else Path(__file__).resolve().with_name('ocr')
+    # Supplying headshots can opt in by default, but never overrides an explicit False.
+    face_fusion = bool(rep_headshots) if enable_rep_face_rescue is None else enable_rep_face_rescue
+    face_fusion = face_fusion and max_photos is None
     eff_settings = dict(DEFAULT_SETTINGS, **(settings or {}))
     if use_enum_escape:
         eff_settings['enum_escape'] = True
@@ -1768,7 +2428,12 @@ def run_stage2(
         rescue_info = None
         if rescue_from:
             from stage25_exemplar_rescue import select_rescue_candidates
-            rescue_info = select_rescue_candidates(stage1_dir, rescue_from, rescue_fraction)
+            rescue_info = select_rescue_candidates(
+                stage1_dir,
+                rescue_from,
+                rescue_fraction,
+                evidence_crops_by_id={p['id']: p.get('evidence_crop') for p in built['shortlist_packets'] if p.get('evidence_crop')},
+            )
             extra_ids = [c['id'] for c in rescue_info['candidates']]
             rescue_crops = {c['id']: c for c in rescue_info['candidates'] if c.get('crop_box')}
         built = build_stage1_packets(
@@ -1785,6 +2450,23 @@ def run_stage2(
         cctx = built['compact_context']
         packets = list(built['shortlist_packets'])
         deferred_list = list(built['stage1_deferred'])
+        yield_filter = None
+        review_buffer = {}
+        if sponsor_yield and max_photos is None:
+            head = built['album_size'] * ready_head_percent // 100
+            yield_filter = SponsorYield(p['id'] for p in packets[:head])
+            yield_filter.protected.update(built.get('rescued_ids', []))
+            review_buffer = {p['id']: 'rank' for p in packets[:built['album_size'] // 4]}
+        ready_deferred_count = 0
+        if prioritize_ready:
+            packets, newly_deferred = _prioritize_ready(
+                packets, built['album_size'], built.get('rescued_ids', []), ready_head_percent,
+            )
+            packets = _order_protected_head_evidence_first(packets, built['album_size'], ready_head_percent)
+            # Stage 3 samples the first deferred rows as background. Keep lower-ranked
+            # originals first. All deferred rows remain eligible for exemplar rescue.
+            deferred_list.extend(newly_deferred)
+            ready_deferred_count = len(newly_deferred)
         if max_photos is not None:
             for skipped in packets[max_photos:]:
                 deferred_list.append({
@@ -1822,6 +2504,29 @@ def run_stage2(
             'shortlist_fraction': shortlist_fraction,
             'album_size': built['album_size'],
             'initial_shortlist_count': len(packets),
+            'prioritize_ready': prioritize_ready,
+            'ready_head_percent': ready_head_percent if prioritize_ready else None,
+            'recheck_deferred': recheck_deferred,
+            'sponsor_yield': sponsor_yield,
+            'extra_review_fraction': extra_review_fraction,
+            'max_unresolved_fraction': max_unresolved_fraction,
+            'reference_recovery': reference_recovery,
+            'review_bursts': review_bursts,
+            'product_check': product_check,
+            'product_z_review': product_z_review,
+            'early_none_margin': early_none_margin,
+            'ocr_binary': str(ocr_binary) if product_check else None,
+            'ready_deferred_count': ready_deferred_count,
+            'adaptive_stop': adaptive_stop,
+            'adaptive_stop_confidence': adaptive_stop_confidence,
+            'adaptive_stop_min_yield': adaptive_stop_min_yield,
+            'adaptive_stop_min_fraction': adaptive_stop_min_fraction,
+            'adaptive_stop_block_fraction': adaptive_stop_block_fraction,
+            'adaptive_stop_patience': adaptive_stop_patience,
+            'positive_fast_track': positive_fast_track,
+            'enable_rep_face_rescue': face_fusion,
+            'skip_pos_burst_dups': skip_pos_burst_dups,
+            'skip_neg_burst_dups': skip_neg_burst_dups,
             'shared_promoted_count': len(built.get('shared_promoted_ids', [])),
             'multi_ocr_promoted_count': len(built.get('multi_ocr_promoted_ids', [])),
             'rescue_from': str(Path(rescue_from).resolve()) if rescue_from else None,
@@ -1846,7 +2551,8 @@ def run_stage2(
             'model': None, 'processor': None, 'tokenizer': None, 'prefix_cache': None,
             'mx': None, 'generate': None, 'apply_chat_template': None, 'build_logits': None,
             'load_seconds': 0.0, 'prefix_prefill_seconds': 0.0, 'cache_hits': 0, 'fresh_calls': 0,
-            'burst_dedup_skipped': 0,
+            'fast_track_skipped': 0, 'pos_burst_dedup_skipped': 0, 'neg_burst_dedup_skipped': 0,
+            'adaptive_stop_triggered': False, 'adaptive_stop_fraction': None, 'adaptive_stop_skipped': 0,
             'fresh_times': [], 'bad_streak': 0,
             'vgr_calls': 0, 'vgr_cache_hits': 0, 'vgr_upgrades': 0,
         }
@@ -1929,6 +2635,17 @@ def run_stage2(
                         max_tokens=eff_settings['max_tokens'],
                         seed=eff_settings['seed'],
                         logits_processors=lp_list,
+                        early_none_margin=(
+                            early_none_margin
+                            if (
+                                early_none_margin is not None
+                                and not pkt.get('ocr_hits')
+                                and not pkt.get('product_hits')
+                                and not pkt.get('shared_hits')
+                                and max((v['z_score'] for v in pkt.get('visual_top5') or ()), default=-math.inf) < 2.0
+                            )
+                            else None
+                        ),
                     )
                 else:
                     if use_sys_user and not is_vgr and user_text is not None:
@@ -2001,11 +2718,61 @@ def run_stage2(
 
         def _run_pass2a_batch(batch_packets, pass_label, raw_f):
             """Run Pass 2A with 1-ahead background PIL decode/resize overlapped with GPU inference."""
-            keys = [cache_key_for(p, cctx, model_rev, eff_settings, json_schema=active_json_schema, policy_text=active_policy_text) for p in batch_packets]
-            rep_of = {}
+            keys = [
+                cache_key_for(p, cctx, model_rev, eff_settings, json_schema=active_json_schema, policy_text=active_policy_text)
+                for p in batch_packets
+            ]
+            # Preserve exact VLM judgments and avoid prefetching images for synthetic records.
+            # Never let a Stage 1 prewarmed cache entry override a deterministic fast-track positive.
+            fast_indices = set()
+            if pass_label == '2a' and positive_fast_track:
+                def _needs_fast_track(idx_pkt):
+                    idx, pkt = idx_pkt
+                    cp = cdir / f'{keys[idx]}.json'
+                    if cp.exists():
+                        try:
+                            if not json.loads(cp.read_text()).get('prewarmed'):
+                                return False
+                        except Exception:
+                            return False
+                    return can_fast_track_positive(pkt, cctx)
+                fast_indices = {i for i, pkt in enumerate(batch_packets) if _needs_fast_track((i, pkt))}
+            pos_links, neg_links = {}, {}
             batch_by_id = {p['id']: p for p in batch_packets}
-            if pass_label == '2a' and skip_neg_burst_dups and not cache_only and max_photos is None:
-                rep_of = find_tight_burst_representatives(batch_packets, built['embedding_by_id'])
+            if pass_label == '2a' and not cache_only:
+                # A looser negative cluster can hide a closer positive pair. Share only the frame reads.
+                frames = {}
+                if skip_pos_burst_dups:
+                    pos_links = find_tight_burst_details(batch_packets, built['embedding_by_id'], frame_cache=frames)
+                if skip_neg_burst_dups and max_photos is None:
+                    neg_links = find_tight_burst_details(
+                        batch_packets, built['embedding_by_id'], dt_max_seconds=15.0, sim_min=0.90, frame_cache=frames,
+                    )
+                del frames
+
+            policy = yield_filter if pass_label == '2a' else None
+            if policy:
+                for links in (pos_links, neg_links):
+                    policy.protected.update(link['rep_id'] for link in links.values())
+
+            def _try_burst_copy(pkt, meta):
+                pos = pos_links.get(pkt['id'])
+                if pos:
+                    rep_id = pos['rep_id']
+                    rep_rec = raw_by_id.get(rep_id)
+                    if can_skip_positive_burst_sibling(
+                        pkt, batch_by_id.get(rep_id), rep_rec, pos['dt'], pos['scene_sim'], cctx,
+                    ):
+                        pkt['burst_only'] = True  # hard Stage 3 review cap, even with corroboration
+                        state['pos_burst_dedup_skipped'] += 1
+                        return _burst_record(meta, pos, rep_rec['parsed']['primary_sponsors'][0])
+                neg = neg_links.get(pkt['id'])
+                if neg:
+                    rep_id = neg['rep_id']
+                    if can_skip_burst_sibling(pkt, batch_by_id.get(rep_id), raw_by_id.get(rep_id)):
+                        state['neg_burst_dedup_skipped'] += 1
+                        return _burst_record(meta, neg)
+                return None
 
             with ThreadPoolExecutor(max_workers=1) as prefetch_pool:
                 prefetched = {}
@@ -2013,7 +2780,7 @@ def run_stage2(
                 def _schedule_next_uncached(start_i):
                     for j in range(start_i, len(batch_packets)):
                         pid_j = batch_packets[j]['id']
-                        if pid_j in rep_of:
+                        if j in fast_indices or pid_j in pos_links or pid_j in neg_links:
                             continue
                         if not (cdir / f'{keys[j]}.json').exists():
                             prefetched[j] = prefetch_pool.submit(_decode_pass2a_imgs, batch_packets[j])
@@ -2022,6 +2789,21 @@ def run_stage2(
                 if not cache_only:
                     _schedule_next_uncached(0)
 
+                use_adaptive_stop = (
+                    adaptive_stop
+                    and pass_label == '2a'
+                    and max_photos is None
+                    and not cache_only
+                    and len(batch_packets) > 0
+                )
+                stop_min_k = min(len(batch_packets), int(built['album_size'] * adaptive_stop_min_fraction))
+                stop_block_k = max(12, int(built['album_size'] * adaptive_stop_block_fraction))
+                ctx_sponsors_lc = {str(s).lower() for s in cctx.get('sponsors', [])}
+                block_pos = 0
+                block_total = 0
+                low_yield_streak = 0
+                stopped_at = None
+
                 try:
                     for i, pkt in enumerate(batch_packets):
                         ckey = keys[i]
@@ -2029,50 +2811,42 @@ def run_stage2(
                         if not cache_only and not prefetched:
                             _schedule_next_uncached(i + 1)
 
-                        rep_id = rep_of.get(pkt['id'])
-                        if (
-                            rep_id
-                            and not (cdir / f'{ckey}.json').exists()
-                            and can_skip_burst_sibling(pkt, batch_by_id.get(rep_id), raw_by_id.get(rep_id))
-                        ):
-                            rec = {
-                                'id': pkt['id'],
-                                'stage1_rank': pkt['stage1_rank'],
-                                'crop_source': pkt['crop_source'],
-                                'cache_hit': False,
-                                'burst_dedup_skipped': True,
-                                'burst_rep_id': rep_id,
-                                'seconds': 0.0,
-                                'parsed': {
-                                    'evidence': f'Tight same-camera burst duplicate of negative photo {rep_id[:8]}.',
-                                    'route': 'none',
-                                    'primary_sponsors': [],
-                                    'secondary_sponsors': [],
-                                    'confidence': 'high',
-                                },
-                            }
-                            state['burst_dedup_skipped'] += 1
-                            raw_by_id[pkt['id']] = rec
-                            raw_f.write(json.dumps(rec, ensure_ascii=False) + '\n')
-                            raw_f.flush()
-                            continue
-
-                        def _load_imgs(p=pkt, f=fut):
-                            return f.result() if f is not None else _decode_pass2a_imgs(p)
-
-                        has_crop = pkt['evidence_crop'] is not None
-                        prompt_text = build_prompt(cctx, pkt['ocr_lines'], has_crop)
-                        user_text = build_user_prompt(pkt['ocr_lines'], has_crop) if use_sys_user else None
-                        fallback_ckey = cache_key_for(pkt, cctx, model_rev, legacy_settings) if use_sys_user else None
                         meta = {
                             'id': pkt['id'],
                             'stage1_rank': pkt['stage1_rank'],
                             'crop_source': pkt['crop_source'],
                         }
-                        rec = _run_vlm_call(
-                            ckey, meta, _load_imgs, prompt_text,
-                            is_vgr=False, fallback_ckey=fallback_ckey, user_text=user_text,
-                        )
+                        rec = None
+                        if i in fast_indices or pkt['id'] in pos_links or pkt['id'] in neg_links:
+                            # A shared cache may have gained an exact hit since prefetch planning.
+                            if not (cdir / f'{ckey}.json').exists():
+                                if i in fast_indices:
+                                    rec = _fast_track_record(meta, pkt)
+                                    state['fast_track_skipped'] += 1
+                                else:
+                                    rec = _try_burst_copy(pkt, meta)
+                        if rec is None and policy and policy.defer(pkt):
+                            review_buffer[pkt['id']] = 'rank'
+                            if fut:
+                                for image in fut.result():
+                                    image.close()
+                            continue
+                        if rec is None:
+                            def _load_imgs(p=pkt, f=fut):
+                                return f.result() if f is not None else _decode_pass2a_imgs(p)
+
+                            has_crop = pkt['evidence_crop'] is not None
+                            prompt_text = build_prompt(cctx, pkt['ocr_lines'], has_crop)
+                            user_text = build_user_prompt(pkt['ocr_lines'], has_crop) if use_sys_user else None
+                            fallback_ckey = cache_key_for(pkt, cctx, model_rev, legacy_settings) if use_sys_user else None
+                            rec = _run_vlm_call(
+                                ckey, meta, _load_imgs, prompt_text,
+                                is_vgr=False, fallback_ckey=fallback_ckey, user_text=user_text,
+                            )
+                        if policy:
+                            policy.observe(pkt, rec.get('parsed'))
+                        if pass_label == 'reference_recovery':
+                            rec = dict(rec, review_only=True)
                         raw_by_id[pkt['id']] = rec
                         raw_f.write(json.dumps(rec, ensure_ascii=False) + '\n')
                         raw_f.flush()
@@ -2091,6 +2865,33 @@ def run_stage2(
                                 'seconds': round(rec.get('seconds', 0.0), 2),
                                 'crop': pkt['crop_source'],
                             }), flush=True)
+                        if use_adaptive_stop and idx > stop_min_k and idx < len(batch_packets):
+                            parsed = rec.get('parsed') or {}
+                            block_pos += _counts_for_yield(parsed, ctx_sponsors_lc, adaptive_stop_confidence)
+                            block_total += 1
+                            if block_total >= stop_block_k:
+                                blk_yield = block_pos / block_total
+                                if blk_yield < adaptive_stop_min_yield:
+                                    low_yield_streak += 1
+                                else:
+                                    low_yield_streak = 0
+                                block_pos = 0
+                                block_total = 0
+                                if low_yield_streak >= adaptive_stop_patience:
+                                    stopped_at = idx
+                                    state['adaptive_stop_triggered'] = True
+                                    state['adaptive_stop_fraction'] = round(idx / max(1, built['album_size']), 4)
+                                    state['adaptive_stop_skipped'] = len(batch_packets) - idx
+                                    print(json.dumps({
+                                        'event': 'adaptive_stop',
+                                        'confidence': adaptive_stop_confidence,
+                                        'stopped_at': idx,
+                                        'total': len(batch_packets),
+                                        'fraction': state['adaptive_stop_fraction'],
+                                        'skipped': state['adaptive_stop_skipped'],
+                                        'last_block_yield': round(blk_yield, 4),
+                                    }), flush=True)
+                                    break
                 finally:
                     for fut in prefetched.values():
                         try:
@@ -2098,6 +2899,9 @@ def run_stage2(
                                 im.close()
                         except Exception:
                             pass
+                if stopped_at is not None:
+                    return batch_packets[stopped_at:]
+                return []
 
         from stage3_unified_router import route_and_fuse_album
 
@@ -2105,9 +2909,12 @@ def run_stage2(
         vgr_by_id = {}
         esc_by_id = {}
         auto_rescued_ids = []
+        recheck_report = None
+        recheck_nominations = {}
+        precomputed_face_embs = precomputed_face_backend = precomputed_face_thresholds = None
 
         # Overlap InsightFace rep-face embedding (ANE/CPU) with Pass 2A 4B GPU inference
-        if enable_rep_face_rescue and overlap_rep_face and max_photos is None and not cache_only:
+        if enable_rep_face_rescue and face_fusion:
             def _precompute_rep_faces(items, cache_path):
                 from rep_face_rescue import FaceEmbedder, default_face_thresholds
                 embedder = FaceEmbedder(backend='auto')
@@ -2116,12 +2923,23 @@ def run_stage2(
                 return embs, backend_name, default_face_thresholds(backend_name)
 
             all_face_items = [(p['file'], p['id']) for p in packets] + [(d['file'], d['id']) for d in deferred_list]
-            face_bg_pool = ThreadPoolExecutor(max_workers=1)
-            face_bg_fut = face_bg_pool.submit(_precompute_rep_faces, all_face_items, cdir)
+            if overlap_rep_face and not cache_only:
+                face_bg_pool = ThreadPoolExecutor(max_workers=1)
+                face_bg_fut = face_bg_pool.submit(_precompute_rep_faces, all_face_items, cdir)
 
         with (out_dir / 'raw.jsonl').open('x') as raw_f:
             # Pass 2A: primary Stage 2 VLM attribution (with 1-ahead image prefetch)
-            _run_pass2a_batch(packets, '2a', raw_f)
+            stopped_packets = _run_pass2a_batch(packets, '2a', raw_f)
+            if stopped_packets:
+                stopped_ids = {p['id'] for p in stopped_packets}
+                packets = [p for p in packets if p['id'] not in stopped_ids]
+                deferred_list = list(stopped_packets) + list(deferred_list)
+
+            omitted = yield_filter.omitted if yield_filter else set()
+            if omitted:
+                deferred_list.extend({k: p[k] for k in ('id', 'file', 'stage1_rank')}
+                                     for p in packets if p['id'] in omitted)
+                packets = [p for p in packets if p['id'] not in omitted]
 
             # Stage 2.5 in-process exemplar rescue (zero model reload!)
             if auto_rescue_fraction > 0 and not rescue_from and max_photos is None and deferred_list:
@@ -2143,11 +2961,18 @@ def run_stage2(
                 )
                 if init_manifest['auto_attributed']:
                     from stage25_exemplar_rescue import select_rescue_candidates
-                    auto_res = select_rescue_candidates(stage1_dir, init_manifest, rescue_fraction=auto_rescue_fraction)
+                    auto_res = select_rescue_candidates(
+                        stage1_dir,
+                        init_manifest,
+                        rescue_fraction=auto_rescue_fraction,
+                        evidence_crops_by_id={p['id']: p.get('evidence_crop') for p in packets if p.get('evidence_crop')},
+                    )
                     cands = auto_res['candidates']
+                    if yield_filter:
+                        cands = yield_filter.select_exemplars(cands, review_buffer)
                     if cands:
                         for c in cands:
-                            if c.get('crop_box'):
+                            if c.get('crop_box') and c['id'] not in omitted:
                                 built['rescue_crops'][c['id']] = c
                         rescued_set = {c['id'] for c in cands}
                         auto_rescued_ids = [c['id'] for c in cands]
@@ -2162,6 +2987,31 @@ def run_stage2(
                             'exemplar_banks': auto_res['exemplar_counts'],
                         }), flush=True)
                         _run_pass2a_batch(new_packets, '2.5_rescue', raw_f)
+
+            if recheck_deferred and max_photos is None and (ready_deferred_count or stopped_packets or omitted):
+                from deferred_recheck import select_rechecks
+                started = time.monotonic()
+                if enable_rep_face_rescue and face_fusion:
+                    result = (face_bg_fut.result() if face_bg_fut is not None
+                              else _precompute_rep_faces(all_face_items, cdir))
+                    precomputed_face_embs, precomputed_face_backend, precomputed_face_thresholds = result
+                    face_bg_fut = None
+                recheck_nominations, counts = select_rechecks(
+                    stage1_dir, built, packets, deferred_list, raw_by_id, apply_guardrails,
+                    precomputed_face_embs, precomputed_face_thresholds,
+                )
+                recheck_report = dict(counts, selected=len(recheck_nominations),
+                                      selection_seconds=time.monotonic() - started)
+                print(json.dumps({'event': 'deferred_recheck', **recheck_report}), flush=True)
+                if recheck_nominations:
+                    # Only the final Review fallback sees the nominations.
+                    by_id = {p['id']: p for p in built['shortlist_packets']}
+                    selected = [by_id[i] for i in recheck_nominations]
+                    if not skip_photo_hash_verify:
+                        _verify_photo_hashes(selected)
+                    _run_pass2a_batch(selected, 'deferred_recheck', raw_f)
+                    packets.extend(selected)
+                    deferred_list = [d for d in deferred_list if d['id'] not in recheck_nominations]
 
             # Pass 2B: Forced-Choice 2x2 Lineup VGR with 2x position-swap consistency (bounded)
             if enable_vgr and vgr_max_calls > 0:
@@ -2211,6 +3061,8 @@ def run_stage2(
                         'tiles': [(n, sha256_file(p)) for n, p in shuf0],
                         'crop_box': vcand['crop_box'],
                         'model_revision': model_rev,
+                        'lora_adapter': eff_settings.get('lora_adapter'),
+                        'lora_alpha': eff_settings.get('lora_alpha'),
                         'json_schema': LINEUP_JSON_SCHEMA,
                     })
                     vfile = cdir / f'{vkey}.json'
@@ -2455,7 +3307,7 @@ def run_stage2(
                                 'schema': VERIFY_9B_SCHEMA_VERSION,
                                 'id': pkt['id'],
                                 'policy_sha256': hashlib.sha256(POLICY_PROMPT.encode('utf-8')).hexdigest(),
-                                'context_sha256': sha256_json(cctx),
+                                'context_sha256': sha256_json(_prompt_context(cctx)),
                                 'model_revision': esc_rev,
                                 'overview_max_edge': 768,
                                 'json_schema': JSON_SCHEMA,
@@ -2465,7 +3317,7 @@ def run_stage2(
                                 'schema': ESCALATION_SCHEMA_VERSION,
                                 'id': pkt['id'],
                                 'policy_sha256': hashlib.sha256((POLICY_PROMPT + ESCALATION_ADDENDUM).encode('utf-8')).hexdigest(),
-                                'context_sha256': sha256_json(cctx),
+                                'context_sha256': sha256_json(_prompt_context(cctx)),
                                 'ocr_lines': pkt['ocr_lines'],
                                 'evidence_crop': pkt['evidence_crop'],
                                 'model_revision': esc_rev,
@@ -2585,7 +3437,6 @@ def run_stage2(
                                     esc_upgrades += 1
                                     if is_def:
                                         packets.append(pkt)
-                                        raw_by_id[pkt['id']] = erec
                                         newly_promoted_deferred.add(pkt['id'])
                         if idx == 1 or idx % 10 == 0 or idx == len(esc_queue):
                             ep = erec.get('parsed') or {}
@@ -2600,10 +3451,15 @@ def run_stage2(
                                 'seconds': round(erec.get('seconds', 0.0), 2),
                             }), flush=True)
                 esc_seconds = time.monotonic() - esc_t0
+                if reference_recovery and esc_model is not None:
+                    # Release the larger model before any additional ordinary judgments.
+                    esc_model = esc_proc = esc_tok = None
+                    esc_prefix_caches.clear()
+                    gc.collect()
+                    esc_mx.clear_cache()
                 if newly_promoted_deferred:
                     deferred_list = [d for d in deferred_list if d['id'] not in newly_promoted_deferred]
 
-        precomputed_face_embs = precomputed_face_backend = precomputed_face_thresholds = None
         if face_bg_fut is not None:
             try:
                 precomputed_face_embs, precomputed_face_backend, precomputed_face_thresholds = face_bg_fut.result()
@@ -2631,11 +3487,13 @@ def run_stage2(
             meta_model=meta_model_cfg,
             review_threshold_override=review_threshold,
             enable_exemplar_promotion=(max_photos is None),
-            enable_rep_face_fusion=(enable_rep_face_rescue and max_photos is None),
+            enable_rep_face_fusion=face_fusion,
+            independent_merch_anchors=bool(recheck_report and face_fusion),
             face_embs_by_id=precomputed_face_embs,
             face_backend=precomputed_face_backend,
             face_thresholds=precomputed_face_thresholds,
             face_cache_dir=cdir,
+            rep_headshots_path=rep_headshots if face_fusion else None,
             apply_guardrails_fn=apply_guardrails,
             canon_key_fn=canon_key,
         )
@@ -2648,6 +3506,76 @@ def run_stage2(
             print(json.dumps({'event': 'stage3_exemplar_promotion', 'promoted_count': len(exemplar_promoted_ids)}), flush=True)
         if rep_face_report is not None:
             print(json.dumps({'event': 'stage3_rep_face_fusion', **rep_face_report}), flush=True)
+
+        recovery_report = None
+        if max_photos is None and (yield_filter or extra_review_fraction or reference_recovery):
+            def judge_for_review(selected):
+                if not skip_photo_hash_verify:
+                    _verify_photo_hashes(selected)
+                with (out_dir / 'raw.jsonl').open('a') as raw_f:
+                    _run_pass2a_batch(selected, 'reference_recovery', raw_f)
+
+            recovery_report = extend_review(
+                stage1_dir, built, manifest, raw_by_id, review_buffer, extra_review_fraction,
+                reference_recovery, judge_for_review, apply_guardrails,
+                max_unresolved_fraction=max_unresolved_fraction,
+            )
+            stage3_report['needs_review_unique_stacks'] = manifest['needs_review_unique_stacks']
+            print(json.dumps({'event': 'review_recovery', **recovery_report}), flush=True)
+
+        # A later verifier's rejection is final.
+        if recheck_report is not None:
+            started = time.monotonic()
+            restored = restore_recheck_reviews(
+                stage1_dir, manifest, raw_by_id, review_buffer, cctx,
+                {i: hits for i, hits in recheck_nominations.items()
+                 if i not in vgr_by_id and i not in esc_by_id and i not in verify_by_id},
+            )
+            recheck_report.update(restored_to_review=restored, fallback_seconds=time.monotonic() - started)
+            if restored:
+                stage3_report['needs_review_unique_stacks'] = manifest['needs_review_unique_stacks']
+                print(json.dumps({'event': 'recheck_fallback', 'restored_to_review': restored}), flush=True)
+
+        product_report = None
+        if product_check:
+            from product_contradictions import annotate_product_warnings
+            product_report = annotate_product_warnings(stage1_dir, built, manifest, ocr_binary)
+            print(json.dumps({'event': 'product_check', **product_report}), flush=True)
+
+        product_z_report = None
+        product_z_hits = {}
+        also_check_report = None
+        if product_z_review and max_photos is None and 'embedding_by_id' in built:
+            from stage3_unified_router import (
+                attach_also_check_suggestions,
+                recover_product_z_review,
+                score_verified_product_z,
+            )
+            product_z_hits, pz_meta = score_verified_product_z(stage1_dir, built, cctx)
+            product_z_report = recover_product_z_review(
+                stage1_dir, built, manifest, raw_by_id, cctx, hits_by_id=product_z_hits,
+            )
+            product_z_report.setdefault('refs', pz_meta.get('refs', 0))
+            product_z_report.setdefault('cap_per_ref', pz_meta.get('cap_per_ref'))
+            print(json.dumps({'event': 'product_z_review', **product_z_report}), flush=True)
+
+        burst_report = None
+        if review_bursts and max_photos is None and 'make_packet' in built:
+            # Cannot undo a verifier decision or bypass the three-match fallback.
+            blocked = review_buffer.keys() & recheck_nominations.keys()
+            blocked.update(vgr_by_id, esc_by_id, verify_by_id)
+            from stage3_unified_router import recover_bursts
+            burst_report = recover_bursts(stage1_dir, built, manifest, raw_by_id, blocked)
+            print(json.dumps({'event': 'review_bursts', **burst_report}), flush=True)
+            if 'needs_review_unique_stacks' in manifest:
+                stage3_report['needs_review_unique_stacks'] = manifest['needs_review_unique_stacks']
+
+        if product_z_review and max_photos is None and product_z_hits:
+            from stage3_unified_router import attach_also_check_suggestions
+            also_check_report = attach_also_check_suggestions(
+                manifest, product_z_hits, raw_by_id, cctx, canon_key_fn=canon_key,
+            )
+            print(json.dumps({'event': 'also_check', **also_check_report}), flush=True)
 
         write_json_excl(out_dir / 'attribution-manifest.json', manifest)
 
@@ -2669,6 +3597,13 @@ def run_stage2(
             'album_size': built['album_size'],
             'shortlist_count': len(packets),
             'auto_rescued_count': len(auto_rescued_ids),
+            'deferred_recheck': recheck_report,
+            'sponsor_yield_omitted': len(omitted),
+            'review_recovery': recovery_report,
+            'review_bursts': burst_report,
+            'product_z_review': product_z_report,
+            'also_check': also_check_report,
+            'product_check': product_report,
             'shared_promoted_count': len(built.get('shared_promoted_ids', [])),
             'multi_ocr_promoted_count': len(built.get('multi_ocr_promoted_ids', [])),
             'vgr_calls': state['vgr_calls'],
@@ -2694,7 +3629,17 @@ def run_stage2(
             'off_list_rejections': sum(1 for r in rejected_rows if r.get('off_list_rejected')),
             'cache_hits': state['cache_hits'],
             'fresh_calls': state['fresh_calls'],
-            'burst_dedup_skipped': state['burst_dedup_skipped'],
+            'fast_track_skipped': state['fast_track_skipped'],
+            'neg_burst_dedup_skipped': state['neg_burst_dedup_skipped'],
+            'pos_burst_dedup_skipped': state['pos_burst_dedup_skipped'],
+            'burst_dedup_skipped': state['neg_burst_dedup_skipped'] + state['pos_burst_dedup_skipped'],
+            'adaptive_stop_triggered': state['adaptive_stop_triggered'],
+            'prioritize_ready': prioritize_ready,
+            'ready_head_percent': ready_head_percent if prioritize_ready else None,
+            'ready_deferred_count': ready_deferred_count,
+            'adaptive_stop_confidence': adaptive_stop_confidence,
+            'adaptive_stop_fraction': state['adaptive_stop_fraction'],
+            'adaptive_stop_skipped': state['adaptive_stop_skipped'],
             'prep_seconds': prep_seconds,
             'low_power_mode': low_power_mode,
             'load_seconds': state['load_seconds'],
@@ -2727,11 +3672,19 @@ def main():
     parser.add_argument('--context', type=Path, help='Optional override user-supplied event context.json')
     parser.add_argument('--shared-candidates', type=Path, help='Optional shared-candidates.json for Every sponsor merch promotion & cropping')
     parser.add_argument('--shortlist-fraction', type=float, default=DEFAULT_SHORTLIST_FRACTION)
+    parser.add_argument('--prioritize-ready', action='store_true',
+                        help='Defer weak candidates after the guaranteed portion of the shortlist')
+    parser.add_argument('--ready-head-percent', type=int, metavar='PERCENT',
+                        help='With --prioritize-ready, keep this percentage of the album before filtering (0–100, default 25)')
+    parser.add_argument('--recheck-deferred', action='store_true',
+                        help='Reinspect skipped shortlist photos using product outliers and, with explicit rep-face rescue, repeat appearances (up to 1.5%% of album)')
+    parser.add_argument('--overview-max-edge', type=int, default=None, help='Optional override for uncropped overview max edge (default: 768)')
     parser.add_argument('--cache-dir', type=Path, help='Optional persistent exact-key VLM cache directory')
     parser.add_argument('--export-links', type=Path, help='Optional new directory for APFS clone/symlink sponsor folders (no extra disk blocks)')
     parser.add_argument('--lock-file', type=Path, help='Optional exclusive lock file path')
     parser.add_argument('--max-photos', type=int, help='Optional limit for bounded smoke/pilot runs')
     parser.add_argument('--cache-only', action='store_true', help='Fail if any shortlisted photo misses cache')
+    parser.add_argument('--ocr-binary', type=Path, help='Apple Vision OCR helper for package warnings')
     parser.add_argument('--rescue-from', type=Path, help='Prior Stage 2 output dir; its auto-attributed photos become exemplars to rescue deferred photos')
     parser.add_argument('--rescue-fraction', type=float, default=0.10, help='Album fraction of deferred photos to add via --rescue-from')
     parser.add_argument('--auto-rescue-fraction', type=float, default=0.0, help='In-process Stage 2.5 exemplar rescue fraction after Pass 2A (0 disables)')
@@ -2739,20 +3692,45 @@ def main():
     parser.add_argument('--vgr-max-calls', type=int, default=40, help='Maximum Pass 2B Logo-VGR verification calls per album')
     parser.add_argument('--escalation-model', type=Path, help='Optional larger local VLM (e.g. Qwen3.5-9B) for separate-phase review verification & selective escalation')
     parser.add_argument('--escalation-budget-seconds', type=float, default=3600.0, help='Time budget per 1,000 photos for 9B verification & escalation (seconds)')
-    parser.add_argument('--enable-rep-face-rescue', action='store_true', help='Enable scoped representative face matching to recover workshop/booth shots into needs_review')
+    faces = parser.add_mutually_exclusive_group()
+    faces.add_argument('--enable-rep-face-rescue', action='store_true', default=None, help='Enable scoped representative face matching to recover workshop/booth shots into needs_review')
+    faces.add_argument('--no-rep-face-rescue', dest='enable_rep_face_rescue', action='store_false', help='Disable face matching even when headshots are supplied')
+    parser.add_argument('--rep-headshots', type=Path, default=None, help='Optional rep-headshots.json seeding sponsor rep/speaker faces (face-only matches stay in needs_review)')
     parser.add_argument('--named-only', action='store_true', help='Omit Every sponsor shared-merchandise outputs and optimize strictly for named sponsors')
     parser.add_argument('--fusion-mode', choices=['meta', 'rules'], default='meta', help='Stage 3 late-fusion decision engine (default: meta)')
     parser.add_argument('--meta-model', type=Path, help='Optional JSON file overriding Stage 3 meta-classifier weights & thresholds')
     parser.add_argument('--review-threshold', type=float, default=None, help='Optional override for Stage 3 meta-classifier t_review threshold')
     parser.add_argument('--prompt-layout', choices=['system_user_v1', 'legacy_user'], default='system_user_v1', help='Prompt layout (default: system_user_v1 with static system prefix caching)')
     parser.add_argument('--no-skip-neg-burst-dups', action='store_true', help='Disable pre-Stage-2 skipping of tight same-camera negative burst duplicates')
+    parser.add_argument('--no-positive-fast-track', action='store_true', help='Require VLM inference for uncached strong OCR/product and visual matches')
+    parser.add_argument('--no-skip-pos-burst-dups', action='store_true', help='Disable review-only copies of ultra-tight positive burst duplicates')
+    stopping = parser.add_mutually_exclusive_group()
+    stopping.add_argument('--no-adaptive-stop', action='store_true', help='Disable yield-based adaptive stopping in Pass 2A')
+    stopping.add_argument('--adaptive-stop-confidence', choices=('high', 'any'), default='high',
+                          help='Which sponsor hits count toward yield (default high)')
+    parser.add_argument('--adaptive-stop-min-yield', type=float, default=0.20, help='Minimum sponsor-positive yield per block before adaptive stopping triggers (default: 0.20)')
+    parser.add_argument('--adaptive-stop-min-fraction', type=float, default=0.30, help='Minimum album fraction processed before checking adaptive stop yield (default: 0.30)')
+    parser.add_argument('--adaptive-stop-block-fraction', type=float, default=0.04, help='Album fraction per adaptive stop yield block (default: 0.04, min 12 photos)')
+    parser.add_argument('--adaptive-stop-patience', type=int, default=2, help='Consecutive low-yield blocks required to trigger adaptive stopping (default: 2)')
     parser.add_argument('--lora-adapter', type=Path, default=None, help='Optional top-layer LoRA adapter (.safetensors with companion .json) for Pass 2A 4B')
     parser.add_argument('--lora-alpha', type=float, default=0.5, help='WiSE-FT LoRA scaling factor (0.0=base, 0.5=balanced, 1.0=full adapter)')
     parser.add_argument('--skip-photo-hash-verify', action='store_true', help='Skip redundant pre-inference photo SHA256 checks when caller already verifies end-to-end bindings')
     parser.add_argument('--no-overlap-rep-face', action='store_true', help='Disable overlapping background InsightFace rep-face embedding with Stage 2A Pass 2A')
     parser.add_argument('--enum-escape', action='store_true', help='Constrain primary/secondary sponsor strings to Event Context sponsors + OTHER_NON_SPONSOR escape token')
+    parser.add_argument('--no-product-z-review', action='store_true', help='Disable Stage 3 Review-only product z-score routing and also_check suggestions')
+    parser.add_argument('--early-none-margin', type=float, default=None, help='Optional speculative route margin threshold to exit clear none calls before evidence decode')
+    from review_recovery import add_options, validate_options
+    add_options(parser)
     args = parser.parse_args()
+    try:
+        validate_options(args.sponsor_yield, args.prioritize_ready, args.extra_review_fraction,
+                         args.max_unresolved_fraction)
+    except ValueError as exc:
+        parser.error(str(exc))
 
+    if args.ready_head_percent is not None:
+        if not args.prioritize_ready or not 0 <= args.ready_head_percent <= 100:
+            parser.error('--ready-head-percent requires --prioritize-ready and a value from 0 to 100')
     if not 0 < args.shortlist_fraction <= 1:
         parser.error('--shortlist-fraction must be in (0, 1]')
 
@@ -2765,7 +3743,10 @@ def main():
         cache_dir=args.cache_dir,
         export_links_dir=args.export_links,
         lock_path=args.lock_file,
-        settings={'prompt_layout': args.prompt_layout},
+        settings={
+            'prompt_layout': args.prompt_layout,
+            **({'overview_max_edge': args.overview_max_edge} if args.overview_max_edge else {}),
+        },
         max_photos=args.max_photos,
         cache_only=args.cache_only,
         rescue_from=args.rescue_from,
@@ -2777,11 +3758,32 @@ def main():
         escalation_model_path=args.escalation_model,
         escalation_budget_seconds=args.escalation_budget_seconds,
         enable_rep_face_rescue=args.enable_rep_face_rescue,
+        rep_headshots=args.rep_headshots,
         named_only=args.named_only,
         fusion_mode=args.fusion_mode,
         meta_model_path=args.meta_model,
         review_threshold=args.review_threshold,
         skip_neg_burst_dups=not args.no_skip_neg_burst_dups,
+        positive_fast_track=not args.no_positive_fast_track,
+        skip_pos_burst_dups=not args.no_skip_pos_burst_dups,
+        adaptive_stop=not args.no_adaptive_stop,
+        adaptive_stop_confidence=args.adaptive_stop_confidence,
+        prioritize_ready=args.prioritize_ready,
+        ready_head_percent=25 if args.ready_head_percent is None else args.ready_head_percent,
+        recheck_deferred=args.recheck_deferred,
+        sponsor_yield=args.sponsor_yield,
+        extra_review_fraction=args.extra_review_fraction,
+        max_unresolved_fraction=args.max_unresolved_fraction,
+        reference_recovery=args.reference_recovery,
+        review_bursts=not args.no_review_bursts,
+        product_z_review=not args.no_product_z_review,
+        early_none_margin=args.early_none_margin,
+        product_check=args.product_check,
+        ocr_binary=args.ocr_binary,
+        adaptive_stop_min_yield=args.adaptive_stop_min_yield,
+        adaptive_stop_min_fraction=args.adaptive_stop_min_fraction,
+        adaptive_stop_block_fraction=args.adaptive_stop_block_fraction,
+        adaptive_stop_patience=args.adaptive_stop_patience,
         lora_adapter=args.lora_adapter,
         lora_alpha=args.lora_alpha,
         skip_photo_hash_verify=args.skip_photo_hash_verify,

@@ -31,8 +31,26 @@ function tierOf(photo: PhotoItem): Tier {
   return status === 'auto_attributed' || status === 'approved' ? 'ready' : status;
 }
 
-function folderName(photo: PhotoItem) {
-  return photo.effective_folder || 'Unassigned';
+function foldersOf(photo: PhotoItem) {
+  if (photo.route === 'sponsor' && photo.effective_sponsors.length > 1) {
+    return [...new Set(photo.effective_sponsors)];
+  }
+  return [photo.effective_folder || 'Unassigned'];
+}
+
+function productWarning(photo: PhotoItem) {
+  const warning = photo.product_warning;
+  if (!warning || photo.override) return null;
+  const { disputed_owner, possible_brand, code, reason } = warning;
+  const evidence = reason === 'mark_and_code'
+    ? 'The package reads ' + possible_brand + ' ' + code + '.'
+    : 'The model number ' + code + ' matches a package labeled ' + possible_brand + ' in another photo.';
+  return 'Check ' + disputed_owner + '. ' + evidence;
+}
+
+function alsoCheckItems(photo: PhotoItem) {
+  if (photo.override || !photo.also_check?.length) return [];
+  return photo.also_check;
 }
 
 function sortedPhotos(items: PhotoItem[], sort: Sort) {
@@ -58,7 +76,7 @@ function countPhotosByFolder(items: PhotoItem[]) {
   for (const photo of items) {
     const tier = tierOf(photo);
     // Count individual photos before filtering or grouping bursts.
-    for (const name of [folderName(photo), null]) {
+    for (const name of [...foldersOf(photo), null]) {
       let summary = totals.get(name);
       if (!summary) {
         summary = { ...emptyCounts };
@@ -75,7 +93,7 @@ function filterPhotos(items: PhotoItem[], tier: Tier, folder: string | null, gro
   const matches: PhotoItem[] = [];
 
   for (const photo of items) {
-    if (folder !== null && folder !== folderName(photo)) continue;
+    if (folder !== null && !foldersOf(photo).includes(folder)) continue;
     if (tier !== tierOf(photo)) continue;
     matches.push(photo);
     if (grouped && photo.review_stack_id) {
@@ -260,7 +278,7 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
   const folderCounts = useMemo(() => countPhotosByFolder(items), [items]);
   const runCounts = folderCounts.get(null) ?? emptyCounts;
   const { names, vendors } = useMemo(() => {
-    const roster = new Set([...manifest.sponsors, ...manifest.items.map(folderName)]);
+    const roster = new Set([...manifest.sponsors, ...manifest.items.flatMap(foldersOf)]);
     for (const name of folderCounts.keys()) {
       if (name !== null) roster.add(name);
     }
@@ -426,7 +444,7 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
     </button>
   );
   const vendorPicker = active && (
-    <VendorPicker names={names} value={folderName(active)} busy={busy} onAssign={assign} />
+    <VendorPicker names={names} folders={foldersOf(active)} busy={busy} onAssign={assign} />
   );
   const strip = frames.length > 1 && (
     <BurstStrip frames={frames} active={active} onSelect={select} />
@@ -522,7 +540,22 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
       {modal?.kind === 'loupe' && active && (
         <LoupeDialog photo={active} index={index} count={tiles.length}
           actions={actions} onDismiss={dismiss} vendorPicker={vendorPicker}
-          infoButton={infoButton} notice={notice} strip={strip}
+          infoButton={infoButton} strip={strip}
+          notice={<>
+            {notice}
+            {!infoOpen && productWarning(active) && (
+              <div className="review-alert review-product-warning" role="status">
+                <CircleAlert size={17} aria-hidden="true" />
+                <span>{productWarning(active)}</span>
+              </div>
+            )}
+            {!infoOpen && !productWarning(active) && alsoCheckItems(active).length > 0 && (
+              <div className="review-alert review-also-check" role="status">
+                <Info size={17} aria-hidden="true" />
+                <span>Also check: {alsoCheckItems(active).map(item => `${item.sponsor} (z=${item.z.toFixed(1)})`).join(', ')}</span>
+              </div>
+            )}
+          </>}
           decisions={<DecisionButtons photo={active} variant="lightbox" busy={busy} onTriage={actions.onTriage} />}>
           {drawer}
         </LoupeDialog>
@@ -670,16 +703,31 @@ const PhotoTile = memo(function PhotoTile({
 }: PhotoTileProps) {
   const tabIndex = selected ? 0 : -1;
   const burstLabel = count > 1 ? ', burst of ' + count + ' photos' : '';
+  const warning = productWarning(photo);
+  const alsoCheck = alsoCheckItems(photo);
   return (
     <article className="review-tile" aria-busy={busy}>
       <button type="button" className="review-pick" ref={buttonRef} tabIndex={tabIndex}
-        aria-label={photo.filename + ', ' + statusLabels[statusOf(photo)] + burstLabel}
+        aria-label={photo.filename + ', ' + statusLabels[statusOf(photo)] + burstLabel + (warning ? '. ' + warning : '')}
         aria-haspopup="dialog" aria-current={selected} aria-keyshortcuts="Space Enter"
         onClick={event => {
           event.currentTarget.focus({ preventScroll: true });
           onOpen(photo);
         }}>
-        <span className="review-frame"><Thumbnail photo={photo} /></span>
+        <span className="review-frame">
+          <Thumbnail photo={photo} />
+          {warning && (
+            <span className="review-brand-flag" title={warning}>
+              <CircleAlert size={14} aria-hidden="true" /> Check brand
+            </span>
+          )}
+          {!warning && alsoCheck.length > 0 && (
+            <span className="review-brand-flag review-also-check-flag"
+              title={'Also check: ' + alsoCheck.map(item => item.sponsor).join(', ')}>
+              <Info size={14} aria-hidden="true" /> +{alsoCheck[0].sponsor}
+            </span>
+          )}
+        </span>
         <span className="review-caption">
           <span className="review-truncate" title={photo.filename}>{photo.filename}</span>
           {count > 1 && (
@@ -721,9 +769,9 @@ function BurstStrip({ frames, active, onSelect }: {
   );
 }
 
-function VendorPicker({ names, value, busy, onAssign }: {
+function VendorPicker({ names, folders, busy, onAssign }: {
   names: string[];
-  value: string;
+  folders: string[];
   busy: boolean;
   onAssign: (name: string) => void;
 }) {
@@ -731,7 +779,9 @@ function VendorPicker({ names, value, busy, onAssign }: {
   return (
     <div className="review-field review-vendor-picker">
       <label htmlFor={id}>Vendor</label>
-      <select id={id} value={value} disabled={busy} onChange={event => onAssign(event.target.value)}>
+      <select id={id} value={folders.length > 1 ? '' : folders[0]} disabled={busy}
+        onChange={event => onAssign(event.target.value)}>
+        {folders.length > 1 && <option value="" disabled>{folders.join(' + ')}</option>}
         {names.map(name => <option key={name} value={name}>{name}</option>)}
       </select>
     </div>
@@ -751,12 +801,13 @@ interface InfoDrawerProps {
 
 function InfoDrawer({ photo, busy, stackBusy, vendorPicker, strip, onClose, onTriage, onBatch }: InfoDrawerProps) {
   const drawer = useRef<HTMLElement>(null);
+  const warning = productWarning(photo);
   useLayoutEffect(() => {
     drawer.current?.focus({ preventScroll: true });
   }, []);
 
   const signals = [
-    ['Probability', photo.meta_prob == null ? null : (photo.meta_prob * 100).toFixed(1) + '%'],
+    ['Top routing score', photo.meta_prob?.toFixed(4)],
     ['Source', photo.meta_source],
     ['Crop source', photo.crop_source],
     ['Confidence', photo.confidence],
@@ -776,12 +827,46 @@ function InfoDrawer({ photo, busy, stackBusy, vendorPicker, strip, onClose, onTr
           <h3>{photo.filename}</h3>
           <span className="review-status">{statusLabels[statusOf(photo)]}</span>
         </div>
+        {warning && (
+          <section className="review-product-warning" role="status">
+            <h3><CircleAlert size={16} aria-hidden="true" /> Check brand</h3>
+            <p>{warning} Verify the sponsor before keeping this photo.</p>
+          </section>
+        )}
+        {alsoCheckItems(photo).length > 0 && (
+          <section className="review-also-check" role="status">
+            <h3><Info size={16} aria-hidden="true" /> Also check</h3>
+            <div className="review-also-check-chips">
+              {alsoCheckItems(photo).map(item => (
+                <span key={item.sponsor} className="review-also-check-chip">
+                  {item.sponsor} · z = {item.z.toFixed(2)}{item.cos != null ? ` · cos ${item.cos.toFixed(2)}` : ''}
+                </span>
+              ))}
+            </div>
+            <p>Product reference also matched here. Existing Ready folder is unchanged.</p>
+          </section>
+        )}
         <section>
           <h3>Why it matched</h3>
           <p>{photo.evidence?.trim() || 'No match explanation was recorded for this photo.'}</p>
         </section>
         {vendorPicker}
-        {photo.effective_sponsors.length > 1 && <p>{photo.effective_sponsors.join(', ')}</p>}
+        {foldersOf(photo).length > 1 && (
+          <section>
+            <h3>Assigned vendors</h3>
+            <p>Keep includes this photo in each listed folder on export. Select one vendor above to narrow it.</p>
+            {foldersOf(photo).map(name => {
+              const score = photo.primary_scores?.[name];
+              return (
+                <div key={name}>
+                  {name}{score != null && ' · routing score ' + score.toFixed(4)}
+                  {name === photo.folder && photo.product_match_z != null &&
+                    ' · product match z = ' + photo.product_match_z.toFixed(2)}
+                </div>
+              );
+            })}
+          </section>
+        )}
         <DecisionButtons photo={photo} busy={busy} variant="drawer" onTriage={onTriage} />
         {strip && (
           <section className="review-burst">

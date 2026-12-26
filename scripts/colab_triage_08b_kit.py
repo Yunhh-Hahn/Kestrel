@@ -23,6 +23,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from image_decode import open_rgb
 from stage2_sponsor_attribution import (
     DEFAULT_SETTINGS,
+    ENUM_ESCAPE_ADDENDUM,
     POLICY_PROMPT,
     build_stage1_packets,
     compact_context,
@@ -45,8 +46,11 @@ def _load_2024_ids():
     s1_2024 = Path(orpo3.DEFAULT_SOURCES[2024]['stage1_dir'])
     inp_path = s1_2024 / 'inputs.json'
     if not inp_path.is_file():
-        return set()
-    return {str(r['id']) for r in read_json(inp_path).get('images', [])}
+        raise RuntimeError(f'Missing 2024 holdout inputs.json: {inp_path}')
+    ids = {str(r['id']) for r in read_json(inp_path).get('images', [])}
+    if not ids:
+        raise RuntimeError(f'Loaded empty 2024 holdout ID set from {inp_path}')
+    return ids
 
 
 def build_triage_datasets(
@@ -86,13 +90,23 @@ def build_triage_datasets(
                 raise AssertionError(f'2024 holdout leak detected: {pid}')
             gt_row = gt.get(pid)
             raw_rec = raw_map.get(pid)
-            raw_parsed = (raw_rec or {}).get('parsed') or {}
+            # _load_raw_2a() already returns parsed dicts directly
+            raw_parsed = raw_rec if isinstance(raw_rec, dict) else {}
 
             if gt_row is not None:
                 route = gt_row['route']
                 if route in ('sponsor', 'every_sponsor'):
                     ev = gt_row.get('evidence') or ''
-                    if not ev and raw_parsed.get('route') == route:
+                    gt_key = (route, tuple(sorted(gt_row.get('primary_sponsors') or [])))
+                    gt_prim_set = set(gt_row.get('primary_sponsors') or [])
+                    raw_prim_list = [resolve(x) for x in (raw_parsed.get('primary_sponsors') or []) if resolve(x)]
+                    raw_key = (raw_parsed.get('route'), tuple(sorted(raw_prim_list)))
+                    if (
+                        orpo3.is_generic_fallback_evidence(ev)
+                        and raw_parsed.get('route') == route
+                        and (raw_key == gt_key or (gt_prim_set and (set(raw_prim_list) & gt_prim_set)))
+                        and not orpo3.is_generic_fallback_evidence(raw_parsed.get('evidence'))
+                    ):
                         ev = raw_parsed.get('evidence') or ''
                     target = orpo3.normalize_target_json({
                         'evidence': ev,
@@ -112,8 +126,8 @@ def build_triage_datasets(
                         'target': target,
                     })
                 elif route == 'none':
-                    ev = ''
-                    if raw_parsed.get('route') == 'none':
+                    ev = gt_row.get('evidence') or ''
+                    if orpo3.is_generic_fallback_evidence(ev) and raw_parsed.get('route') == 'none' and not orpo3.is_generic_fallback_evidence(raw_parsed.get('evidence')):
                         ev = raw_parsed.get('evidence') or ''
                     target = orpo3.normalize_target_json({
                         'evidence': ev,
@@ -122,6 +136,7 @@ def build_triage_datasets(
                         'secondary_sponsors': [],
                         'confidence': 'high',
                     }, resolve)
+                    neg_source = 'gt_neg_migrated' if gt_row.get('uninspected_migrated') else 'gt_neg'
                     negatives.append({
                         'year': year,
                         'id': pid,
@@ -129,7 +144,7 @@ def build_triage_datasets(
                         'evidence_crop': pkt.get('evidence_crop'),
                         'ocr_lines': pkt.get('ocr_lines') or [],
                         'compact_context': cctx,
-                        'source': 'gt_neg',
+                        'source': neg_source,
                         'target': target,
                     })
             elif raw_parsed and raw_parsed.get('route') == 'none':
@@ -154,7 +169,7 @@ def build_triage_datasets(
         # Also sanity check we never pull non-shortlist 2024 items
         _ = shortlist_ids
 
-    # Balance negatives so positives are not drowned out while preserving hard negatives
+    # Use only inspected gt_neg & teacher_neg (exclude uninspected migrated negatives)
     rng = random.Random(seed)
     max_negs = max(len(positives), int(round(len(positives) * max_neg_ratio)))
     gt_negs = [n for n in negatives if n['source'] == 'gt_neg']
@@ -242,6 +257,7 @@ def package_colab_bundle(
     pairs_path=DEFAULT_PAIRS_PATH,
     zip_path=DEFAULT_ZIP_PATH,
     jpeg_quality=90,
+    use_enum_escape_policy=True,
 ):
     """Pre-resize all unique 2025+2026 training images and zip with SFT + ORPO JSONLs."""
     sft_rows = [json.loads(l) for l in Path(sft_path).read_text().splitlines() if l.strip()]
@@ -286,7 +302,8 @@ def package_colab_bundle(
             'orpo-pairs-2025-2026.jsonl',
             ('\n'.join(json.dumps(r, ensure_ascii=False) for r in colab_pairs) + '\n').encode('utf-8'),
         )
-        zf.writestr('policy_prompt.txt', POLICY_PROMPT.encode('utf-8'))
+        policy_txt = (POLICY_PROMPT + '\n\n' + ENUM_ESCAPE_ADDENDUM) if use_enum_escape_policy else POLICY_PROMPT
+        zf.writestr('policy_prompt.txt', policy_txt.encode('utf-8'))
 
     img_files = sum(len(v) for v in seen.values())
     return {
@@ -318,15 +335,22 @@ def _code_cell(code):
     }
 
 
-def build_colab_notebook(out_path=DEFAULT_NOTEBOOK_PATH):
-    """Generate self-contained Google Colab notebook for Qwen3.5-0.8B (or 2B) distillation."""
+def build_colab_notebook(
+    out_path=DEFAULT_NOTEBOOK_PATH,
+    base_model='Qwen/Qwen3.5-2B',
+    sft_epochs=1,
+    orpo_epochs=1,
+    bundle_name='triage-2b-v2-colab-bundle.zip',
+    artifact_name='lora-triage-2b-v2-colab',
+):
+    """Generate self-contained Google Colab notebook for Qwen3.5-0.8B or Qwen3.5-2B distillation."""
     cells = [
         _md_cell(
-            '# Kestrel Phase 2 — Qwen3.5-0.8B Triage Student (Colab T4 / L4 / A100)\n\n'
-            'Distills a fast local **Qwen3.5-0.8B** triage model (flip `BASE_MODEL` to **`Qwen/Qwen3.5-2B`** for Phase 3) '
-            'from leak-free **2025+2026** examples (2024 is 100% held out for unseen-sponsor testing).\n\n'
-            '- **Stage A (SFT, 2 epochs):** Assistant-only cross-entropy on balanced positives + hard negatives.\n'
-            '- **Stage B (ORPO, 1 epoch):** Contrastive odds-ratio pass to sharpen `"none"` vs sponsor logprob separation.\n'
+            f'# Kestrel Distillation — {base_model} (Colab A100 / L4 / T4)\n\n'
+            'Distills a fast local student from leak-free **2025+2026** examples '
+            '(2024 is 100% held out for unseen-sponsor testing).\n\n'
+            f'- **Stage A (SFT, {sft_epochs} epoch(s)):** Assistant-only cross-entropy on balanced positives + hard negatives.\n'
+            f'- **Stage B (ORPO, {orpo_epochs} epoch(s)):** Contrastive odds-ratio pass to sharpen `"none"` vs sponsor logprob separation.\n'
             '- **Export:** Converts PyTorch PEFT LoRA directly to MLX `.safetensors` + `.json` and zips for download.'
         ),
         _code_cell(
@@ -335,14 +359,14 @@ def build_colab_notebook(out_path=DEFAULT_NOTEBOOK_PATH):
             '!pip -q install -U "transformers>=5.0.0" peft accelerate bitsandbytes safetensors qwen-vl-utils pillow'
         ),
         _code_cell(
-            '# 2. Upload triage-08b-colab-bundle.zip (from Results/distill-triage-08b/)\n'
+            f'# 2. Upload {bundle_name}\n'
             'import os, zipfile\n'
             'from pathlib import Path\n\n'
-            'BUNDLE_ZIP = Path("/content/triage-08b-colab-bundle.zip")\n'
-            'DATA_DIR = Path("/content/triage_08b_data")\n\n'
+            f'BUNDLE_ZIP = Path("/content/{bundle_name}")\n'
+            'DATA_DIR = Path("/content/triage_v2_data")\n\n'
             'if not BUNDLE_ZIP.exists():\n'
             '    from google.colab import files\n'
-            '    print("Upload triage-08b-colab-bundle.zip...")\n'
+            f'    print("Upload {bundle_name}...")\n'
             '    uploaded = files.upload()\n'
             '    fname = next(iter(uploaded.keys()))\n'
             '    os.rename(fname, BUNDLE_ZIP)\n\n'
@@ -352,22 +376,22 @@ def build_colab_notebook(out_path=DEFAULT_NOTEBOOK_PATH):
             'print("Extracted images:", len(list((DATA_DIR / "images").glob("*.jpg"))))'
         ),
         _code_cell(
-            '# 3. Config — change BASE_MODEL to "Qwen/Qwen3.5-2B" for Phase 3!\n'
-            'BASE_MODEL = "Qwen/Qwen3.5-0.8B"\n'
+            '# 3. Config\n'
+            f'BASE_MODEL = "{base_model}"\n'
             'MLX_MODEL_ID = "mlx-community/Qwen3.5-0.8B-4bit" if "0.8B" in BASE_MODEL else "mlx-community/Qwen3.5-2B-4bit"\n'
             'TRAIN_VISION_BLOCKS = False\n'
             'LAYER_START = 0\n'
             'RANK = 16\n'
             'ALPHA = 32.0\n'
-            'SFT_EPOCHS = 2\n'
+            f'SFT_EPOCHS = {int(sft_epochs)}\n'
             'SFT_LR = 2e-4\n'
-            'ORPO_EPOCHS = 1\n'
+            f'ORPO_EPOCHS = {int(orpo_epochs)}\n'
             'ORPO_LR = 3e-5\n'
             'ORPO_LAMBDA = 0.15\n'
             'GRAD_ACCUM = 4\n'
             'SEED = 42\n\n'
             'TAG = "08b" if "0.8B" in BASE_MODEL else "2b"\n'
-            'OUT_DIR = Path(f"/content/out_triage_{TAG}")\n'
+            f'OUT_DIR = Path("/content/out_{artifact_name}")\n'
             'OUT_DIR.mkdir(parents=True, exist_ok=True)\n'
             'print("Training:", BASE_MODEL, "-> MLX target:", MLX_MODEL_ID)'
         ),
@@ -456,6 +480,9 @@ def build_colab_notebook(out_path=DEFAULT_NOTEBOOK_PATH):
             '        kw["pixel_values"] = prompt_inputs["pixel_values"].to(dev, dtype=dtype)\n'
             '    if prompt_inputs.get("image_grid_thw") is not None:\n'
             '        kw["image_grid_thw"] = prompt_inputs["image_grid_thw"].to(dev)\n'
+            '    if prompt_inputs.get("mm_token_type_ids") is not None:\n'
+            '        mm_p = prompt_inputs["mm_token_type_ids"].to(dev)\n'
+            '        kw["mm_token_type_ids"] = torch.cat([mm_p, torch.zeros((mm_p.shape[0], len(comp_ids)), dtype=mm_p.dtype, device=dev)], dim=1)\n'
             '    with torch.amp.autocast("cuda", dtype=dtype):\n'
             '        out = model(**kw)\n'
             '    p_len, c_len = p_ids.shape[1], len(comp_ids)\n'
@@ -549,7 +576,7 @@ def build_colab_notebook(out_path=DEFAULT_NOTEBOOK_PATH):
             '        if ".lora_A" not in key and ".lora_B" not in key:\n'
             '            continue\n'
             '        mlx_tensors[convert_peft_key_to_mlx(key)] = np.ascontiguousarray(f.get_tensor(key).astype(np.float32).T)\n\n'
-            'mlx_name = f"lora-triage-{TAG}-colab"\n'
+            f'mlx_name = "{artifact_name}"\n'
             'mlx_st = OUT_DIR / f"{mlx_name}.safetensors"\n'
             'mlx_js = OUT_DIR / f"{mlx_name}.json"\n'
             'save_file(mlx_tensors, str(mlx_st))\n'
@@ -606,6 +633,12 @@ def main():
     parser.add_argument('--pairs-out', type=Path, default=DEFAULT_PAIRS_PATH)
     parser.add_argument('--zip-out', type=Path, default=DEFAULT_ZIP_PATH)
     parser.add_argument('--notebook-out', type=Path, default=DEFAULT_NOTEBOOK_PATH)
+    parser.add_argument('--use-enum-escape-policy', action='store_true', default=True)
+    parser.add_argument('--no-enum-escape-policy', action='store_false', dest='use_enum_escape_policy')
+    parser.add_argument('--base-model', type=str, default='Qwen/Qwen3.5-2B')
+    parser.add_argument('--sft-epochs', type=int, default=1)
+    parser.add_argument('--orpo-epochs', type=int, default=1)
+    parser.add_argument('--artifact-name', type=str, default='lora-triage-2b-v2-colab')
     args = parser.parse_args()
 
     if not (args.build_dataset or args.package_zip or args.write_notebook):
@@ -614,9 +647,9 @@ def main():
     if args.build_dataset:
         print(json.dumps(build_triage_datasets(args.sft_out, args.pairs_out, args.pairs_src), indent=2))
     if args.package_zip:
-        print(json.dumps(package_colab_bundle(args.sft_out, args.pairs_out, args.zip_out), indent=2))
+        print(json.dumps(package_colab_bundle(args.sft_out, args.pairs_out, args.zip_out, use_enum_escape_policy=args.use_enum_escape_policy), indent=2))
     if args.write_notebook:
-        print(json.dumps(build_colab_notebook(args.notebook_out), indent=2))
+        print(json.dumps(build_colab_notebook(args.notebook_out, base_model=args.base_model, sft_epochs=args.sft_epochs, orpo_epochs=args.orpo_epochs, bundle_name=args.zip_out.name, artifact_name=args.artifact_name), indent=2))
 
 
 if __name__ == '__main__':

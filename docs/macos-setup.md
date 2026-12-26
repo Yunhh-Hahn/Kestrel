@@ -37,6 +37,14 @@ The CLI reads model weights from the local Hugging Face cache.
 `Sponsors/models/album-profile.json` pins the SigLIP2 model and revision.
 The [album pipeline](album-pipeline.md) lists the VLM revisions.
 
+On macOS 15 or later, prepare the default Core ML vision model once after caching that SigLIP2 revision.
+
+```sh
+.venv/bin/python scripts/siglip_coreml.py Results/models/siglip2-b1.mlpackage
+```
+
+Keep the package and its adjacent JSON manifest together. The app and album CLI detect them automatically. If the default package is absent the sorter uses MPS.
+
 ## Verification scope
 
 The setup audit checked these instructions and official package records.

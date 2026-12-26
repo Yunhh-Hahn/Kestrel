@@ -121,21 +121,21 @@ class FaceEmbedder:
         """Determine which face backend will be used without loading/compiling models."""
         if self.backend is not None:
             return self.backend
-        if self.requested_backend in ('auto', 'insightface'):
+        if self.requested_backend in ('auto', 'insightface', 'insightface_buffalo_l'):
             import importlib.util
             if (
                 importlib.util.find_spec('onnxruntime') is not None
                 and importlib.util.find_spec('insightface') is not None
             ):
                 return 'insightface_buffalo_l'
-            if self.requested_backend == 'insightface':
+            if self.requested_backend in ('insightface', 'insightface_buffalo_l'):
                 return 'insightface_buffalo_l'
         return 'facenet_vggface2'
 
     def _ensure_loaded(self):
         if self._app is not None or self._resnet is not None:
             return
-        if self.requested_backend in ('auto', 'insightface'):
+        if self.requested_backend in ('auto', 'insightface', 'insightface_buffalo_l'):
             try:
                 import os
                 import onnxruntime as ort
@@ -370,6 +370,49 @@ class FaceEmbedder:
         return results
 
 
+def _count_distinct_anchor_captures(
+    anchor_ids,
+    anchor_meta_by_id,
+    max_burst_seconds=15.0,
+    burst_sim=0.70,
+    near_dup_sim=0.90,
+):
+    """Collapse rapid same-camera bursts and near-duplicate re-exports into distinct captures."""
+    ids = list(anchor_ids)
+    n = len(ids)
+    if n <= 1:
+        return n
+    parent = list(range(n))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i in range(n):
+        mi = anchor_meta_by_id.get(ids[i])
+        if mi is None:
+            continue
+        (ti, ci), vi = mi
+        for j in range(i + 1, n):
+            mj = anchor_meta_by_id.get(ids[j])
+            if mj is None:
+                continue
+            (tj, cj), vj = mj
+            sim = float(vi @ vj)
+            same_burst = (
+                bool(ci) and ci == cj and ci != '||'
+                and ti is not None and tj is not None
+                and abs(ti - tj) <= max_burst_seconds
+                and sim >= burst_sim
+            )
+            near_dup = sim >= near_dup_sim
+            if same_burst or near_dup:
+                parent[find(i)] = find(j)
+    return len({find(i) for i in range(n)})
+
+
 def build_rep_face_bank(
     auto_rows,
     embs_by_id,
@@ -377,6 +420,10 @@ def build_rep_face_bank(
     rep_cluster_sim=0.48,
     cross_sponsor_reject_sim=0.40,
     extra_cross_sponsor_rows=None,
+    negative_face_ids=None,
+    max_negative_appearances=3,
+    anchor_meta_by_id=None,
+    min_distinct_anchors=2,
 ):
     """Discover verified sponsor representative face centroids from auto_attributed anchors.
 
@@ -440,6 +487,14 @@ def build_rep_face_bank(
         for cl in clusters:
             if len(cl['ids']) < min_anchor_appearances:
                 continue
+            distinct_count = (
+                _count_distinct_anchor_captures(sorted(cl['ids']), anchor_meta_by_id)
+                if anchor_meta_by_id is not None
+                else len(cl['ids'])
+            )
+            min_required_distinct = min(min_distinct_anchors, min_anchor_appearances)
+            if distinct_count < min_required_distinct:
+                continue
             centroid = cl['centroid']
             is_cross_sponsor = False
             for other_sp, other_mat in auto_mats.items():
@@ -461,12 +516,116 @@ def build_rep_face_bank(
                                 break
                     if is_cross_sponsor:
                         break
+            if not is_cross_sponsor and negative_face_ids:
+                neg_hits = 0
+                for neg_id in negative_face_ids:
+                    nvecs = embs_by_id.get(neg_id)
+                    if nvecs is not None and len(nvecs) and float((nvecs @ centroid).max()) >= cross_sponsor_reject_sim:
+                        neg_hits += 1
+                        if neg_hits >= max_negative_appearances:
+                            is_cross_sponsor = True
+                            break
             if not is_cross_sponsor:
                 verified.append({
                     'centroid': centroid,
                     'anchor_count': len(cl['ids']),
+                    'distinct_anchor_count': distinct_count,
                     'anchor_ids': sorted(cl['ids']),
                 })
         if verified:
             rep_bank[sp] = verified
     return rep_bank
+
+
+def filter_roaming_reps(
+    rep_bank,
+    embs_by_id,
+    negative_face_ids,
+    cross_sponsor_reject_sim=0.40,
+    max_negative_appearances=3,
+):
+    """Drop auto-discovered rep centroids appearing in >= max_negative_appearances VLM-negative photos.
+
+    Preserves explicit user-supplied headshot seeds (source == 'user_headshot').
+    """
+    if not rep_bank or not negative_face_ids:
+        return rep_bank
+    neg_ids = [nid for nid in dict.fromkeys(negative_face_ids) if embs_by_id.get(nid) is not None and len(embs_by_id.get(nid))]
+    if not neg_ids:
+        return rep_bank
+    filtered = {}
+    for sp, reps in rep_bank.items():
+        kept = []
+        for rep in reps:
+            if rep.get('source') == 'user_headshot':
+                kept.append(rep)
+                continue
+            centroid = rep['centroid']
+            neg_hits = 0
+            for nid in neg_ids:
+                if float((embs_by_id[nid] @ centroid).max()) >= cross_sponsor_reject_sim:
+                    neg_hits += 1
+                    if neg_hits >= max_negative_appearances:
+                        break
+            if neg_hits < max_negative_appearances:
+                kept.append(rep)
+        if kept:
+            filtered[sp] = kept
+    return filtered
+
+
+def load_headshot_entries(rep_headshots_path):
+    """Load validated headshot entries from a rep-headshots.json file."""
+    import json
+    p = Path(rep_headshots_path)
+    if not p.is_file():
+        return []
+    data = json.loads(p.read_text())
+    entries = data.get('headshots') if isinstance(data, dict) else []
+    out = []
+    for entry in (entries or []):
+        name = str(entry.get('name') or '').strip()
+        raw_file = str(entry.get('file') or '').strip()
+        if not name or not raw_file:
+            continue
+        fp = Path(raw_file)
+        if not fp.is_absolute():
+            fp = (p.parent / fp).resolve()
+        if not fp.is_file():
+            continue
+        sha = str(entry.get('sha256') or fp.stem)
+        out.append({'name': name, 'file': str(fp), 'sha256': sha})
+    return out
+
+
+def merge_headshot_seeds(rep_bank, rep_headshots_path, embedder, cache_dir=None):
+    """Embed optional user-supplied sponsor rep/speaker headshots into rep_bank.
+
+    Takes the largest prominent face per headshot (skipping 0-face images cleanly)
+    and adds it with source='user_headshot'. Downstream Stage 3 always routes
+    face-only matches to needs_review (never auto_attributed).
+    """
+    entries = load_headshot_entries(rep_headshots_path)
+    if not entries:
+        return rep_bank, 0
+    added = 0
+    for entry in entries:
+        seed_id = f"headshot-{entry['sha256']}"
+        embs, boxes = embedder.embed_photo(entry['file'], seed_id, cache_dir=cache_dir)
+        if embs is None or len(embs) == 0:
+            continue
+        if boxes is not None and len(boxes) == len(embs):
+            areas = [(float(b[2]) - float(b[0])) * (float(b[3]) - float(b[1])) for b in boxes]
+            best_idx = int(np.argmax(areas))
+        else:
+            best_idx = 0
+        vec = embs[best_idx].astype(np.float32)
+        vec = vec / max(float(np.linalg.norm(vec)), 1e-6)
+        rep_bank.setdefault(entry['name'], []).append({
+            'centroid': vec,
+            'anchor_count': 3,
+            'anchor_ids': [f"headshot:{entry['sha256'][:12]}"],
+            'source': 'user_headshot',
+        })
+        added += 1
+    return rep_bank, added

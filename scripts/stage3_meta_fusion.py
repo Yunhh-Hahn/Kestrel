@@ -24,7 +24,7 @@ import time
 
 import numpy as np
 
-from stage2_sponsor_attribution import INCIDENTAL_CUES
+from stage2_sponsor_attribution import INCIDENTAL_CUES, folder_counts
 
 
 FEATURE_NAMES = (
@@ -64,7 +64,7 @@ DEFAULT_META_MODEL = {
         1.2790,   # v4_conf_margin
     ],
     'bias': -2.2149,
-    't_auto': 0.6542,
+    't_auto': 0.7300,
     't_review': 0.2200,
 }
 
@@ -127,22 +127,24 @@ def calibrate_conformal_thresholds(
     can_auto_gate = np.asarray(can_auto_gate, dtype=bool)
 
     vis_idx = np.where(can_auto_gate)[0]
-    t_auto = 0.85
+    t_auto = 1.01
     if len(vis_idx) > 0:
         order = vis_idx[np.argsort(-probs[vis_idx])]
         tp = 0
-        best_t = 0.90
+        best_t = None
         for rank, idx in enumerate(order, 1):
             tp += int(y_true[idx])
             cons_prec = tp / float(rank + 1)
             if rank >= min_auto_count and cons_prec >= target_auto_precision:
                 best_t = float(probs[idx])
-        t_auto = min(0.95, max(0.55, best_t))
+        if best_t is not None:
+            t_auto = min(0.95, max(0.55, best_t))
 
-    best_rev_t = 0.20
+    best_rev_t = 1.01
     best_score = -1.0
     total_pos = max(1, int(y_true.sum()))
-    for cand_t in np.linspace(0.10, min(0.55, t_auto - 0.05), 46):
+    upper_rev = min(0.55, t_auto - 0.05) if t_auto <= 1.0 else 0.55
+    for cand_t in np.linspace(0.10, upper_rev, 46):
         pred = probs >= cand_t
         tp = int((pred & (y_true == 1)).sum())
         fp = int((pred & (y_true == 0)).sum())
@@ -180,6 +182,7 @@ def extract_candidate_features(
     face_backend=None,
     face_thresholds=None,
     face_cache_dir=None,
+    rep_headshots_path=None,
     apply_guardrails_fn=None,
     canon_key_fn=None,
 ):
@@ -290,13 +293,19 @@ def extract_candidate_features(
     # Step 3: Scoped rep-face similarity signal (independent modality; never feeds VLM prompt)
     face_hit_by_id = {}
     rep_face_report = None
-    if enable_rep_face_signal and orig_auto_rows:
+    has_headshot_seeds = False
+    if enable_rep_face_signal and rep_headshots_path:
+        from rep_face_rescue import load_headshot_entries
+        has_headshot_seeds = bool(load_headshot_entries(rep_headshots_path))
+    if enable_rep_face_signal and (orig_auto_rows or has_headshot_seeds):
         ft0 = time.monotonic()
         from rep_face_rescue import (
             FaceEmbedder,
             build_rep_face_bank,
             default_face_thresholds,
+            filter_roaming_reps,
             flatten_rep_bank,
+            merge_headshot_seeds,
             score_face_against_rep_bank,
         )
 
@@ -333,6 +342,32 @@ def extract_candidate_features(
             backend_name = face_backend or 'insightface_buffalo_l'
             defs = face_thresholds or default_face_thresholds(backend_name)
 
+        neg_face_ids = [
+            pid for pid, rec in raw_by_id.items()
+            if isinstance(rec.get('parsed'), dict) and rec['parsed'].get('route') == 'none'
+        ]
+        anchor_meta_by_id = None
+        if has_eligible_sponsor and stage1_dir is not None:
+            rankings_path = Path(stage1_dir) / 'rankings.json'
+            if rankings_path.exists():
+                try:
+                    import json as _json
+                    from stage1_signal_fusion import _load_global_vec, _read_exif_meta
+                    _rankings = _json.loads(rankings_path.read_text())
+                    _emb_map = {x['id']: x['embedding_file'] for x in _rankings.get('images', [])}
+                    anchor_meta_by_id = {}
+                    for _r in orig_auto_rows:
+                        _pid = _r['id']
+                        if _pid in _emb_map and _r.get('file'):
+                            try:
+                                anchor_meta_by_id[_pid] = (
+                                    _read_exif_meta(_r['file']),
+                                    _load_global_vec(_emb_map[_pid]),
+                                )
+                            except Exception:
+                                pass
+                except Exception:
+                    anchor_meta_by_id = None
         rep_bank = (
             build_rep_face_bank(
                 orig_auto_rows,
@@ -341,10 +376,22 @@ def extract_candidate_features(
                 rep_cluster_sim=defs['rep_cluster_sim'],
                 cross_sponsor_reject_sim=defs['cross_sponsor_reject_sim'],
                 extra_cross_sponsor_rows=orig_rev_rows,
+                negative_face_ids=neg_face_ids,
+                anchor_meta_by_id=anchor_meta_by_id,
             )
             if has_eligible_sponsor
             else {}
         )
+        headshot_seeds_added = 0
+        if has_headshot_seeds:
+            if embedder is None:
+                embedder = FaceEmbedder(backend=face_backend or 'auto')
+            rep_bank, headshot_seeds_added = merge_headshot_seeds(
+                rep_bank, rep_headshots_path, embedder, cache_dir=face_cache_dir,
+            )
+            if embedder.backend is not None:
+                backend_name = embedder.backend
+                defs = default_face_thresholds(backend_name)
         rep_bank = {sp: reps for sp, reps in rep_bank.items() if canon_key_fn(sp) not in opt_out}
         if not rep_bank:
             rep_face_report = {
@@ -363,19 +410,34 @@ def extract_candidate_features(
                 ]
                 if remaining_items:
                     face_embs_by_id.update(embedder.embed_photos_batch(remaining_items, cache_dir=face_cache_dir))
-            rs, rc, rmat = flatten_rep_bank(rep_bank)
-            for pid in all_ids:
-                hit = score_face_against_rep_bank(face_embs_by_id.get(pid), rs, rc, rmat, defs['match_sim'], defs['margin_min'])
-                if hit is not None and hit[4]:
-                    face_hit_by_id[pid] = (hit[0], hit[1], hit[3])
-            rep_face_report = {
-                'status': 'complete',
-                'backend': backend_name,
-                'rep_sponsors': len(rep_bank),
-                'rep_centroids_by_sponsor': {sp: len(reps) for sp, reps in rep_bank.items()},
-                'face_hits_total': len(face_hit_by_id),
-                'seconds': round(time.monotonic() - ft0, 2),
-            }
+            rep_bank = filter_roaming_reps(
+                rep_bank,
+                face_embs_by_id,
+                neg_face_ids,
+                cross_sponsor_reject_sim=defs['cross_sponsor_reject_sim'],
+            )
+            if not rep_bank:
+                rep_face_report = {
+                    'status': 'no_verified_reps',
+                    'backend': backend_name,
+                    'rep_sponsors': 0,
+                    'rep_centroids_by_sponsor': {},
+                    'seconds': round(time.monotonic() - ft0, 2),
+                }
+            else:
+                rs, rc, rmat = flatten_rep_bank(rep_bank)
+                for pid in all_ids:
+                    hit = score_face_against_rep_bank(face_embs_by_id.get(pid), rs, rc, rmat, defs['match_sim'], defs['margin_min'])
+                    if hit is not None and hit[4]:
+                        face_hit_by_id[pid] = (hit[0], hit[1], hit[3])
+                rep_face_report = {
+                    'status': 'complete',
+                    'backend': backend_name,
+                    'rep_sponsors': len(rep_bank),
+                    'rep_centroids_by_sponsor': {sp: len(reps) for sp, reps in rep_bank.items()},
+                    'face_hits_total': len(face_hit_by_id),
+                    'seconds': round(time.monotonic() - ft0, 2),
+                }
 
     # Step 4: Assemble candidate (photo_id, sponsor) 11-dim feature rows
     candidates = []
@@ -435,7 +497,8 @@ def extract_candidate_features(
                 p4_list = [canon_key_fn(x) for x in d4.get('primary_sponsors', [])]
                 s4_list = [canon_key_fn(x) for x in d4.get('secondary_sponsors', [])]
                 if d4['route'] == 'sponsor' and sp_k in p4_list:
-                    v4_sc = 1.0 if p4.get('confidence') == 'high' else 0.65
+                    eff_c4 = d4.get('confidence') or p4.get('confidence')
+                    v4_sc = 1.0 if eff_c4 == 'high' else 0.65
                 elif d4['route'] == 'safety_floor_override' and sp_k in p4_list:
                     v4_sc = 0.65
                 elif d4['route'] == 'uncertain' and (sp_k in p4_list or sp_k in s4_list):
@@ -467,7 +530,8 @@ def extract_candidate_features(
             if d9:
                 p9_list = [canon_key_fn(x) for x in d9.get('primary_sponsors', [])]
                 if d9['route'] == 'sponsor' and sp_k in p9_list:
-                    v9_ag = 1.0 if p9.get('confidence') == 'high' else 0.5
+                    eff_c9 = d9.get('confidence') or p9.get('confidence')
+                    v9_ag = 1.0 if eff_c9 == 'high' else 0.5
                 elif d9['route'] == 'none' or (d9['route'] == 'sponsor' and p9_list and sp_k not in p9_list):
                     if ocr_len == 0 and vis_z < 1.5 and prod_sim < 0.55:
                         v9_uncorr_rej = 1.0
@@ -489,10 +553,10 @@ def extract_candidate_features(
             # Evidence text & hard AGENTS.md guardrail flags
             if d9 and v9_ag > 0:
                 ev_txt = str(p9.get('evidence') or '')
-                conf_txt = p9.get('confidence') or 'medium'
+                conf_txt = d9.get('confidence') or p9.get('confidence') or 'medium'
             elif d4 and v4_sc > 0:
                 ev_txt = str(p4.get('evidence') or '')
-                conf_txt = p4.get('confidence') or 'medium'
+                conf_txt = d4.get('confidence') or p4.get('confidence') or 'medium'
             elif pid in vgr_pick_by_id and canon_key_fn(vgr_pick_by_id[pid][0]) == sp_k:
                 ev_txt = str(vgr_pick_by_id[pid][1] or '')
                 conf_txt = 'medium'
@@ -548,9 +612,11 @@ def extract_candidate_features(
                 and (not is_coll)
                 and (not is_burst_only)
             )
+            raw_4b_rec = raw_by_id.get(pid) or {}
             source_tag = (
                 'vlm_consensus' if (v4_sc > 0 and v9_ag > 0)
                 else 'vlm_9b' if v9_ag > 0
+                else 'fast_track_positive' if (v4_sc > 0 and raw_4b_rec.get('fast_track_positive'))
                 else 'vlm_4b' if v4_sc > 0
                 else 'rep_face_match' if fsim > 0
                 else 'exemplar_match' if ez >= 3.0
@@ -678,6 +744,8 @@ def emeans_rescue_rejected(
     valid_idx = []
     raw_rows = []
     for i, row in enumerate(rejected_rows):
+        if row.get('route') == 'verified_none':
+            continue
         ep = emb_by_id.get(row['id'])
         if not ep or not Path(ep).exists():
             continue
@@ -759,11 +827,13 @@ def route_album_with_meta_fusion(
     named_only=False,
     enable_exemplar_promotion=True,
     enable_rep_face_fusion=False,
+    independent_merch_anchors=False,
     rep_face_min_anchors=3,
     face_embs_by_id=None,
     face_backend=None,
     face_thresholds=None,
     face_cache_dir=None,
+    rep_headshots_path=None,
     meta_model=None,
     review_threshold_override=None,
     apply_guardrails_fn=None,
@@ -776,6 +846,9 @@ def route_album_with_meta_fusion(
     """
     t0 = time.monotonic()
     from stage3_unified_router import _assign_review_burst_stacks
+    if canon_key_fn is None:
+        from stage2_sponsor_attribution import canon_key
+        canon_key_fn = canon_key
 
     model = dict(DEFAULT_META_MODEL, **(meta_model or {}))
     model_feats = list(model['feature_names']) if model.get('feature_names') else list(FEATURE_NAMES[: len(model['weights'])])
@@ -804,16 +877,28 @@ def route_album_with_meta_fusion(
         face_backend=face_backend,
         face_thresholds=face_thresholds,
         face_cache_dir=face_cache_dir,
+        rep_headshots_path=rep_headshots_path,
         apply_guardrails_fn=apply_guardrails_fn,
         canon_key_fn=canon_key_fn,
     )
 
     by_photo = defaultdict(list)
+    face_dependent = set()
     if candidates:
         X = np.asarray([c['features'] for c in candidates], dtype=np.float64)
         if legacy_11f:
             X = X[:, :11]
         probs = predict_proba(X, w, b)
+        if independent_merch_anchors and enable_rep_face_fusion:
+            # A face can corroborate a visible mark without making the whole scene
+            # a good example of the product. Test each primary without the face term.
+            visual = X.copy()
+            visual[:, model_feats.index('rep_face_pos')] = 0
+            face_dependent = {
+                (c['id'], c['sponsor'])
+                for c, p, visual_p in zip(candidates, probs, predict_proba(visual, w, b))
+                if visual_p < t_auto <= p
+            }
         for c, p in zip(candidates, probs):
             by_photo[c['id']].append((float(p), c))
 
@@ -874,7 +959,16 @@ def route_album_with_meta_fusion(
             lp_route_margin = lp_margins.get('route_sponsor_vs_none')
             lp_low_margin = (lp_route_margin is not None and float(lp_route_margin) < 3.0)
             if top_c['can_auto_gate'] and top_p >= t_auto and not lp_low_margin:
-                prims = [c['sponsor'] for p, c in scored if c['can_auto_gate'] and p >= t_auto]
+                vlm_prim_k = {
+                    canon_key_fn(x)
+                    for d_src in (d4, dec9_by_id.get(pid, (None, {}))[0])
+                    if d_src
+                    for x in (d_src.get('primary_sponsors') or [])
+                }
+                prims = [top_c['sponsor']] + [
+                    c['sponsor'] for p, c in scored[1:]
+                    if c['can_auto_gate'] and p >= t_auto and canon_key_fn(c['sponsor']) in vlm_prim_k
+                ]
                 secs = [c['sponsor'] for p, c in scored if c['sponsor'] not in prims and p >= t_review]
                 was_promoted = pid not in orig_auto_ids
                 if was_promoted and top_c.get('exemplar_z') and top_c['exemplar_z'] >= 2.2:
@@ -894,6 +988,7 @@ def route_album_with_meta_fusion(
                     'route': 'sponsor',
                     'folder': prims[0],
                     'primary_sponsors': prims,
+                    'primary_scores': {c['sponsor']: round(p, 4) for p, c in scored if c['sponsor'] in prims},
                     'secondary_sponsors': secs,
                     'evidence': top_c['evidence'],
                     'confidence': top_c['confidence'],
@@ -914,7 +1009,16 @@ def route_album_with_meta_fusion(
             if top_p >= t_review:
                 if top_c['can_auto_gate'] and top_p >= t_auto and lp_low_margin:
                     logprob_auto_capped += 1
-                prims = [c['sponsor'] for p, c in scored if p >= t_review][:2]
+                vlm_prim_k = {
+                    canon_key_fn(x)
+                    for d_src in (d4, dec9_by_id.get(pid, (None, {}))[0])
+                    if d_src
+                    for x in (d_src.get('primary_sponsors') or [])
+                }
+                prims = [top_c['sponsor']] + [
+                    c['sponsor'] for p, c in scored[1:]
+                    if p >= t_review and canon_key_fn(c['sponsor']) in vlm_prim_k
+                ][:1]
                 secs = [c['sponsor'] for p, c in scored if c['sponsor'] not in prims and p >= t_review]
                 route_name = 'rep_face_match' if top_c['source'] == 'rep_face_match' else 'sponsor'
                 if route_name == 'rep_face_match':
@@ -935,6 +1039,7 @@ def route_album_with_meta_fusion(
                     'route': route_name,
                     'folder': prims[0],
                     'primary_sponsors': prims,
+                    'primary_scores': {c['sponsor']: round(p, 4) for p, c in scored if c['sponsor'] in prims},
                     'secondary_sponsors': secs,
                     'evidence': top_c['evidence'],
                     'confidence': top_c['confidence'],
@@ -958,12 +1063,16 @@ def route_album_with_meta_fusion(
         # Shared multi-sponsor merchandise fallback (only when no named sponsor passed t_review)
         if pid in every_by_id and not named_only:
             edec, eparsed = every_by_id[pid]
+            every_tier = edec['tier']
+            # Require Stage 1 shared-merch evidence before allowing Every sponsor into Ready.
+            if every_tier == 'auto_attributed' and not (pkt and pkt.get('shared_hits')):
+                every_tier = 'needs_review'
             row = {
                 'id': pid,
                 'file': fpath,
                 'stage1_rank': s1_rank,
                 'crop_source': crop_src,
-                'tier': edec['tier'],
+                'tier': every_tier,
                 'route': 'every_sponsor',
                 'folder': 'Every sponsor',
                 'primary_sponsors': [],
@@ -978,10 +1087,41 @@ def route_album_with_meta_fusion(
                 'vgr_candidate': vgr_by_id[pid].get('lineup_pick') if (vgr_by_id and pid in vgr_by_id) else None,
                 'escalated': pid in esc_by_id,
             }
-            if edec['tier'] == 'auto_attributed':
+            if every_tier == 'auto_attributed':
                 auto_rows.append(row)
             else:
                 review_rows.append(row)
+            continue
+
+        # Preserve sponsorless uncertain VLM judgments in needs_review instead of silently rejecting
+        if (
+            not is_def
+            and d4
+            and d4.get('route') == 'uncertain'
+            and not (pid in verify_by_id and scored and scored[0][1].get('v9_uncorrob_reject'))
+        ):
+            review_rows.append({
+                'id': pid,
+                'file': fpath,
+                'stage1_rank': s1_rank,
+                'crop_source': crop_src,
+                'tier': 'needs_review',
+                'route': 'uncertain',
+                'folder': 'Company unresolved',
+                'primary_sponsors': [],
+                'secondary_sponsors': [],
+                'evidence': p4.get('evidence') if p4 else None,
+                'confidence': p4.get('confidence') if p4 else 'low',
+                'corroborated': False,
+                'meta_prob': round(scored[0][0], 4) if scored else 0.0,
+                'meta_source': 'vlm_uncertain',
+                'override_used': False,
+                'host_guard_triggered': bool(d4.get('host_guard_triggered')),
+                'off_list_rejected': bool(d4.get('off_list_rejected')),
+                'vgr_used': bool(vgr_by_id and pid in vgr_by_id),
+                'vgr_candidate': vgr_by_id[pid].get('lineup_pick') if (vgr_by_id and pid in vgr_by_id) else None,
+                'escalated': pid in esc_by_id,
+            })
             continue
 
         # Rejected / deferred
@@ -1012,8 +1152,15 @@ def route_album_with_meta_fusion(
             'escalated': pid in esc_by_id,
         })
 
+    merch_anchors = auto_rows
+    if face_dependent:
+        merch_anchors = []
+        for row in auto_rows:
+            owners = [sp for sp in row['primary_sponsors'] if (row['id'], sp) not in face_dependent]
+            if owners:
+                merch_anchors.append(dict(row, primary_sponsors=owners))
     emeans_rescued, rejected_rows, emeans_report = emeans_rescue_rejected(
-        auto_rows, rejected_rows, stage1_dir,
+        merch_anchors, rejected_rows, stage1_dir,
     )
     if emeans_rescued:
         review_rows.extend(emeans_rescued)
@@ -1042,8 +1189,8 @@ def route_album_with_meta_fusion(
         'rejected': rejected_rows,
         'invalid': invalid_rows,
         'folder_counts': {
-            'auto_attributed': dict(Counter(r['folder'] for r in auto_rows)),
-            'needs_review': dict(Counter(r['folder'] for r in review_rows)),
+            'auto_attributed': folder_counts(auto_rows),
+            'needs_review': folder_counts(review_rows),
         },
         'needs_review_unique_stacks': unique_review_stacks,
     }

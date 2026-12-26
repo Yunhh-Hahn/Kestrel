@@ -259,18 +259,28 @@ const referenceTypes = [
   ['logo', 'Logos'],
   ['product', 'Products / food / prizes'],
   ['booth', 'Booth photos'],
+  ['headshot', 'Rep / speaker headshots'],
 ] as const;
 
 const imageDescriptions = {
   logo: 'logos',
   product: 'product, food or prize photos',
   booth: 'booth photos',
+  headshot: 'rep or speaker headshots',
 };
 
 const referenceGuidance = {
   logo: 'Upload logos for every vendor that needs photos. Website or stock PNG/SVG logos work and automatically add each vendor below.',
-  product: 'Optional. Stock photos of giveaways, cans, pizza boxes, cup noodles, or prizes help catch food and merch vendors.',
+  product: 'Optional. Upload tight photos of giveaways, cans, boxes, bowls, or prizes. In Products, food, or swag below, enter specific multi-word item descriptions (for example, "kraft poke bowl, black and gold VIP card"). Avoid single generic words like "VIP" because those terms also trigger OCR.',
   booth: 'Optional. Reference photos of a booth or table setup.',
+  headshot: 'Optional. Headshots of sponsor reps or speakers help catch boothless workshops and panels. Face-only matches always stay in Needs review and are never auto-approved.',
+};
+
+const assetKindLabels: Record<ReferenceKind, string> = {
+  logo: 'Logo',
+  product: 'Product',
+  booth: 'Booth',
+  headshot: 'Headshot · Review only',
 };
 
 function ImageInput({ id, disabled, onFiles }: {
@@ -574,11 +584,16 @@ function SponsorTable({ rows, kind, upload, uploadDisabled, onChange }: SponsorT
                       <button
                         key={asset.kind + asset.sha256}
                         type="button"
-                        title={'Remove ' + asset.kind + ' image ' + asset.original_filename}
-                        aria-label={'Remove ' + asset.original_filename + ' from ' + name}
+                        title={assetKindLabels[asset.kind] + ': Remove ' + asset.original_filename}
+                        aria-label={'Remove ' + assetKindLabels[asset.kind] + ' ' + asset.original_filename + ' from ' + name}
                         onClick={() => patch(row, { assets: row.assets.filter((a) => a !== asset) })}
                       >
-                        <img src={asset.preview_url} alt={asset.original_filename} width={32} height={32} />
+                        <img src={asset.preview_url} alt={assetKindLabels[asset.kind] + ' ' + asset.original_filename} width={32} height={32} />
+                        {asset.kind === 'headshot' && (
+                          <span className="matrix-kind-label" style={{ display: 'block', fontSize: '0.625rem', lineHeight: 1.1 }}>
+                            Headshot · Review only
+                          </span>
+                        )}
                         <X size={14} />
                       </button>
                     ))}
@@ -642,7 +657,7 @@ const presets = [
   {
     id: 'balanced',
     title: 'Standard (Recommended)',
-    description: 'SigLIP2 + OCR + Qwen3.5-4B (ORPO v2) + Stage 3 fusion. Sorts sponsor/vendor folders plus shared event merch.',
+    description: 'Checks the top 17% first, then follows strong sponsor signals. Verifies product matches and uses details from the photo and nearby shots to suggest Review folders. Includes shared event merch.',
   },
   {
     id: 'high_recall',
@@ -652,7 +667,7 @@ const presets = [
   {
     id: 'fast_named',
     title: 'Sponsors only (Skip shared merch)',
-    description: 'Same accuracy for named sponsors and food vendors, skips shared multi-sponsor shirts/totes/walls for a smaller review queue.',
+    description: 'Sorts named sponsors and food vendors. Skips shared shirts, totes and sponsor walls.',
   },
 ] as const;
 
@@ -665,7 +680,7 @@ function Presets({ value, onChange, lint, enableRepFaceRescue, onRepFaceRescueCh
 }) {
   const rates = lint?.preset_rates_hours_per_1k;
   const hours = {
-    balanced: (rates?.balanced ?? 2.2).toFixed(1),
+    balanced: (rates?.balanced ?? 1.0).toFixed(1),
     high_recall: lint?.low_power_mode && rates ? rates.high_recall.toFixed(1) : '2.8–3.3',
     fast_named: (rates?.fast_named ?? 2.0).toFixed(1),
   };
@@ -698,7 +713,8 @@ function Presets({ value, onChange, lint, enableRepFaceRescue, onRepFaceRescueCh
         <span>
           Match sponsor reps in talks &amp; workshops
           <span className="studio-hint">
-            Recommended if you want stage and workshop shots where sponsor logos are out of frame.
+            Use only with signed consent. Finds repeat appearances in stage and workshop shots.
+            {value === 'balanced' && enableRepFaceRescue && ' Standard double-checks suggestions that rely on faces alone before adding a sponsor name in Review.'}
           </span>
         </span>
       </label>

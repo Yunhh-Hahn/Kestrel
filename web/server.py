@@ -71,7 +71,7 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 pillow_heif.register_heif_opener()
 
-Kind = Literal["logo", "product", "booth"]
+Kind = Literal["logo", "product", "booth", "headshot"]
 Preset = Literal["balanced", "high_recall", "fast_named"]
 
 
@@ -252,23 +252,31 @@ def _gallery(draft):
         if (str(path) != ref["file"] or not ref["name"].strip()
                 or stage2.sha256_file(path) != ref["sha256"]):
             raise HTTPException(400, "Reference name, draft path or SHA256 is invalid.")
-        references.append(dict(name=ref["name"].strip(), kind=ref["kind"], file=str(path),
-                               sha256=ref["sha256"], source_sha256=ASSET.fullmatch(path.name)[1]))
+        item = dict(name=ref["name"].strip(), kind=ref["kind"], file=str(path),
+                    sha256=ref["sha256"], source_sha256=ASSET.fullmatch(path.name)[1])
+        if ref["kind"] == "product":
+            # User explicitly uploaded and confirmed this product reference in SetupWizard.
+            item["visually_verified"] = True
+        references.append(item)
     return {"references": references}
 
 
 def _write_galleries(root, references):
     root = root.resolve()
-    main, products = [], []
+    main, products, headshots = [], [], []
     for ref in references:
         if ref["kind"] == "product":
             # Only derive relative paths from the draft assets verified by _gallery.
             products.append(dict(ref, file=os.path.relpath(ref["file"], root)))
+        elif ref["kind"] == "headshot":
+            headshots.append({"name": ref["name"], "file": ref["file"], "sha256": ref["sha256"]})
         else:
             main.append(ref)
     _write_json(root / "gallery.json", {"references": main})
     if products:
         _write_json(root / "product-gallery.json", {"references": products})
+    if headshots:
+        _write_json(root / "rep-headshots.json", {"headshots": headshots})
 
 
 @app.post("/api/system/pick-folder")
@@ -523,14 +531,19 @@ def _check_sponsors(excluded, folder, primary):
         raise HTTPException(400, "Cannot assign or export photos to a sponsor that opted out.")
 
 
+def _review_stack(row):
+    # Every flagged package needs its own decision, even within a burst.
+    return None if row.get("product_warning") else row.get("review_stack_id")
+
+
 def _counts(rows, overrides):
     tiers, stacks = Counter(), Counter()
     for pid, row in rows.items():
         override = overrides.get(pid)
         tier = _effective_tier(row, override)
         tiers[tier] += 1
-        if tier == "needs_review" and row.get("review_stack_id"):
-            stacks[row["review_stack_id"]] += 1
+        if tier == "needs_review" and (stack := _review_stack(row)):
+            stacks[stack] += 1
         if override and override["decision"] == "approved":
             tiers["approved"] += 1
     counts = {tier: tiers[tier] for tier in (*TIERS, "approved")}
@@ -545,16 +558,24 @@ def _photo_item(run_id, row, override):
     folder, sponsors = _effective_labels(row, override)
     query = urlencode(dict(run_id=run_id, photo_id=pid))
     optional = ("stage1_rank", "crop_source", "route", "folder", "evidence", "confidence",
-                "meta_prob", "meta_source", "rep_face_sim", "vgr_candidate", "review_stack_id",
-                "review_stack_representative")
+                "meta_prob", "meta_source", "rep_face_sim", "vgr_candidate", "product_warning", "also_check")
     flags = ("corroborated", "exemplar_promoted", "override_used", "host_guard_triggered",
              "off_list_rejected", "vgr_used", "escalated")
     anchors = row.get("rep_face_anchors")
+    scores = row.get("primary_scores") or {}
+    check = row.get("review_evidence") or {}
+    product_z = row.get("product_match_z")
+    if product_z is None and check.get("reason") == "verified_product":
+        product_z = check.get("z_score")
     return {
         **{k: row.get(k) for k in optional}, **{k: bool(row.get(k)) for k in flags},
         "id": pid, "file": str(path or row["file"]), "file_exists": path is not None,
         "filename": Path(row["file"]).name, "tier": row["tier"],
         "primary_sponsors": row.get("primary_sponsors") or [],
+        "review_stack_id": _review_stack(row),
+        "review_stack_representative": row.get("review_stack_representative") if _review_stack(row) else None,
+        "primary_scores": {s: scores[s] for s in sponsors if s in scores},
+        "product_match_z": product_z,
         "secondary_sponsors": row.get("secondary_sponsors") or [],
         # Older manifests contain only a count, not anchor identifiers.
         "rep_face_anchors": anchors if isinstance(anchors, list) else None,
@@ -633,8 +654,9 @@ def _sponsor_coverage(data, rows, overrides):
         counts[name] = Counter()
     for pid, row in rows.items():
         override = overrides.get(pid)
-        folder, _ = _effective_labels(row, override)
-        counts[folder][_effective_tier(row, override)] += 1
+        folder, primary = _effective_labels(row, override)
+        for name in stage2.sponsor_folders(dict(row, folder=folder, primary_sponsors=primary)):
+            counts[name][_effective_tier(row, override)] += 1
 
     coverage = []
     for sponsor, tiers in counts.items():
@@ -731,7 +753,7 @@ def export_run(run_id: str, request: Export):
         if override and override.get("folder"):
             entry["route"] = "every_sponsor" if folder == "Every sponsor" else "sponsor"
         merged[tier].append(entry)
-    merged["folder_counts"] = {t: dict(Counter(r["folder"] for r in merged[t])) for t in TIERS[:2]}
+    merged["folder_counts"] = {t: stage2.folder_counts(merged[t]) for t in TIERS[:2]}
     merged["needs_review_unique_stacks"] = len({r.get("review_stack_id") or r["id"]
                                                 for r in merged["needs_review"]})
     mode = request.link_mode
@@ -1025,13 +1047,21 @@ def _pipeline_argv(run, album, model, preset, references, enable_rep_face_rescue
         argv += ["--product-gallery", str(run.root / "product-gallery.json")]
     if _adapter_available():
         argv += ["--lora-adapter", str(ADAPTER), "--lora-alpha", "0.5"]
-    if preset == "high_recall":
+    has_headshots = any(ref["kind"] == "headshot" for ref in references)
+    match_reps = enable_rep_face_rescue or has_headshots
+    if preset == "balanced":
+        # Protect the first 17% within the normal 52% ceiling. Keep later evidence, rescues and Stage 3 bursts.
+        argv += ["--prioritize-ready", "--ready-head-percent", "17", "--sponsor-yield",
+                 "--recheck-deferred"]
+    elif preset == "high_recall":
         argv += ["--review-fraction", "0.5", "--shortlist-fraction", "0.65"]
         if qwen9b := _qwen9b_snapshot():
             argv += ["--escalation-model", str(qwen9b), "--escalation-budget-seconds", "1800"]
     elif preset == "fast_named":
         argv.append("--named-only")
-    if enable_rep_face_rescue:
+    if has_headshots:
+        argv += ["--rep-headshots", str(run.root / "rep-headshots.json")]
+    if match_reps:
         argv.append("--enable-rep-face-rescue")
     return argv
 

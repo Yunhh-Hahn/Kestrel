@@ -150,9 +150,24 @@ def normalize_target_json(obj, resolve):
     }
 
 
+def is_generic_fallback_evidence(text):
+    """Return True if evidence text is empty or a generic boilerplate fallback."""
+    s = str(text or '').strip()
+    if not s:
+        return True
+    return s.startswith((
+        'Visible sponsor branding supports ',
+        'No listed sponsor branding',
+        'Prior reviewed negative retained',
+    ))
+
+
 def load_ground_truth_by_id(labels_path, cctx):
-    """Load 2024/2025/2026 ground truth into unified {id: {route, primary, evidence}} map."""
+    """Load 2024/2025/2026 ground truth into unified {id: {route, primary, evidence, uninspected_migrated}} map."""
     resolve = make_resolver(cctx)
+    ignored = {'', 'dev', 'shadysalley', 'microsoft'}
+    def _canon_ignore(s):
+        return re.sub(r'[^a-z0-9]', '', str(s or '').lower())
     p = Path(labels_path)
     out = {}
     if p.is_dir():
@@ -161,59 +176,80 @@ def load_ground_truth_by_id(labels_path, cctx):
             pid = rec.get('id') or f.stem
             matches = []
             ev_parts = []
-            for m in rec.get('matches') or []:
+            for m in (rec.get('matches') or []) + (rec.get('other_exhibitors') or []):
                 nm = m.get('name') if isinstance(m, dict) else m
+                if _canon_ignore(nm) in ignored:
+                    continue
                 r = resolve(nm)
                 if r and r not in matches:
                     matches.append(r)
                 if isinstance(m, dict) and m.get('evidence'):
                     ev_parts.append(str(m['evidence']).strip())
             shared = bool(rec.get('shared_event_branding'))
-            focus = str(rec.get('focus_summary') or '').strip()
+            raw_focus = str(rec.get('focus_summary') or '').strip()
+            focus = '' if raw_focus.startswith('Prior reviewed negative retained') else raw_focus
             shared_ev = str(rec.get('shared_branding_evidence') or '').strip()
+            uninspected_migrated = bool(rec.get('source_review_context') and not matches and not shared)
             if matches:
                 route = 'sponsor'
-                ev = ev_parts[0] if ev_parts else (focus or f"Visible branding for {', '.join(matches)}.")
+                ev = ev_parts[0] if ev_parts else focus
             elif shared:
                 route = 'every_sponsor'
-                ev = shared_ev or focus or 'Shared multi-sponsor event merchandise or sponsor grid is visible.'
+                ev = shared_ev or focus
             else:
                 route = 'none'
-                ev = focus or 'No listed sponsor branding is visibly supported in this photo.'
+                ev = focus
             out[pid] = {
                 'route': route,
                 'primary_sponsors': matches[:3],
-                'evidence': normalize_ascii_quotes(ev),
+                'evidence': normalize_ascii_quotes(ev) if ev else '',
+                'uninspected_migrated': uninspected_migrated,
             }
         return out
 
     data = read_json(p)
     for rec in data.get('images', []):
         pid = rec['id']
+        if 'discovery_relevant' in rec:
+            if rec.get('discovery_relevant'):
+                raw_comps = rec.get(
+                    'discovery_companies',
+                    rec.get('routes', (rec.get('supported_companies') or []) + ([rec['other_exhibitor']] if rec.get('other_exhibitor') else [])),
+                )
+            else:
+                raw_comps = []
+        else:
+            raw_comps = list(rec.get('supported_companies') or []) + list(rec.get('other_exhibitors') or [])
         comps = []
-        for nm in rec.get('supported_companies') or []:
-            r = resolve(nm)
+        for nm in raw_comps or []:
+            nm_str = nm.get('name', '') if isinstance(nm, dict) else nm
+            if _canon_ignore(nm_str) in ignored:
+                continue
+            r = resolve(nm_str)
             if r and r not in comps:
                 comps.append(r)
         shared_only = bool(rec.get('shared_merchandise_only'))
         notes = str(rec.get('notes') or rec.get('focus_summary') or '').strip()
+        if notes.startswith('Prior reviewed negative retained'):
+            notes = ''
         if not notes and isinstance(rec.get('inspection'), dict):
             readable = rec['inspection'].get('readable_text') or []
             if readable:
                 notes = f"Visible text/branding: {', '.join(str(x) for x in readable[:4])}."
         if comps:
             route = 'sponsor'
-            ev = notes or f"Visible sponsor branding supports {', '.join(comps)}."
+            ev = notes
         elif shared_only:
             route = 'every_sponsor'
-            ev = notes or 'Shared multi-sponsor event merchandise or sponsor grid is visible.'
+            ev = notes
         else:
             route = 'none'
-            ev = notes or 'No listed sponsor branding is visibly supported in this photo.'
+            ev = notes
         out[pid] = {
             'route': route,
             'primary_sponsors': comps[:3],
-            'evidence': normalize_ascii_quotes(ev),
+            'evidence': normalize_ascii_quotes(ev) if ev else '',
+            'uninspected_migrated': False,
         }
     return out
 
@@ -241,6 +277,7 @@ def build_orpo_v3_dataset(
     train_years=(2025, 2026),
     holdout_year=2024,
     teacher_index_path=DEFAULT_TEACHER_INDEX,
+    extra_student_raw_paths=None,
     max_fp_to_none=140,
     max_fn_to_pos=140,
     max_wrong_sponsor=60,
@@ -251,13 +288,16 @@ def build_orpo_v3_dataset(
     rng = random.Random(seed)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    extra_student_raw_paths = extra_student_raw_paths or {}
 
-    # Load holdout IDs strictly for zero-leakage verification
-    holdout_ids = set()
+    # Load holdout IDs strictly for zero-leakage verification (fail closed)
     holdout_cfg = DEFAULT_SOURCES.get(holdout_year)
-    if holdout_cfg and holdout_cfg['labels_path'].exists():
-        h_ctx = compact_context(read_json(holdout_cfg['context_path']))
-        holdout_ids = set(load_ground_truth_by_id(holdout_cfg['labels_path'], h_ctx).keys())
+    if not holdout_cfg or not holdout_cfg['labels_path'].exists():
+        raise RuntimeError(f'Missing holdout labels for year {holdout_year}')
+    h_ctx = compact_context(read_json(holdout_cfg['context_path']))
+    holdout_ids = set(load_ground_truth_by_id(holdout_cfg['labels_path'], h_ctx).keys())
+    if not holdout_ids:
+        raise RuntimeError(f'Loaded empty holdout ID set for year {holdout_year}')
 
     # Load optional gpt-6.2-astra teacher labels (2025 + 2026 only)
     teacher_by_yr_id = {}
@@ -292,6 +332,8 @@ def build_orpo_v3_dataset(
         gt_map = load_ground_truth_by_id(cfg['labels_path'], cctx)
         base_map = _load_raw_2a(cfg['base_raw_path'])
         v2_map = _load_raw_2a(cfg['orpo_v2_raw_path']) if cfg.get('orpo_v2_raw_path') else {}
+        stud_path = extra_student_raw_paths.get(yr)
+        stud_map = _load_raw_2a(stud_path) if stud_path and Path(stud_path).is_file() else {}
         pkt_by_id = {p['id']: p for p in built['shortlist_packets']}
 
         for pid, pkt in pkt_by_id.items():
@@ -305,6 +347,8 @@ def build_orpo_v3_dataset(
             base_norm = normalize_target_json(base_pred, resolve)
             v2_pred = v2_map.get(pid)
             v2_norm = normalize_target_json(v2_pred, resolve) if v2_pred else None
+            stud_pred = stud_map.get(pid)
+            stud_norm = normalize_target_json(stud_pred, resolve) if stud_pred else None
             trec = teacher_by_yr_id.get((yr, pid))
 
             def _make_record(category, chosen_obj, rejected_obj, source_tag):
@@ -336,8 +380,15 @@ def build_orpo_v3_dataset(
                         seen_photo_keys.add((yr, pid))
                         continue
 
+            gt_key = (gt['route'], tuple(sorted(gt['primary_sponsors'])))
+            gt_ev = gt['evidence']
+            if is_generic_fallback_evidence(gt_ev):
+                for cand in (v2_norm, base_norm):
+                    if cand is not None and _route_sponsor_key(cand) == gt_key and not is_generic_fallback_evidence(cand.get('evidence')):
+                        gt_ev = cand['evidence']
+                        break
             gt_target = normalize_target_json({
-                'evidence': gt['evidence'],
+                'evidence': gt_ev,
                 'route': gt['route'],
                 'primary_sponsors': gt['primary_sponsors'],
                 'secondary_sponsors': [],
@@ -347,10 +398,13 @@ def build_orpo_v3_dataset(
             gt_key = _route_sponsor_key(gt_target)
             base_key = _route_sponsor_key(base_norm)
 
-            # 2) Ground-truth disagreements against base 4B (or ORPO v2 regressions)
+            # 2) Ground-truth disagreements (prefer on-policy student mistake > base 4B > ORPO v2)
             wrong_pred = None
             wrong_src = None
-            if base_key != gt_key:
+            if stud_norm is not None and _route_sponsor_key(stud_norm) != gt_key:
+                wrong_pred = stud_norm
+                wrong_src = 'gt_vs_student_2b'
+            elif base_key != gt_key:
                 wrong_pred = base_norm
                 wrong_src = 'gt_vs_base4b'
             elif v2_norm is not None and _route_sponsor_key(v2_norm) != gt_key:
@@ -359,6 +413,8 @@ def build_orpo_v3_dataset(
 
             if wrong_pred is not None:
                 if gt_target['route'] == 'none' and wrong_pred['route'] != 'none':
+                    if gt.get('uninspected_migrated'):
+                        continue
                     rec = _make_record('fp_to_none', gt_target, wrong_pred, wrong_src)
                     if rec:
                         buckets['fp_to_none'].append(rec)
@@ -382,7 +438,7 @@ def build_orpo_v3_dataset(
                     'secondary_sponsors': [],
                     'confidence': 'medium',
                 }
-                chosen_pos = base_norm if base_norm['confidence'] == 'high' else gt_target
+                chosen_pos = base_norm if (base_norm['confidence'] == 'high' and not is_generic_fallback_evidence(base_norm.get('evidence'))) else gt_target
                 rec = _make_record('pos_anchor', chosen_pos, synth_neg, 'pos_anchor_vs_synth_none')
                 if rec:
                     buckets['pos_anchor'].append(rec)

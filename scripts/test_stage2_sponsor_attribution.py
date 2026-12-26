@@ -148,6 +148,31 @@ class TestStage2SponsorAttribution(unittest.TestCase):
         dec = s2.apply_guardrails(None, pkt, SAMPLE_CTX)
         self.assertEqual(dec['tier'], 'invalid')
 
+    def test_meta_routing_keeps_equal_primaries_separate_from_every_sponsor(self):
+        from stage3_unified_router import route_and_fuse_album
+
+        ctx = dict(SAMPLE_CTX, sponsors=['Alpha', 'Beta'], product_mappings={})
+        base = dict(crop_source='none', ocr_lines=[], ocr_hits=[], product_hits=[], shared_hits=[],
+                    visual_top5=[], safety_floor=dict(eligible=False, sponsors=[]), family_counts={})
+        packets = [dict(base, id=i, file=i + '.jpg', stage1_rank=k)
+                   for k, i in enumerate(('pair', 'shared'), 1)]
+        raw = {'pair': dict(parsed=dict(evidence='Two prominent booths for Alpha and Beta.',
+                                        route='sponsor', primary_sponsors=['Alpha', 'Beta'],
+                                        secondary_sponsors=[], confidence='high')),
+               'shared': dict(parsed=dict(evidence='Event shirt with a grid of sponsor logos.',
+                                          route='every_sponsor', primary_sponsors=[],
+                                          secondary_sponsors=[], confidence='high'))}
+        m, _ = route_and_fuse_album(schema_version='test', album_size=2, packets=packets, deferred_list=[],
+                                    raw_by_id=raw, vgr_by_id={}, esc_by_id={}, verify_by_id={}, cctx=ctx,
+                                    fusion_mode='meta', enable_exemplar_promotion=False,
+                                    enable_rep_face_fusion=False)
+        active = {r['id']: r for r in m['needs_review'] + m['auto_attributed']}
+        pair = active['pair']
+        self.assertEqual(pair['primary_scores']['Alpha'], pair['primary_scores']['Beta'])
+        self.assertCountEqual(s2.sponsor_folders(pair), ['Alpha', 'Beta'])
+        self.assertEqual(s2.sponsor_folders(active['shared']), ['Every sponsor'])
+        self.assertEqual(s2.folder_counts(active.values()), {'Alpha': 1, 'Beta': 1, 'Every sponsor': 1})
+
     def test_symlink_export_creates_no_copies(self):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
@@ -604,6 +629,38 @@ class TestStage2SponsorAttribution(unittest.TestCase):
         # rep_amd survives (only 1 noisy review row); org_face is excluded (2 distinct review rows)!
         self.assertEqual(len(bank2['AMD']), 1)
         self.assertGreater(float(bank2['AMD'][0]['centroid'] @ rep_amd), 0.95)
+
+    def test_rep_face_bank_collapses_burst_and_duplicate_anchors(self):
+        import numpy as np
+        import rep_face_rescue as rfr
+
+        def unit(v):
+            a = np.array(v, dtype=np.float32)
+            return a / np.linalg.norm(a)
+
+        face = unit([1, 0, 0, 0])
+        auto_rows = [{'id': f'a{i}', 'route': 'sponsor', 'primary_sponsors': ['RBC']} for i in range(4)]
+        embs = {f'a{i}': np.stack([face]) for i in range(4)}
+        # 4 photos taken 3s apart on the same camera (global cosine 0.99) collapse to 1 capture -> rejected at min_distinct=2.
+        burst_meta = {
+            f'a{i}': ((100.0 + i * 3.0, 'CAM|1|'), unit([1, 0]))
+            for i in range(4)
+        }
+        self.assertEqual(
+            rfr.build_rep_face_bank(auto_rows, embs, min_anchor_appearances=3, anchor_meta_by_id=burst_meta),
+            {},
+        )
+        # 2 near-duplicates (cosine 0.96) + 2 distinct captures from a second scene -> 2 distinct captures -> accepted at min_distinct=2.
+        two_scene_meta = {
+            'a0': ((100.0, 'CAM|1|'), unit([1, 0, 0])),
+            'a1': ((200.0, 'CAM|1|'), unit([0.96, 0.28, 0])),  # cos=0.96 >= 0.90 -> collapses with a0
+            'a2': ((400.0, 'CAM|1|'), unit([0, 1, 0])),
+            'a3': ((403.0, 'CAM|1|'), unit([0, 0.99, 0.14])),  # <=15s burst with a2
+        }
+        bank = rfr.build_rep_face_bank(auto_rows, embs, min_anchor_appearances=3, anchor_meta_by_id=two_scene_meta)
+        self.assertIn('RBC', bank)
+        self.assertEqual(bank['RBC'][0]['anchor_count'], 4)
+        self.assertEqual(bank['RBC'][0]['distinct_anchor_count'], 2)
 
     def test_stage3_meta_fusion_classifier_and_hard_invariants(self):
         import numpy as np

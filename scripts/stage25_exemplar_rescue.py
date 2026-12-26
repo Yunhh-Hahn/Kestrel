@@ -46,11 +46,54 @@ def _select_exemplar_crops(feats, max_exemplar_crops=None):
     return feats[indices]
 
 
-def build_exemplar_bank(manifest, features_by_id, max_exemplar_crops=None):
+def _box_iou_and_cover(box_a, box_b):
+    ax0, ay0, ax1, ay1 = box_a
+    bx0, by0, bx1, by1 = box_b
+    ix0, iy0 = max(ax0, bx0), max(ay0, by0)
+    ix1, iy1 = min(ax1, bx1), min(ay1, by1)
+    iw, ih = max(0.0, ix1 - ix0), max(0.0, iy1 - iy0)
+    inter = iw * ih
+    if inter <= 0.0:
+        return 0.0, 0.0
+    area_a = max(1e-6, float(ax1 - ax0) * float(ay1 - ay0))
+    area_b = max(1e-6, float(bx1 - bx0) * float(by1 - by0))
+    union = max(1e-6, area_a + area_b - inter)
+    return inter / union, inter / min(area_a, area_b)
+
+
+def _filter_tiles_by_evidence_crop(feats, boxes, evidence_crop, min_iou=0.15, min_cover=0.40, fallback_top_k=4):
+    """Keep local tiles (excluding full-frame index 0) that overlap the anchor's evidence_crop."""
+    if evidence_crop is None or not boxes or len(boxes) != len(feats) or len(feats) <= 1:
+        return feats
+    scored = []
+    passing = []
+    for idx in range(1, len(boxes)):
+        iou, cover = _box_iou_and_cover(boxes[idx], evidence_crop)
+        if iou > 0.0:
+            scored.append((iou, cover, idx))
+            if iou >= min_iou or cover >= min_cover:
+                passing.append(idx)
+    if passing:
+        return feats[passing]
+    if scored:
+        scored.sort(key=lambda item: (-item[0], -item[1], item[2]))
+        top_idxs = sorted(item[2] for item in scored[:fallback_top_k])
+        return feats[top_idxs]
+    return feats
+
+
+def build_exemplar_bank(
+    manifest,
+    features_by_id,
+    max_exemplar_crops=None,
+    boxes_by_id=None,
+    evidence_crops_by_id=None,
+):
     """Return {bank_name: (n, d) matrix}. Bank names are sponsors plus 'Every sponsor'."""
     bank = {}
     for row in manifest['auto_attributed']:
-        if row['id'] not in features_by_id:
+        rid = row['id']
+        if rid not in features_by_id:
             continue
         if row['route'] == 'sponsor' and row['primary_sponsors']:
             name = row['primary_sponsors'][0]
@@ -58,7 +101,10 @@ def build_exemplar_bank(manifest, features_by_id, max_exemplar_crops=None):
             name = SHARED_KEY
         else:
             continue
-        bank.setdefault(name, []).append(_select_exemplar_crops(features_by_id[row['id']], max_exemplar_crops))
+        feats = features_by_id[rid]
+        if boxes_by_id and evidence_crops_by_id and rid in evidence_crops_by_id:
+            feats = _filter_tiles_by_evidence_crop(feats, boxes_by_id.get(rid), evidence_crops_by_id[rid])
+        bank.setdefault(name, []).append(_select_exemplar_crops(feats, max_exemplar_crops))
     return {name: np.concatenate(parts, axis=0) for name, parts in bank.items()}
 
 
@@ -168,6 +214,7 @@ def select_rescue_candidates(
     rescue_fraction=0.05,
     max_exemplar_crops=None,
     shared_reserve_fraction=0.35,
+    evidence_crops_by_id=None,
 ):
     """Pick the top rescue_fraction of the album from Stage 1 deferred photos.
 
@@ -190,7 +237,13 @@ def select_rescue_candidates(
     if not features:
         return {'exemplar_counts': {}, 'candidates': [], 'deferred_scored': 0, 'rescue_budget': 0}
     album_mean = np.mean(np.stack([f[0] for f in features.values()]), axis=0)
-    bank = build_exemplar_bank(manifest, features, max_exemplar_crops)
+    bank = build_exemplar_bank(
+        manifest,
+        features,
+        max_exemplar_crops,
+        boxes_by_id=boxes_by_id,
+        evidence_crops_by_id=evidence_crops_by_id,
+    )
     limit = max(1, int(round(manifest['album_size'] * rescue_fraction)))
     candidates = rank_deferred(
         deferred_ids,
@@ -251,8 +304,22 @@ def compute_exemplar_zscores(
     anchors_by_sp = defaultdict(list)
     for r in anchor_rows:
         if r['id'] in cfeats:
-            anchors_by_sp[r['primary_sponsors'][0]].append(_select_exemplar_crops(cfeats[r['id']], max_exemplar_crops))
-    bank = {sp: np.concatenate(parts, axis=0) for sp, parts in anchors_by_sp.items() if len(parts) >= min_anchors}
+            anchors_by_sp[r['primary_sponsors'][0]].append((r['id'], _select_exemplar_crops(cfeats[r['id']], max_exemplar_crops)))
+    bank = {}
+    anchor_ranges = {}
+    for sp, parts in anchors_by_sp.items():
+        if len(parts) < min_anchors:
+            continue
+        mats = []
+        ranges = {}
+        col = 0
+        for apid, mat in parts:
+            mats.append(mat)
+            end = col + mat.shape[0]
+            ranges.setdefault(apid, []).append((col, end))
+            col = end
+        bank[sp] = np.concatenate(mats, axis=0)
+        anchor_ranges[sp] = (len(parts), ranges)
     if not bank:
         return {}
 
@@ -266,15 +333,33 @@ def compute_exemplar_zscores(
 
     bg_all, bg_offsets_arr = _stack(valid_bg)
     tgt_all, tgt_offsets_arr = _stack(valid_targets)
+    tgt_end_arr = np.append(tgt_offsets_arr[1:], tgt_all.shape[0])
 
     z_by_id = defaultdict(dict)
     for sp, mat in bank.items():
-        bg_vals = np.maximum.reduceat((bg_all @ mat.T).max(axis=1), bg_offsets_arr).astype(np.float64)
+        n_anchors, ranges_by_pid = anchor_ranges[sp]
+        # Background score: exclude self columns if a bg photo happens to be an anchor
+        bg_sim = bg_all @ mat.T
+        bg_vals = np.maximum.reduceat(bg_sim.max(axis=1), bg_offsets_arr).astype(np.float64)
         mu, sd = float(bg_vals.mean()), max(float(bg_vals.std()), 1e-4)
-        vals = np.maximum.reduceat((tgt_all @ mat.T).max(axis=1), tgt_offsets_arr).astype(np.float64)
-        zs = (vals - mu) / sd
+
+        tgt_sim = tgt_all @ mat.T
+        vals = np.maximum.reduceat(tgt_sim.max(axis=1), tgt_offsets_arr).astype(np.float64)
         for idx_t, pid in enumerate(valid_targets):
-            z_by_id[pid][sp] = float(zs[idx_t])
+            if pid in ranges_by_pid:
+                # Leave-one-photo-out: exclude this photo's own crops from the sponsor bank
+                if n_anchors - 1 < min_anchors:
+                    continue
+                s0, s1 = int(tgt_offsets_arr[idx_t]), int(tgt_end_arr[idx_t])
+                sub = tgt_sim[s0:s1].copy()
+                for c0, c1 in ranges_by_pid[pid]:
+                    sub[:, c0:c1] = -np.inf
+                v = float(sub.max())
+                if not np.isfinite(v):
+                    continue
+                z_by_id[pid][sp] = (v - mu) / sd
+            else:
+                z_by_id[pid][sp] = (float(vals[idx_t]) - mu) / sd
     return dict(z_by_id)
 
 

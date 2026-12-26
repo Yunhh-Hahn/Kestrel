@@ -1,4 +1,5 @@
 # Python 3.12 on Apple Silicon. Versions match the tested .venv.
+coremltools==9.0; sys_platform == "darwin"
 huggingface_hub==2.3.0
 insightface==2.1
 mlx==0.32.4

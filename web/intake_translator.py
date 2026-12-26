@@ -112,8 +112,8 @@ def process_logo_upload(file_bytes: bytes, filename: str, dest_dir: Path, kind: 
     """Normalize an upload below a draft. Preserve the source hash for album exclusion."""
     filename = Path(filename.replace("\\", "/")).name
     suffix = Path(filename).suffix.lower()
-    if kind not in {"logo", "product", "booth"} or suffix not in {".png", ".jpg", ".jpeg", ".webp", ".svg"}:
-        raise ValueError("Use a PNG, JPEG, WebP or SVG logo, product or booth reference.")
+    if kind not in {"logo", "product", "booth", "headshot"} or suffix not in {".png", ".jpg", ".jpeg", ".webp", ".svg"}:
+        raise ValueError("Use a PNG, JPEG, WebP or SVG logo, product, booth or headshot reference.")
     try:
         data = _rasterize(file_bytes) if suffix == ".svg" else file_bytes
         with Image.open(BytesIO(data), formats=["PNG", "JPEG", "WEBP"]) as image:
@@ -210,6 +210,11 @@ def lint_intake(album_dir: str | Path, context: dict, references: list[dict],
         unit = "image" if len(products) == 1 else "images"
         report("info", "product_references",
                f"Product and food reference matching is enabled for {len(products)} {unit}.")
+    headshots = [r for r in references if r.get("kind") == "headshot" and r.get("name", "").strip()]
+    if headshots:
+        unit = "image" if len(headshots) == 1 else "images"
+        report("info", "headshot_references",
+               f"Rep/speaker headshot matching is enabled for {len(headshots)} {unit}; face-only matches stay in Needs review.")
 
     def tokens(name):
         return set(re.findall(r"[^\W_]{3,}", name.casefold()))
@@ -233,7 +238,8 @@ def lint_intake(album_dir: str | Path, context: dict, references: list[dict],
         report("info", "missing_logos", "No reference uploaded for " + ", ".join(missing),
                "Covered by OCR, VLM context, and e-means rescue only.")
     low_power = bool(detect_low_power_mode())
-    rates = {"balanced": 2.2, "high_recall": 3.3 if qwen9b_available else 2.8, "fast_named": 2.0}
+    # Plan for an hour on the tested Mac. The 17% cold runs took 29–56 min/1k before final checks.
+    rates = {"balanced": 1.0, "high_recall": 3.3 if qwen9b_available else 2.8, "fast_named": 2.0}
     if low_power:
         rates = {name: rate * 2.5 for name, rate in rates.items()}
         report("warning", "low_power_mode", "Low Power Mode slows local inference.",

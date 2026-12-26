@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import time
 import numpy as np
-from logo_score_ranker import (ENCODER,CROP_SETTINGS,load_model,pool_logo_scores,
+from logo_score_ranker import (ENCODER,SUPPORTED_CROP_SETTINGS,load_model,pool_logo_scores,
                                make_features,score,additional_candidates,content_sha256)
 from reference_retrieval import digest,save_json,crop_boxes
 from ocr_reference_candidates import normalized
@@ -85,8 +85,9 @@ def run_stage(report,rankings,context,folder,config):
     from shared_reference_advisory import features as load_features
     started=time.perf_counter();folder=Path(folder);canonical=canonicalizer(context)
     signature={k:rankings.get(k)for k in ENCODER}
-    if signature!=ENCODER or rankings.get('crop_settings')!=CROP_SETTINGS:
-        raise ValueError('Logo-score stage needs the pinned full-crop feature contract.')
+    crop_settings=rankings.get('crop_settings')
+    if signature!=ENCODER or crop_settings not in SUPPORTED_CROP_SETTINGS:
+        raise ValueError('Logo-score stage needs the pinned encoder and supported crop settings.')
     if context.get('disabled_reference_sha256'):
         raise ValueError('Logo scoring does not support a masked reference gallery. Use a new unmasked gallery.')
     refs=[r for r in rankings['references']if r['kind']=='logo'];displays={};refowners=[]
@@ -105,7 +106,7 @@ def run_stage(report,rankings,context,folder,config):
     for name,sha in config['helpers'].items():assets[str(Path(__file__).with_name(name))]=sha
     binding=dict(configuration=config,context_sha256=content_sha256(context),source_hashes=assets,
         reference_identities=[{k:r.get(k)for k in ['name','kind','sha256','source_id','embedding_file']}for r in refs],
-        owners=owners,bank_ids=bank,baseline_sha256=content_sha256(report['images']),encoder=signature,crop_settings=CROP_SETTINGS)
+        owners=owners,bank_ids=bank,baseline_sha256=content_sha256(report['images']),encoder=signature,crop_settings=crop_settings)
     if any(digest(path)!=sha for path,sha in assets.items()):raise ValueError('Logo-score source changed during setup.')
     folder.mkdir(parents=True,exist_ok=True);bound=folder/'binding.json'
     if bound.exists()and json.loads(bound.read_text())!=binding:raise ValueError('Logo-score binding changed. Use a new output.')
@@ -130,14 +131,14 @@ def run_stage(report,rankings,context,folder,config):
             vectors=np.stack(vectors);order=[refowners.index(o)for o in owners];raw=[];margin=[]
             for row in rows:
                 values,_=load_features(row,runtime)
-                if values.dtype!=np.float32 or row['boxes']!=[list(b)for b in crop_boxes(row['width'],row['height'],scales=(.5,.25),overlap=.25)]:
+                if values.dtype!=np.float32 or row['boxes']!=[list(b)for b in crop_boxes(row['width'],row['height'],**crop_settings)]:
                     raise ValueError('Logo-score target feature dtype or crop boxes differ.')
                 a,b=pool_logo_scores((values@vectors.T)[:,order]);raw.append(a);margin.append(b)
             raw=np.asarray(raw,dtype=np.float64);margin=np.asarray(margin,dtype=np.float64);index={i:j for j,i in enumerate(ids)};bank_raw=raw[[index[i]for i in bank]]
             if (bank_raw.std(axis=0,ddof=0)<=1e-8).any():
                 status='skipped';reason='Logo-score bank contains a constant or near-constant owner column.'
             else:
-                feature_array=make_features(raw,margin,bank_raw);scores=score(feature_array,load_model(config['model_path']),encoder=signature,crop_settings=CROP_SETTINGS)
+                feature_array=make_features(raw,margin,bank_raw);scores=score(feature_array,load_model(config['model_path']),encoder=signature,crop_settings=crop_settings)
                 selected=additional_candidates(ids,owners,scores,baseline,skip,assignment_budget=config['assignment_budget'],new_photo_budget=config['new_photo_budget'])['added_pairs']
         result=dict(status=status,reason=reason,selected=selected,displays=displays,bank_ids=bank,owners=owners,skipped_photo_ids=sorted(skip))
         # No uninitialized numerical values are saved when the stage is skipped.

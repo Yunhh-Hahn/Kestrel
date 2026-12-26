@@ -6,6 +6,21 @@ import ImageIO
 // (`ocr DIRECTORY [options]`) and persistent JSON-lines daemon mode
 // (`ocr --daemon [options]`) with native CGImageSource thumbnail decode.
 let rawArgs = Array(CommandLine.arguments.dropFirst())
+if rawArgs.first == "--help" || rawArgs.first == "-h" {
+    print("""
+    usage: ocr DIRECTORY [options] | ocr --daemon [options]
+      --daemon                Read JSON lines with a file path and optional max_edge.
+      --upright-first         Try 0° first, adding 90°, 180°, 270° for sparse,
+                              uncertain or sideways text. Outputs a rotations array.
+      --max-edge N            Thumbnail long edge (default 2400, range 256...8192).
+      --tiles                 Also recognize four overlapping regions.
+      --candidate-count N     Keep 1...10 alternatives per observation (default 1).
+      --language-correction   Enable Vision language correction.
+      --custom-word WORD      Repeatable, requires --language-correction.
+    By default the daemon runs all four rotations and DIRECTORY reads each file as supplied.
+    """)
+    exit(0)
+}
 guard !rawArgs.isEmpty else {
     fatalError("usage: ocr DIRECTORY [options] | ocr --daemon [options]")
 }
@@ -14,6 +29,7 @@ let daemonMode = rawArgs.first == "--daemon"
 let directory: URL? = daemonMode ? nil : URL(fileURLWithPath: rawArgs[0]).standardizedFileURL
 let arguments = Array(rawArgs.dropFirst())
 let tiled = arguments.contains("--tiles")
+let uprightFirst = arguments.contains("--upright-first")
 let languageCorrection = arguments.contains("--language-correction")
 var candidateCount = 1
 var maxEdge = 2400
@@ -21,7 +37,7 @@ var customWords = [String]()
 var optionIndex = 0
 while optionIndex < arguments.count {
     switch arguments[optionIndex] {
-    case "--tiles", "--language-correction":
+    case "--tiles", "--language-correction", "--upright-first":
         optionIndex += 1
     case "--max-edge":
         guard optionIndex + 1 < arguments.count,
@@ -98,14 +114,32 @@ func recognize(image: CGImage, orientation: CGImagePropertyOrientation, request:
     return rows
 }
 
+func needsRotations(_ rows: [[String: Any]], width: Int, height: Int) -> Bool {
+    // Require two confident lines with at least three letters or digits each.
+    // A tall text box suggests sideways lettering even among good horizontal lines.
+    // Vision normalizes each axis separately, so compare dimensions in pixels.
+    var usable = 0
+    for row in rows {
+        if let box = row["box_in_region"] as? [CGFloat],
+           box[3] * CGFloat(height) > 1.5 * box[2] * CGFloat(width) {
+            return true
+        }
+        if let confidence = row["confidence"] as? Float, confidence >= 0.6,
+           let text = row["text"] as? String,
+           text.filter({ $0.isLetter || $0.isNumber }).count >= 3 {
+            usable += 1
+        }
+    }
+    return usable < 2
+}
+
 func emitJSON(_ obj: [String: Any]) {
     let data = try! JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
     print(String(data: data, encoding: .utf8)!)
     fflush(stdout)
 }
 
-if daemonMode {
-    emitJSON(["daemon_ready": true])
+func recognizeFile(_ url: URL, maxEdge: Int, start: Date) throws -> [String: Any] {
     let rotationSpecs: [(Int, CGImagePropertyOrientation)] = [
         (0, .up),
         (90, .right),
@@ -113,6 +147,64 @@ if daemonMode {
         (270, .left),
     ]
     let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+        throw NSError(domain: "SurgeOCR", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot open image source"])
+    }
+    let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+    let rawW = (props?[kCGImagePropertyPixelWidth] as? Int) ?? 0
+    let rawH = (props?[kCGImagePropertyPixelHeight] as? Int) ?? 0
+    let orientRaw = (props?[kCGImagePropertyOrientation] as? UInt32) ?? 1
+    let swapsAxes = (5...8).contains(orientRaw)
+    let origW = swapsAxes ? rawH : rawW
+    let origH = swapsAxes ? rawW : rawH
+
+    // Decode & downscale directly with EXIF transform applied (never upscales)
+    let longEdge = max(origW, origH)
+    let thumbOpts: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceThumbnailMaxPixelSize: (longEdge > 0 ? min(maxEdge, longEdge) : maxEdge),
+    ]
+    guard let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) else {
+        throw NSError(domain: "SurgeOCR", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot decode thumbnail"])
+    }
+    let tw = thumb.width
+    let th = thumb.height
+    let effOrigW = origW > 0 ? origW : tw
+    let effOrigH = origH > 0 ? origH : th
+
+    let request = makeTextRequest()
+    var rotations = [[String: Any]]()
+    for (angle, orient) in rotationSpecs {
+        let rotStart = Date()
+        let rows = try recognize(image: thumb, orientation: orient, request: request)
+        let rSize = (angle == 90 || angle == 270) ? [th, tw] : [tw, th]
+        var entry: [String: Any] = [
+            "rotation_clockwise": angle,
+            "size": rSize,
+            "seconds": Date().timeIntervalSince(rotStart),
+            "text": rows,
+        ]
+        if languageCorrection {
+            entry["vision_request_revision"] = request.revision
+            entry["operating_system"] = osVersion
+        }
+        rotations.append(entry)
+        if uprightFirst && angle == 0 && !needsRotations(rows, width: tw, height: th) {
+            break
+        }
+    }
+    return [
+        "file": url.path,
+        "original_exif_oriented_size": [effOrigW, effOrigH],
+        "rotations": rotations,
+        "seconds": Date().timeIntervalSince(start),
+    ]
+}
+
+if daemonMode {
+    emitJSON(["daemon_ready": true])
     while let line = readLine() {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { continue }
@@ -128,57 +220,7 @@ if daemonMode {
                 filePath = path
                 let reqMaxEdge = (reqObj["max_edge"] as? Int) ?? maxEdge
                 let url = URL(fileURLWithPath: path).standardizedFileURL
-                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
-                    throw NSError(domain: "SurgeOCR", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot open image source"])
-                }
-                let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-                let rawW = (props?[kCGImagePropertyPixelWidth] as? Int) ?? 0
-                let rawH = (props?[kCGImagePropertyPixelHeight] as? Int) ?? 0
-                let orientRaw = (props?[kCGImagePropertyOrientation] as? UInt32) ?? 1
-                let swapsAxes = (5...8).contains(orientRaw)
-                let origW = swapsAxes ? rawH : rawW
-                let origH = swapsAxes ? rawW : rawH
-
-                // Decode & downscale directly with EXIF transform applied (never upscales)
-                let longEdge = max(origW, origH)
-                let thumbOpts: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceShouldCacheImmediately: true,
-                    kCGImageSourceThumbnailMaxPixelSize: (longEdge > 0 ? min(reqMaxEdge, longEdge) : reqMaxEdge),
-                ]
-                guard let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) else {
-                    throw NSError(domain: "SurgeOCR", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot decode thumbnail"])
-                }
-                let tw = thumb.width
-                let th = thumb.height
-                let effOrigW = origW > 0 ? origW : tw
-                let effOrigH = origH > 0 ? origH : th
-
-                let request = makeTextRequest()
-                var rotations = [[String: Any]]()
-                for (angle, orient) in rotationSpecs {
-                    let rotStart = Date()
-                    let rows = try recognize(image: thumb, orientation: orient, request: request)
-                    let rSize = (angle == 90 || angle == 270) ? [th, tw] : [tw, th]
-                    var entry: [String: Any] = [
-                        "rotation_clockwise": angle,
-                        "size": rSize,
-                        "seconds": Date().timeIntervalSince(rotStart),
-                        "text": rows,
-                    ]
-                    if languageCorrection {
-                        entry["vision_request_revision"] = request.revision
-                        entry["operating_system"] = osVersion
-                    }
-                    rotations.append(entry)
-                }
-                emitJSON([
-                    "file": url.path,
-                    "original_exif_oriented_size": [effOrigW, effOrigH],
-                    "rotations": rotations,
-                    "seconds": Date().timeIntervalSince(start),
-                ])
+                emitJSON(try recognizeFile(url, maxEdge: reqMaxEdge, start: start))
             } catch {
                 emitJSON(["file": filePath, "error": String(describing: error)])
             }
@@ -194,6 +236,10 @@ for case let url as URL in files {
     guard extensions.contains(url.pathExtension.lowercased()) else { continue }
     let start = Date()
     do {
+        if uprightFirst {
+            emitJSON(try recognizeFile(url, maxEdge: maxEdge, start: start))
+            continue
+        }
         let request = makeTextRequest()
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {

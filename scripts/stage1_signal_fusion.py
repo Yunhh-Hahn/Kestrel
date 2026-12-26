@@ -71,7 +71,11 @@ def compute_family_evidence(
         stop_terms = frozenset(generic_ocr_stop) if generic_ocr_stop else frozenset()
         distinct_strong_ocr = set()
         for oh in ocr_hits_by_id.get(i, []):
-            if oh['alnum_len'] >= 4 and oh['term'] not in stop_terms:
+            term = oh['term']
+            if term in stop_terms:
+                continue
+            is_short_exact = bool(oh.get('exact_token', False) and oh['alnum_len'] >= 2)
+            if oh['alnum_len'] >= 4 or is_short_exact:
                 o = oh['owner']
                 if o not in distinct_strong_ocr:
                     distinct_strong_ocr.add(o)
@@ -140,14 +144,20 @@ def build_fused_shortlist(order, fusion, shortlist_fraction=0.45, per_sponsor_qu
     for i in sorted(fusion['multi_ocr_ids'], key=lambda x: rank_of.get(x, N + 1)):
         _add(i)
 
-    # 2. Evidence-backed per-sponsor quotas (only photos that cleared a family floor!)
+    # 2. Evidence-backed per-sponsor quotas in round-robin order so late-alphabet sponsors are not starved
     if per_sponsor_quota > 0:
-        for o in sorted(fusion['per_sponsor_ranked']):
-            for _, fcnt, img_id in fusion['per_sponsor_ranked'][o][:per_sponsor_quota]:
+        sorted_owners = sorted(fusion['per_sponsor_ranked'])
+        for slot in range(per_sponsor_quota):
+            if len(selected) >= k_short:
+                break
+            for o in sorted_owners:
                 if len(selected) >= k_short:
                     break
-                if fcnt >= 1:
-                    _add(img_id)
+                items = fusion['per_sponsor_ranked'][o]
+                if slot < len(items):
+                    _, fcnt, img_id = items[slot]
+                    if fcnt >= 1:
+                        _add(img_id)
 
     # 3. Fill remaining budget up to k_short from Stage 1's calibrated Ridge order
     for i in order:
@@ -172,7 +182,7 @@ def _read_exif_meta(fpath):
         if is_heif(fpath):
             exif_bytes = _heif_module().open_heif(fpath).info.get('exif')
             if not exif_bytes:
-                return None, '||'
+                return None, ''
             ex = Image.Exif()
             ex.load(exif_bytes)
         else:
@@ -180,16 +190,14 @@ def _read_exif_meta(fpath):
                 ex = im.getexif()
         make = str(ex.get(271) or '').strip()
         model = str(ex.get(272) or '').strip()
-        dt = ex.get(36867) or ex.get(306)
-        serial = ''
-        if hasattr(ex, 'get_ifd'):
-            sub = ex.get_ifd(0x8769)
-            dt = dt or sub.get(36867)
-            serial = str(sub.get(42033) or '').strip()
+        sub = ex.get_ifd(0x8769) if hasattr(ex, 'get_ifd') else {}
+        dt = sub.get(36867) or ex.get(36867) or ex.get(306)
+        serial = str(sub.get(42033) or '').strip()
         ts = datetime.strptime(str(dt).strip()[:19], '%Y:%m:%d %H:%M:%S').timestamp() if dt else None
-        return ts, f"{make}|{model}|{serial}"
+        cam = f"{make}|{model}|{serial}" if (make or model or serial) else ''
+        return ts, cam
     except Exception:
-        return None, '||'
+        return None, ''
 
 
 def _load_global_vec(emb_file):
@@ -231,13 +239,13 @@ def find_same_camera_burst_links(
     cands_by_cam = defaultdict(list)
     for cid in candidate_ids:
         ts_c, cam_c = meta[cid]
-        if ts_c is not None and cam_c != '||':
+        if ts_c is not None and cam_c and cam_c != '||':
             cands_by_cam[cam_c].append((ts_c, cid))
 
     links = {}
     for aid in anchor_ids:
         ts_a, cam_a = meta[aid]
-        if ts_a is None or cam_a == '||' or cam_a not in cands_by_cam:
+        if ts_a is None or not cam_a or cam_a == '||' or cam_a not in cands_by_cam:
             continue
         va = vecs[aid]
         eff_dt = dt_max_seconds if not cam_a.endswith('|') else min(dt_max_seconds, 10.0)

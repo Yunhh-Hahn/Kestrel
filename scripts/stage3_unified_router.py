@@ -28,7 +28,10 @@ from collections import Counter
 from pathlib import Path
 import time
 
-from stage2_sponsor_attribution import INCIDENTAL_CUES
+import numpy as np
+
+from stage1_signal_fusion import _load_global_vec, _read_exif_meta
+from stage2_sponsor_attribution import INCIDENTAL_CUES, folder_counts
 
 
 def _assign_review_burst_stacks(review_rows, stage1_dir):
@@ -91,7 +94,7 @@ def _assign_review_burst_stacks(review_rows, stage1_dir):
             (tj, cj), vj = mj
             sim = float(vi @ vj)
             same_burst = (
-                ci == cj and ci != '||'
+                ci and ci == cj and ci != '||'
                 and ti is not None and tj is not None
                 and abs(ti - tj) <= 45.0 and sim >= 0.80
             )
@@ -109,6 +112,400 @@ def _assign_review_burst_stacks(review_rows, stage1_dir):
         r['review_stack_representative'] = root not in seen_roots
         seen_roots.add(root)
     return len(root_to_name)
+
+
+def _burst_direct(packet):
+    return {hit['owner'] for k in ('ocr_hits', 'product_hits') for hit in packet[k]}
+
+
+def _burst_eligible(built, manifest, raw, blocked):
+    ctx = built['compact_context']
+    banned = {s.casefold() for k in ('host_names', 'organizer_names', 'opt_out_sponsors')
+              for s in ctx.get(k, []) if isinstance(s, str)}
+    allowed = {s for s in ctx['sponsors'] if s.casefold() not in banned and s != 'Every sponsor'}
+    anchors, targets = {}, {}
+    for row in manifest['auto_attributed'] + manifest['needs_review'] + manifest['rejected']:
+        i, owner = row['id'], row.get('folder')
+        rec = raw.get(i, {})
+        v = rec.get('parsed') or {}
+        if (i in blocked or rec.get('error') or row.get('review_evidence')
+                or any(row.get(k) for k in ('override_used', 'host_guard_triggered', 'off_list_rejected',
+                                            'collision', 'burst_only', 'rep_face_sim', 'product_warning',
+                                            'vgr_used', 'escalated', 'secondary_sponsors'))):
+            continue
+        if row['tier'] == 'rejected' or owner == 'Company unresolved':
+            if row.get('primary_sponsors'):
+                continue
+            unjudged = not rec and (row['route'] == 'stage1_filtered' or
+                                    row.get('meta_source') == 'deferred_unassigned')
+            missed = (row['tier'] == 'rejected' and row['route'] == 'none' and 'raw' in rec
+                      and v.get('route') == 'none' and not v.get('primary_sponsors')
+                      and not v.get('secondary_sponsors'))
+            if not unjudged and not missed:
+                continue
+            packet = built['make_packet'](i)
+            if not packet.get('shared_hits'):
+                targets[i] = row, packet, 2 if missed else 1
+            continue
+        if (row['route'] != 'sponsor' or owner not in allowed or row['primary_sponsors'] != [owner]):
+            continue
+        fast = row.get('meta_source') == 'fast_track_positive' and row['tier'] == 'auto_attributed'
+        judged = (row.get('meta_source') == 'vlm_4b' and 'raw' in rec and v.get('route') == 'sponsor'
+                  and v.get('confidence') == 'high' and v.get('primary_sponsors') == [owner])
+        if not (fast or judged):
+            continue
+        packet = built['make_packet'](i)
+        direct = _burst_direct(packet)
+        if not direct - {owner} and (not fast or owner in direct):
+            anchors[i] = owner
+    return anchors, targets
+
+
+def _burst_proposals(built, anchors, targets):
+    # Require both a global lead over rival sponsors and local support from the same camera.
+    ids = sorted(anchors)
+    if not targets or len(set(anchors.values())) < 2:
+        return
+    stamps = {i: _read_exif_meta(built['file_by_id'][i]) for i in ids}
+    paths = built['embedding_by_id']
+    vectors = np.stack([_load_global_vec(paths[i]) for i in ids])
+    for i, (row, packet, minimum) in targets.items():
+        ts, camera = _read_exif_meta(row['file'])
+        if ts is None or not camera or camera == '||':
+            continue
+        local = [k for k, j in enumerate(ids) if stamps[j][1] == camera and stamps[j][0] is not None
+                 and abs(ts - stamps[j][0]) <= 45]
+        if len(local) < minimum:
+            continue
+        scores = vectors @ _load_global_vec(paths[i])
+        owner = anchors[ids[int(scores.argmax())]]
+        if _burst_direct(packet) - {owner}:
+            continue
+        rival = max(s for j, s in zip(ids, scores) if anchors[j] != owner)
+        if scores.max() - rival < .05:
+            continue
+        refs = [k for k in local if scores[k] >= .80]
+        if len(refs) < minimum or any(anchors[ids[k]] != owner for k in refs):
+            continue
+        refs.sort(key=lambda k: -scores[k])
+        yield dict(id=i, owner=owner, anchors=[ids[k] for k in refs],
+                   similarity=float(scores[refs[0]]), margin=float(scores.max() - rival),
+                   seconds_apart=abs(ts - stamps[ids[refs[0]]][0]))
+
+
+def recover_bursts(stage1_dir, built, manifest, raw, blocked):
+    """Single-hop same-camera burst suggestions (built into Stage 3, Review-only)."""
+    start = time.monotonic()
+    anchors, targets = _burst_eligible(built, manifest, raw, blocked)
+    proposals = list(_burst_proposals(built, anchors, targets))
+    used, added = set(), set()
+    named = 0
+    review = manifest['needs_review']
+    # Limit each source photo to one suggestion. Never learn from newly suggested photos.
+    for hit in sorted(proposals, key=lambda h: (-h['similarity'], h['id'])):
+        i, owner = hit['id'], hit['owner']
+        row = targets[i][0]
+        if used.intersection(hit['anchors']):
+            continue
+        used.update(hit['anchors'])
+        trace = dict(hit, reason='same_camera_burst', previous_route=row['route'],
+                     previous_tier=row['tier'], previous_evidence=row.get('evidence'))
+        if row['tier'] == 'rejected':
+            review.append(row)
+            added.add(i)
+        else:
+            named += 1
+        row.update(tier='needs_review', route='sponsor', folder=owner, primary_sponsors=[owner],
+                   confidence='low', meta_source='burst_review', review_evidence=trace,
+                   evidence=f'A similar {owner} photo was taken on the same camera within 45 seconds. '
+                            'Check that this photo also shows the sponsor.')
+    if added or named:
+        manifest['rejected'] = [r for r in manifest['rejected'] if r['id'] not in added]
+        manifest['folder_counts']['needs_review'] = folder_counts(review)
+        manifest['needs_review_unique_stacks'] = _assign_review_burst_stacks(review, stage1_dir)
+    return dict(anchors=len(anchors), eligible=len(targets), proposed=len(proposals), added=len(added),
+                named=named, seconds=time.monotonic() - start)
+
+
+def score_verified_product_z(
+    stage1_dir,
+    built,
+    cctx,
+    *,
+    z_threshold=3.0,
+    cos_floor=0.65,
+    secondary_z_threshold=2.5,
+    max_per_ref=25,
+):
+    """Compute plain per-reference album z-scores against verified product references.
+
+    Returns (hits_by_id, meta) where hits_by_id maps photo_id to a list of dicts:
+    {'sponsor', 'z', 'cos', 'crop', 'variant'}. Never mutates Stage 1 rankings or Stage 3 fusion.
+    """
+    import hashlib
+    import json
+    from stage25_exemplar_rescue import load_crop_features
+
+    start = time.monotonic()
+    s1 = Path(stage1_dir)
+    pc_path = s1 / 'product-candidates.json'
+    rk_path = s1 / 'rankings.json'
+    embeddings = built.get('embedding_by_id') or {}
+    if not pc_path.is_file() or not rk_path.is_file() or len(embeddings) < 30:
+        return {}, {'refs': 0, 'candidates': 0, 'seconds': time.monotonic() - start}
+
+    mappings = cctx.get('product_mappings') or {}
+    allowed = set(cctx.get('sponsors') or []) - set(cctx.get('opt_out_sponsors') or [])
+    refs, owners, variants = [], [], []
+    for ref in json.loads(pc_path.read_text()).get('references', []):
+        brand = ref.get('product_brand')
+        if (ref.get('kind') != 'product' or not ref.get('visually_verified')
+                or ref.get('name') not in allowed
+                or (brand and mappings.get(brand) != ref['name'])):
+            continue
+        if any(ref.get(k) in embeddings for k in ('sha256', 'source_id', 'source_sha256')):
+            raise ValueError('Product reference overlaps album')
+        source = Path(ref['embedding_file'])
+        if hashlib.sha256(source.read_bytes()).hexdigest() != ref['embedding_sha256']:
+            raise ValueError('Changed product reference embedding')
+        refs.append(load_crop_features(source)[0])
+        owners.append(ref['name'])
+        variants.append(ref.get('variant') or '')
+
+    if not refs:
+        return {}, {'refs': 0, 'candidates': 0, 'seconds': time.monotonic() - start}
+
+    rankings = json.loads(rk_path.read_text())
+    boxes_by_id = {r['id']: r.get('boxes', []) for r in rankings.get('images', [])}
+    ids = [pid for pid in embeddings if pid in boxes_by_id or pid in embeddings]
+    gallery = np.stack(refs).astype(np.float32, copy=False).T  # (d, R)
+
+    n_photos = len(ids)
+    n_refs = len(refs)
+    scores = np.zeros((n_photos, n_refs), dtype=np.float32)
+    best_crop_idx = np.zeros((n_photos, n_refs), dtype=np.int32)
+    for i, pid in enumerate(ids):
+        tiles = load_crop_features(embeddings[pid]).astype(np.float32, copy=False) @ gallery
+        cidx = np.argmax(tiles, axis=0)
+        best_crop_idx[i] = cidx
+        scores[i] = tiles[cidx, np.arange(n_refs)]
+
+    means = scores.mean(axis=0)
+    stds = np.maximum(scores.std(axis=0), 1e-4)
+    z_mat = (scores - means) / stds
+    cap = min(int(max_per_ref), max(10, int(n_photos * 0.03)))
+    min_z_keep = min(float(z_threshold), float(secondary_z_threshold))
+
+    hits_by_id = {}
+    for j in range(n_refs):
+        owner = owners[j]
+        variant = variants[j]
+        z_col = z_mat[:, j]
+        s_col = scores[:, j]
+        # Strong tail capped at `cap` per ref; secondary hints (below z_threshold) also capped at `cap`.
+        eligible = np.where((z_col >= min_z_keep) & (s_col >= cos_floor))[0]
+        ranked_idx = sorted(eligible.tolist(), key=lambda i: (-float(z_col[i]), -float(s_col[i]), ids[i]))
+        strong_kept = 0
+        for i in ranked_idx:
+            zv = float(z_col[i])
+            sv = float(s_col[i])
+            if zv >= z_threshold:
+                if strong_kept >= cap:
+                    continue
+                strong_kept += 1
+            elif strong_kept >= cap:
+                continue
+            pid = ids[i]
+            boxes = boxes_by_id.get(pid) or []
+            c_idx = int(best_crop_idx[i, j])
+            crop = boxes[c_idx] if 0 <= c_idx < len(boxes) else None
+            hits_by_id.setdefault(pid, []).append({
+                'sponsor': owner,
+                'z': round(zv, 2),
+                'cos': round(sv, 3),
+                'crop': crop,
+                'variant': variant,
+            })
+
+    # Dedupe per photo+sponsor keeping highest (z, cos)
+    deduped = {}
+    for pid, rows in hits_by_id.items():
+        best_by_sp = {}
+        for item in rows:
+            prev = best_by_sp.get(item['sponsor'])
+            if prev is None or (item['z'], item['cos']) > (prev['z'], prev['cos']):
+                best_by_sp[item['sponsor']] = item
+        deduped[pid] = sorted(best_by_sp.values(), key=lambda x: (-x['z'], -x['cos'], x['sponsor']))
+
+    strong_count = sum(1 for rows in deduped.values() if rows[0]['z'] >= z_threshold)
+    return deduped, {
+        'refs': n_refs,
+        'candidates': strong_count,
+        'cap_per_ref': cap,
+        'z_threshold': z_threshold,
+        'cos_floor': cos_floor,
+        'seconds': time.monotonic() - start,
+    }
+
+
+def recover_product_z_review(
+    stage1_dir,
+    built,
+    manifest,
+    raw,
+    cctx,
+    *,
+    hits_by_id=None,
+    z_threshold=3.0,
+    cos_floor=0.65,
+    max_per_ref=25,
+):
+    """Promote strong verified-product z-score hits strictly into Needs Review.
+
+    Never touches any auto_attributed (Ready) row or any already-named needs_review row.
+    """
+    start = time.monotonic()
+    if hits_by_id is None:
+        hits_by_id, meta = score_verified_product_z(
+            stage1_dir, built, cctx,
+            z_threshold=z_threshold, cos_floor=cos_floor, max_per_ref=max_per_ref,
+        )
+    else:
+        meta = {
+            'refs': len({h.get('variant') or h['sponsor'] for rows in hits_by_id.values() for h in rows}),
+            'candidates': sum(1 for rows in hits_by_id.values() if rows and rows[0]['z'] >= z_threshold),
+        }
+
+    review = manifest['needs_review']
+    rejected = manifest['rejected']
+    added = set()
+    named = 0
+
+    def _top_hit(pid):
+        rows = hits_by_id.get(pid) or []
+        for h in rows:
+            if h['z'] >= z_threshold and h['cos'] >= cos_floor:
+                return h
+        return None
+
+    for row in review:
+        if row.get('folder') not in (None, 'Company unresolved'):
+            continue
+        hit = _top_hit(row['id'])
+        if not hit:
+            continue
+        owner = hit['sponsor']
+        label = hit['variant'] or owner
+        row.update(
+            tier='needs_review',
+            route='sponsor',
+            folder=owner,
+            primary_sponsors=[owner],
+            confidence='low',
+            meta_source='product_z_review',
+            product_match_z=hit['z'],
+            review_evidence={
+                'reason': 'verified_product',
+                'z_score': hit['z'],
+                'cosine': hit['cos'],
+                'owner': owner,
+                'crop': hit['crop'],
+                'previous_folder': row.get('folder'),
+            },
+            evidence=f"Product reference match ({label}, z={hit['z']:.2f}, cos={hit['cos']:.2f}). Confirm this photo shows {owner}.",
+        )
+        named += 1
+
+    for row in rejected:
+        hit = _top_hit(row['id'])
+        if not hit:
+            continue
+        owner = hit['sponsor']
+        label = hit['variant'] or owner
+        row.update(
+            tier='needs_review',
+            route='sponsor',
+            folder=owner,
+            primary_sponsors=[owner],
+            confidence='low',
+            meta_source='product_z_review',
+            product_match_z=hit['z'],
+            review_evidence={
+                'reason': 'verified_product',
+                'z_score': hit['z'],
+                'cosine': hit['cos'],
+                'owner': owner,
+                'crop': hit['crop'],
+                'previous_tier': 'rejected',
+            },
+            evidence=f"Product reference match ({label}, z={hit['z']:.2f}, cos={hit['cos']:.2f}). Confirm this photo shows {owner}.",
+        )
+        review.append(row)
+        added.add(row['id'])
+
+    if added or named:
+        if added:
+            manifest['rejected'] = [r for r in rejected if r['id'] not in added]
+        manifest['folder_counts']['needs_review'] = folder_counts(review)
+        manifest['needs_review_unique_stacks'] = _assign_review_burst_stacks(review, stage1_dir)
+
+    return dict(meta, added=len(added), named=named, seconds=time.monotonic() - start)
+
+
+def attach_also_check_suggestions(
+    manifest,
+    product_z_hits_by_id,
+    raw_by_id,
+    cctx,
+    *,
+    canon_key_fn=None,
+    z_threshold=3.0,
+    secondary_z_threshold=2.5,
+    cos_floor=0.65,
+):
+    """Attach non-destructive `also_check` suggestions on named Ready/Review photos.
+
+    Never modifies `tier`, `folder`, `primary_sponsors`, or `secondary_sponsors`.
+    """
+    if not product_z_hits_by_id:
+        return {'annotated': 0, 'suggestions': 0}
+    if canon_key_fn is None:
+        from stage2_sponsor_attribution import canon_key
+        canon_key_fn = canon_key
+
+    annotated = 0
+    total_suggestions = 0
+    for bucket in ('auto_attributed', 'needs_review'):
+        for row in manifest.get(bucket, []):
+            folder = row.get('folder')
+            if folder in (None, 'Company unresolved', 'Every sponsor'):
+                continue
+            hits = product_z_hits_by_id.get(row['id']) or []
+            if not hits:
+                continue
+            existing = {canon_key_fn(s) for s in (row.get('primary_sponsors') or []) if s}
+            existing.add(canon_key_fn(folder))
+            vlm_secs = {canon_key_fn(s) for s in (row.get('secondary_sponsors') or []) if s}
+            suggestions = []
+            for h in hits:
+                sp_key = canon_key_fn(h['sponsor'])
+                if sp_key in existing:
+                    continue
+                if h['cos'] < cos_floor:
+                    continue
+                if h['z'] >= z_threshold or (sp_key in vlm_secs and h['z'] >= secondary_z_threshold):
+                    suggestions.append({
+                        'sponsor': h['sponsor'],
+                        'z': h['z'],
+                        'cos': h['cos'],
+                        'crop': h['crop'],
+                        'reason': 'product_reference',
+                    })
+            if suggestions:
+                row['also_check'] = suggestions
+                annotated += 1
+                total_suggestions += len(suggestions)
+    return {'annotated': annotated, 'suggestions': total_suggestions}
 
 
 def route_and_fuse_album(
@@ -132,11 +529,13 @@ def route_and_fuse_album(
     exemplar_delta=0.8,
     exemplar_min_anchors=2,
     enable_rep_face_fusion=False,
+    independent_merch_anchors=False,
     rep_face_min_anchors=3,
     face_embs_by_id=None,
     face_backend=None,
     face_thresholds=None,
     face_cache_dir=None,
+    rep_headshots_path=None,
     apply_guardrails_fn=None,
     canon_key_fn=None,
 ):
@@ -163,11 +562,13 @@ def route_and_fuse_album(
             named_only=named_only,
             enable_exemplar_promotion=enable_exemplar_promotion,
             enable_rep_face_fusion=enable_rep_face_fusion,
+            independent_merch_anchors=independent_merch_anchors,
             rep_face_min_anchors=rep_face_min_anchors,
             face_embs_by_id=face_embs_by_id,
             face_backend=face_backend,
             face_thresholds=face_thresholds,
             face_cache_dir=face_cache_dir,
+            rep_headshots_path=rep_headshots_path,
             meta_model=meta_model,
             review_threshold_override=review_threshold_override,
             apply_guardrails_fn=apply_guardrails_fn,
@@ -443,13 +844,19 @@ def route_and_fuse_album(
 
     # Signal 3: Independent scoped rep-face fusion (never feeds VLM prompt; face-only never auto-attributes)
     rep_face_report = None
-    if enable_rep_face_fusion and orig_auto_sponsor_rows:
+    has_headshot_seeds = False
+    if enable_rep_face_fusion and rep_headshots_path:
+        from rep_face_rescue import load_headshot_entries
+        has_headshot_seeds = bool(load_headshot_entries(rep_headshots_path))
+    if enable_rep_face_fusion and (orig_auto_sponsor_rows or has_headshot_seeds):
         ft0 = time.monotonic()
         from rep_face_rescue import (
             FaceEmbedder,
             build_rep_face_bank,
             default_face_thresholds,
+            filter_roaming_reps,
             flatten_rep_bank,
+            merge_headshot_seeds,
             score_face_against_rep_bank,
         )
 
@@ -481,6 +888,10 @@ def route_and_fuse_album(
             backend_name = face_backend or 'insightface_buffalo_l'
             defs = face_thresholds or default_face_thresholds(backend_name)
 
+        neg_face_ids = [
+            pid for pid, rec in raw_by_id.items()
+            if isinstance(rec.get('parsed'), dict) and rec['parsed'].get('route') == 'none'
+        ]
         rep_bank = (
             build_rep_face_bank(
                 orig_auto_sponsor_rows,
@@ -489,10 +900,20 @@ def route_and_fuse_album(
                 rep_cluster_sim=defs['rep_cluster_sim'],
                 cross_sponsor_reject_sim=defs['cross_sponsor_reject_sim'],
                 extra_cross_sponsor_rows=rev_named_rows,
+                negative_face_ids=neg_face_ids,
             )
             if has_eligible_sponsor
             else {}
         )
+        if has_headshot_seeds:
+            if embedder is None:
+                embedder = FaceEmbedder(backend=face_backend or 'auto')
+            rep_bank, _ = merge_headshot_seeds(
+                rep_bank, rep_headshots_path, embedder, cache_dir=face_cache_dir,
+            )
+            if embedder.backend is not None:
+                backend_name = embedder.backend
+                defs = default_face_thresholds(backend_name)
         rep_bank = {sp: reps for sp, reps in rep_bank.items() if canon_key_fn(sp) not in opt_out}
 
         if not rep_bank:
@@ -514,14 +935,83 @@ def route_and_fuse_album(
                 ]
                 if remaining_items:
                     face_embs_by_id.update(embedder.embed_photos_batch(remaining_items, cache_dir=face_cache_dir))
-            rep_sponsors, rep_counts, rep_mat = flatten_rep_bank(rep_bank)
+            rep_bank = filter_roaming_reps(
+                rep_bank,
+                face_embs_by_id,
+                neg_face_ids,
+                cross_sponsor_reject_sim=defs['cross_sponsor_reject_sim'],
+            )
+            if not rep_bank:
+                rep_face_report = {
+                    'status': 'no_verified_reps',
+                    'backend': backend_name,
+                    'rep_sponsors': 0,
+                    'corroborated_needs_review': 0,
+                    'promoted_visible_plus_face': 0,
+                    'rescued_count': 0,
+                    'seconds': round(time.monotonic() - ft0, 2),
+                }
+            if rep_bank:
+                rep_sponsors, rep_counts, rep_mat = flatten_rep_bank(rep_bank)
 
             # 3a. Visible branding + matching rep face -> corroborate and safely auto-promote high-conf clean rows
-            corroborated_rev = 0
-            promoted_vis_face = 0
-            next_rev = []
-            for r in review_rows:
-                if r.get('route') in ('sponsor', 'safety_floor_override') and r.get('primary_sponsors'):
+            if not rep_bank:
+                corroborated_rev = 0
+                promoted_vis_face = 0
+                rescued_rows = []
+            else:
+                corroborated_rev = 0
+                promoted_vis_face = 0
+                next_rev = []
+                for r in review_rows:
+                    if r.get('route') in ('sponsor', 'safety_floor_override') and r.get('primary_sponsors'):
+                        hit = score_face_against_rep_bank(
+                            face_embs_by_id.get(r['id']),
+                            rep_sponsors, rep_counts, rep_mat,
+                            defs['match_sim'], defs['margin_min'],
+                        )
+                        if hit is not None:
+                            top_sp, top_sim, _, anc_cnt, passed = hit
+                            if passed and top_sp == r['primary_sponsors'][0]:
+                                corroborated_rev += 1
+                                ev_low = str(r.get('evidence') or '').lower()
+                                is_bg = any(b in ev_low for b in INCIDENTAL_CUES)
+                                can_promote = (
+                                    r.get('route') == 'sponsor'
+                                    and r.get('confidence') == 'high'
+                                    and len(r['primary_sponsors']) == 1
+                                    and not is_bg
+                                    and not r.get('collision')
+                                    and not r.get('burst_only')
+                                    and not r.get('override_used')
+                                    and not r.get('vgr_used')
+                                )
+                                enriched = dict(
+                                    r,
+                                    rep_face_corroborated=True,
+                                    rep_face_sim=round(top_sim, 4),
+                                    rep_face_anchors=anc_cnt,
+                                )
+                                if can_promote:
+                                    auto_rows.append(dict(
+                                        enriched,
+                                        tier='auto_attributed',
+                                        corroborated=True,
+                                        rep_face_promoted=True,
+                                    ))
+                                    promoted_vis_face += 1
+                                    continue
+                                next_rev.append(enriched)
+                                continue
+                    next_rev.append(r)
+                review_rows = next_rev
+
+                # 3b. Route face-only rejected/deferred matches into needs_review/<S>/ (NEVER auto_attributed)
+                rescued_rows, still_rejected = [], []
+                for r in rejected_rows:
+                    if r.get('verified_pruned'):
+                        still_rejected.append(r)
+                        continue
                     hit = score_face_against_rep_bank(
                         face_embs_by_id.get(r['id']),
                         rep_sponsors, rep_counts, rep_mat,
@@ -529,83 +1019,36 @@ def route_and_fuse_album(
                     )
                     if hit is not None:
                         top_sp, top_sim, _, anc_cnt, passed = hit
-                        if passed and top_sp == r['primary_sponsors'][0]:
-                            corroborated_rev += 1
-                            ev_low = str(r.get('evidence') or '').lower()
-                            is_bg = any(b in ev_low for b in INCIDENTAL_CUES)
-                            can_promote = (
-                                r.get('route') == 'sponsor'
-                                and r.get('confidence') == 'high'
-                                and len(r['primary_sponsors']) == 1
-                                and not is_bg
-                                and not r.get('collision')
-                                and not r.get('burst_only')
-                                and not r.get('override_used')
-                                and not r.get('vgr_used')
-                            )
-                            enriched = dict(
+                        if passed:
+                            rescued_rows.append(dict(
                                 r,
-                                rep_face_corroborated=True,
+                                tier='needs_review',
+                                route='rep_face_match',
+                                folder=top_sp,
+                                primary_sponsors=[top_sp],
+                                secondary_sponsors=[],
+                                evidence=f"Matched verified {top_sp} representative face ({backend_name}, cosine={top_sim:.2f}, anchors={anc_cnt}).",
+                                confidence='medium',
+                                corroborated=False,
                                 rep_face_sim=round(top_sim, 4),
                                 rep_face_anchors=anc_cnt,
-                            )
-                            if can_promote:
-                                auto_rows.append(dict(
-                                    enriched,
-                                    tier='auto_attributed',
-                                    corroborated=True,
-                                    rep_face_promoted=True,
-                                ))
-                                promoted_vis_face += 1
-                                continue
-                            next_rev.append(enriched)
+                            ))
                             continue
-                next_rev.append(r)
-            review_rows = next_rev
-
-            # 3b. Route face-only rejected/deferred matches into needs_review/<S>/ (NEVER auto_attributed)
-            rescued_rows, still_rejected = [], []
-            for r in rejected_rows:
-                if r.get('verified_pruned'):
                     still_rejected.append(r)
-                    continue
-                hit = score_face_against_rep_bank(
-                    face_embs_by_id.get(r['id']),
-                    rep_sponsors, rep_counts, rep_mat,
-                    defs['match_sim'], defs['margin_min'],
-                )
-                if hit is not None:
-                    top_sp, top_sim, _, anc_cnt, passed = hit
-                    if passed:
-                        rescued_rows.append(dict(
-                            r,
-                            tier='needs_review',
-                            route='rep_face_match',
-                            folder=top_sp,
-                            primary_sponsors=[top_sp],
-                            secondary_sponsors=[],
-                            evidence=f"Matched verified {top_sp} representative face ({backend_name}, cosine={top_sim:.2f}, anchors={anc_cnt}).",
-                            confidence='medium',
-                            corroborated=False,
-                            rep_face_sim=round(top_sim, 4),
-                            rep_face_anchors=anc_cnt,
-                        ))
-                        continue
-                still_rejected.append(r)
 
-            review_rows.extend(rescued_rows)
-            rejected_rows = still_rejected
-            rep_face_report = {
-                'status': 'complete',
-                'backend': backend_name,
-                'rep_sponsors': len(rep_bank),
-                'rep_centroids_by_sponsor': {sp: len(reps) for sp, reps in rep_bank.items()},
-                'corroborated_needs_review': corroborated_rev,
-                'promoted_visible_plus_face': promoted_vis_face,
-                'rescued_count': len(rescued_rows),
-                'rescued_by_sponsor': dict(Counter(r['folder'] for r in rescued_rows)),
-                'seconds': round(time.monotonic() - ft0, 2),
-            }
+                review_rows.extend(rescued_rows)
+                rejected_rows = still_rejected
+                rep_face_report = {
+                    'status': 'complete',
+                    'backend': backend_name,
+                    'rep_sponsors': len(rep_bank),
+                    'rep_centroids_by_sponsor': {sp: len(reps) for sp, reps in rep_bank.items()},
+                    'corroborated_needs_review': corroborated_rev,
+                    'promoted_visible_plus_face': promoted_vis_face,
+                    'rescued_count': len(rescued_rows),
+                    'rescued_by_sponsor': dict(Counter(r['folder'] for r in rescued_rows)),
+                    'seconds': round(time.monotonic() - ft0, 2),
+                }
 
     # Signal 4: Collapse same-camera bursts / near-duplicates inside needs_review into review stacks
     unique_review_stacks = _assign_review_burst_stacks(review_rows, stage1_dir)
@@ -620,8 +1063,8 @@ def route_and_fuse_album(
         'rejected': rejected_rows,
         'invalid': invalid_rows,
         'folder_counts': {
-            'auto_attributed': dict(Counter(r['folder'] for r in auto_rows)),
-            'needs_review': dict(Counter(r['folder'] for r in review_rows)),
+            'auto_attributed': folder_counts(auto_rows),
+            'needs_review': folder_counts(review_rows),
         },
         'needs_review_unique_stacks': unique_review_stacks,
     }

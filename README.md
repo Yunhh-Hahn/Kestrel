@@ -30,13 +30,16 @@ sorted/
 - Sorts albums into sponsor and vendor folders. Choose **Symlink** to keep originals untouched without duplicating photos.
 - Uses Qwen3.5-4B, SigLIP2, and Apple Vision OCR to spot logos, branded food and merch, stage shots, and workshop photos.
 - Groups bursts in the review studio. Zoom and pan in the lightbox, then press `K` to keep, `R` to reject, or `Esc` to go back.
+- Shows **Check brand** on individual photos when a package may belong to another brand. Open the photo for the evidence. The warning leaves sponsor folders intact.
 - **Takedown** uses face matching to find photos of attendees who opted out. Queue multiple people and quarantine confirmed matches with the option to undo.
 - Before export, check sponsor coverage in `coverage.csv` and hold back photos with unresolved opt-out matches for privacy.
 - Runs 100% locally on `127.0.0.1`. Nothing leaves your Mac.
 
 ## Performance
 
-Tested across three real event albums (2,368 photos total) on an Apple M2 Mac (16 GB RAM, ~2.2 h per 1,000 photos cold):
+The Standard web preset protects the first 17% of the ranked album and checks later photos using sponsor evidence and rescue. It uses nearby shots and combined sponsor evidence to suggest folders in Review, prioritizing unresolved photos. Allow roughly one hour per 1,000 photos on the test Mac. See the [pipeline notes](docs/album-pipeline.md#standard-web-preset-and-review-options) for the measured runs and separate timing of Review checks.
+
+The earlier benchmark below used three event albums (2,368 photos total) on an Apple M2 Mac (16 GB RAM, ~2.2 h per 1,000 photos cold).
 
 | Album | Size | Auto-sorted accuracy | Sponsor recall | Skipped from manual review |
 | --- | ---: | ---: | ---: | ---: |

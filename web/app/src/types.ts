@@ -3,7 +3,7 @@ export type WorkspaceTab = 'setup' | 'run' | 'review' | 'takedown';
 
 export type LintSeverity = 'error' | 'warning' | 'info';
 export type RunPreset = 'balanced' | 'high_recall' | 'fast_named';
-export type ReferenceKind = 'logo' | 'product' | 'booth';
+export type ReferenceKind = 'logo' | 'product' | 'booth' | 'headshot';
 export type TriageDecision = 'approved' | 'rejected' | 'needs_review';
 export type ExportLinkMode = 'clone' | 'symlink';
 
@@ -185,6 +185,21 @@ export interface PhotoItem {
   route: string | null;
   folder: string | null;
   primary_sponsors: string[];
+  primary_scores?: Record<string, number>;
+  product_match_z?: number | null;
+  product_warning?: {
+    reason: 'mark_and_code' | 'same_code_only';
+    disputed_owner: string;
+    possible_brand: string;
+    code: string;
+  } | null;
+  also_check?: {
+    sponsor: string;
+    z: number;
+    cos?: number;
+    crop?: number[] | null;
+    reason?: string;
+  }[] | null;
   secondary_sponsors: string[];
   evidence: string | null;
   confidence: string | null;

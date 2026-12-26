@@ -14,6 +14,9 @@ ENCODER={'model':'google/siglip2-base-patch16-224',
          'model_revision':'75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2',
          'preprocess':'exif-rgb-siglip2-224-v1'}
 CROP_SETTINGS={'scales':[.5,.25],'overlap':.25}
+# The frozen two-scale coefficients also support pooling the fine tiles alone.
+# Both policies retain the full image and the same overlap.
+SUPPORTED_CROP_SETTINGS=(CROP_SETTINGS, {'scales':[.25],'overlap':.25})
 SCHEMA='sponsor-logo-score-v1'
 
 
@@ -22,7 +25,8 @@ def validate_model(model):
         raise ValueError('Unsupported logo-score model schema.')
     if model.get('feature_order')!=list(FEATURE_ORDER):
         raise ValueError('Logo-score feature order differs.')
-    if model.get('encoder')!=ENCODER or model.get('crop_settings')!=CROP_SETTINGS:
+    if (model.get('encoder')!=ENCODER or model.get('crop_settings') not in SUPPORTED_CROP_SETTINGS
+            or ('inference_crop_settings' in model and model['inference_crop_settings'] not in SUPPORTED_CROP_SETTINGS)):
         raise ValueError('Logo-score encoder or crop policy differs.')
     coefficients=model.get('coefficients')
     if (not isinstance(coefficients,list)or len(coefficients)!=4
@@ -80,7 +84,8 @@ def make_features(raw, margin, bank_raw):
 
 def score(features, model, *, encoder, crop_settings):
     validate_model(model)
-    if encoder!=model['encoder']or crop_settings!=model['crop_settings']:
+    if (encoder!=model['encoder'] or crop_settings not in SUPPORTED_CROP_SETTINGS
+            or model.get('inference_crop_settings',crop_settings)!=crop_settings):
         raise ValueError('Feature source differs from the logo-score model.')
     array=np.asarray(features,dtype=np.float64)
     if array.ndim!=3 or array.shape[2]!=4 or not np.isfinite(array).all():

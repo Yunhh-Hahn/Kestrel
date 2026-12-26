@@ -31,13 +31,15 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def validate_readings(readings, candidate_count=1):
+def validate_readings(readings, candidate_count=1, upright_first=False):
     candidate_count=validate_candidate_count(candidate_count)
-    if (not isinstance(readings,list) or len(readings)!=4 or
-            any(not isinstance(rotation,dict) for rotation in readings) or
-            sorted(r.get('rotation_clockwise',-1) for r in readings)!=[0,90,180,270] or
-            any(not isinstance(r.get('text'),list) for r in readings)):
-        raise ValueError('OCR must return exactly the four fixed rotations')
+    if not isinstance(readings,list) or any(
+            not isinstance(r,dict) or type(r.get('rotation_clockwise')) is not int
+            or not isinstance(r.get('text'),list) for r in readings):
+        raise ValueError('OCR rotations need integer angles and text lists')
+    angles=sorted(r['rotation_clockwise'] for r in readings)
+    if angles!=[0,90,180,270] and not (upright_first and angles==[0]):
+        raise ValueError('OCR must return all four rotations or just 0° in upright-first mode')
     for rotation in readings:
         for row in rotation['text']:
             if not isinstance(row,dict):
@@ -126,14 +128,18 @@ def runtime_custom_words(context):
     return sorted(validate_custom_words(words),key=lambda word:(word.casefold(),word))
 
 
-def ocr_settings(max_edge=2400, language_correction=False, custom_words=None):
+def ocr_settings(max_edge=2400, language_correction=False, custom_words=None, upright_first=False):
     if type(language_correction) is not bool:
         raise ValueError('OCR language_correction must be boolean')
+    if type(upright_first) is not bool:
+        raise ValueError('OCR upright_first must be boolean')
     words=validate_custom_words(custom_words)
     if custom_words is not None and not language_correction:
         raise ValueError('OCR custom words require language correction')
     settings=dict(SETTINGS,max_edge=validate_max_edge(max_edge))
     # Keep the historical default settings and cache identity unchanged.
+    if upright_first:
+        settings['upright_first']=True
     if language_correction:
         settings['language_correction']=True
         settings['custom_words']=words
@@ -173,14 +179,14 @@ def candidate_count_argument(value):
 
 
 def validate_ocr_settings(artifact, max_edge=2400, candidates=False, candidate_count=1,
-                          language_correction=None, custom_words=None):
+                          language_correction=None, custom_words=None, upright_first=False):
     """Missing settings are compatible only with the historical 2400 default."""
     if language_correction is None:
-        expected=ocr_settings(max_edge)
+        expected=ocr_settings(max_edge,upright_first=upright_first)
         if custom_words is not None:
             raise ValueError('custom_words requires an explicit language_correction policy')
     else:
-        expected=ocr_settings(max_edge,language_correction,custom_words)
+        expected=ocr_settings(max_edge,language_correction,custom_words,upright_first)
     if validate_candidate_count(candidate_count)>1:
         expected['candidate_count']=candidate_count
     declarations=[]
@@ -191,8 +197,8 @@ def validate_ocr_settings(artifact, max_edge=2400, candidates=False, candidate_c
     if len(declarations)>1 and any(settings!=declarations[0] for settings in declarations[1:]):
         raise ValueError('Outer and embedded OCR settings differ.')
     if not declarations:
-        if max_edge!=2400 or candidate_count>1 or language_correction is True or custom_words is not None:
-            raise ValueError('Cached OCR needs explicit settings for this max_edge and candidate count.')
+        if upright_first or max_edge!=2400 or candidate_count>1 or language_correction is True or custom_words is not None:
+            raise ValueError('Cached OCR needs explicit settings for this OCR policy.')
     else:
         for settings in declarations:
             if language_correction is None:
@@ -223,15 +229,24 @@ def validate_ocr_settings(artifact, max_edge=2400, candidates=False, candidate_c
                 validate_corrected_readings(image['rotations'],corrected)
 
 
-def _start_ocr_daemon(binary, settings, candidate_count, language_correction):
-    """Start persistent `ocr --daemon` process; return Popen or None if binary lacks daemon support."""
-    command=[str(binary),'--daemon','--max-edge',str(settings['max_edge'])]
+def _ocr_command(binary, source, settings, candidate_count, language_correction):
+    command=[str(binary),source]
+    if source=='--daemon' or settings.get('upright_first'):
+        command.extend(['--max-edge',str(settings['max_edge'])])
+    if settings.get('upright_first'):
+        command.append('--upright-first')
     if candidate_count>1:
         command.extend(['--candidate-count',str(candidate_count)])
     if language_correction:
         command.append('--language-correction')
         for word in settings['custom_words']:
             command.extend(['--custom-word',word])
+    return command
+
+
+def _start_ocr_daemon(binary, settings, candidate_count, language_correction):
+    """Start persistent `ocr --daemon` process; return Popen or None if binary lacks daemon support."""
+    command=_ocr_command(binary,'--daemon',settings,candidate_count,language_correction)
     try:
         proc=subprocess.Popen(
             command,
@@ -320,16 +335,24 @@ def _run_daemon_request(daemon, path, settings, candidate_count, language_correc
     if not isinstance(original_size, list) or len(original_size) != 2:
         raise ValueError('OCR daemon missing original_exif_oriented_size')
     readings = result.get('rotations', [])
-    validate_readings(readings, candidate_count)
+    validate_readings(readings, candidate_count, upright_first=settings.get('upright_first', False))
     validate_corrected_readings(readings, language_correction)
     return original_size, readings
 
 
+def _ocr_image(source, path, cache_key, evidence, *, cache_hit):
+    binding = evidence['binding']
+    return dict(id=source['id'], file=str(path), source_sha256=binding['source_sha256'],
+                **{key: evidence[key] for key in ('original_exif_oriented_size', 'rotations', 'seconds')},
+                cache_hit=cache_hit, cache_key=cache_key,
+                **({'decoder': binding['decoder']} if 'decoder' in binding else {}))
+
+
 def run_ocr(inputs, cache=None, binary=None, max_edge=2400, candidate_count=1,
             language_correction=False, custom_words=None, observer=None, use_daemon=True,
-            verify_source_hashes=True, workers=None):
+            verify_source_hashes=True, workers=None, upright_first=False):
     """Read source files only; ignore all manifest fields except id and file."""
-    settings=ocr_settings(max_edge,language_correction,custom_words)
+    settings=ocr_settings(max_edge,language_correction,custom_words,upright_first)
     candidate_count=validate_candidate_count(candidate_count)
     if candidate_count>1:
         settings['candidate_count']=candidate_count
@@ -340,7 +363,24 @@ def run_ocr(inputs, cache=None, binary=None, max_edge=2400, candidate_count=1,
     else:
         resolved_workers = max(1, int(workers))
 
+    def cache_entry(binding, *, native):
+        # Preserve the original key for Vision's native thumbnail decode. PIL
+        # resizes and re-encodes the pixels before Vision sees them.
+        if not native:
+            binding = dict(binding, preprocessing_backend='pil-jpeg-v1')
+        cache_key = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
+        cache_path = Path(cache)/(cache_key+'.json') if cache is not None else None
+        cached = json.loads(cache_path.read_text()) if cache_path and cache_path.exists() else None
+        if cached is not None:
+            if cached.get('binding') != binding:
+                raise ValueError('OCR cache does not match source and settings')
+            validate_readings(cached['rotations'], candidate_count, upright_first)
+            validate_corrected_readings(cached['rotations'], language_correction)
+        return binding, cache_key, cache_path, cached
+
+    prefer_native = use_daemon and observer is None
     prepared = []
+    rows = []
     uncached_indices = []
     for idx, source in enumerate(inputs['images']):
         path=Path(source['file']).resolve()
@@ -355,30 +395,18 @@ def run_ocr(inputs, cache=None, binary=None, max_edge=2400, candidate_count=1,
         decoder=decoder_identity(path)
         if decoder is not None:
             binding['decoder']=decoder
-        cache_key=hashlib.sha256(json.dumps(binding,sort_keys=True).encode()).hexdigest()
-        cache_path=Path(cache)/(cache_key+'.json') if cache is not None else None
-        cached=json.loads(cache_path.read_text()) if cache_path and cache_path.exists() else None
-        if cached is not None:
-            if cached.get('binding')!=binding:
-                raise ValueError('OCR cache does not match source and settings')
-            validate_readings(cached['rotations'],candidate_count)
-            validate_corrected_readings(cached['rotations'],language_correction)
-        else:
+        binding, cache_key, cache_path, cached = cache_entry(binding, native=prefer_native)
+        prepared.append((source, path, source_sha256, binding, cache_key, cache_path))
+        if cached is None:
             uncached_indices.append(idx)
-        prepared.append((source, path, source_sha256, binding, decoder, cache_key, cache_path, cached))
-
-    rows = [None] * len(prepared)
-    for idx, (source, path, source_sha256, binding, decoder, cache_key, cache_path, cached) in enumerate(prepared):
-        if cached is not None:
-            rows[idx] = dict(id=source['id'],file=str(path),source_sha256=source_sha256,
-                             **{key:cached[key] for key in ('original_exif_oriented_size','rotations','seconds')},
-                             cache_hit=True,cache_key=cache_key,
-                             **({'decoder':decoder} if decoder is not None else {}))
+            rows.append(None)
+        else:
+            rows.append(_ocr_image(source, path, cache_key, cached, cache_hit=True))
 
     if not uncached_indices:
         return dict(settings=settings,executable_sha256=executable_sha256,images=rows)
 
-    can_parallel = use_daemon and observer is None and resolved_workers > 1 and len(uncached_indices) > 1
+    can_parallel = prefer_native and resolved_workers > 1 and len(uncached_indices) > 1
     if can_parallel:
         daemons = []
         pool_q = queue.Queue()
@@ -396,7 +424,7 @@ def run_ocr(inputs, cache=None, binary=None, max_edge=2400, candidate_count=1,
                     pool_q.put(d)
 
                 def _process_one(idx):
-                    source, path, source_sha256, binding, decoder, cache_key, cache_path, _ = prepared[idx]
+                    source, path, source_sha256, binding, cache_key, cache_path = prepared[idx]
                     started = time.perf_counter()
                     d = pool_q.get()
                     try:
@@ -414,10 +442,7 @@ def run_ocr(inputs, cache=None, binary=None, max_edge=2400, candidate_count=1,
                                   seconds=time.perf_counter()-started)
                     if cache_path:
                         _write_ocr_cache(cache_path, evidence)
-                    return idx, dict(id=source['id'],file=str(path),source_sha256=source_sha256,
-                                     **{key:evidence[key] for key in ('original_exif_oriented_size','rotations','seconds')},
-                                     cache_hit=False,cache_key=cache_key,
-                                     **({'decoder':decoder} if decoder is not None else {}))
+                    return idx, _ocr_image(source, path, cache_key, evidence, cache_hit=False)
 
                 with ThreadPoolExecutor(max_workers=len(daemons)) as ex:
                     for idx, row in ex.map(_process_one, uncached_indices):
@@ -428,10 +453,10 @@ def run_ocr(inputs, cache=None, binary=None, max_edge=2400, candidate_count=1,
                 _close_ocr_daemon(d)
 
     daemon=None
-    daemon_checked=(not use_daemon) or (observer is not None)
+    daemon_checked=not prefer_native
     try:
         for idx in uncached_indices:
-            source, path, source_sha256, binding, decoder, cache_key, cache_path, _ = prepared[idx]
+            source, path, source_sha256, binding, cache_key, cache_path = prepared[idx]
             started=time.perf_counter()
             if not daemon_checked:
                 daemon=_start_ocr_daemon(binary,settings,candidate_count,language_correction)
@@ -441,6 +466,13 @@ def run_ocr(inputs, cache=None, binary=None, max_edge=2400, candidate_count=1,
                     daemon, path, settings, candidate_count, language_correction
                 )
             else:
+                # Startup can fail, or the daemon can exit between photos. Look
+                # up the fallback key before decoding and use it for any write.
+                if prefer_native:
+                    binding, cache_key, cache_path, cached = cache_entry(binding, native=False)
+                    if cached is not None:
+                        rows[idx] = _ocr_image(source, path, cache_key, cached, cache_hit=True)
+                        continue
                 with open_rgb(path) as original:
                     image=original.copy()
                 try:
@@ -449,18 +481,13 @@ def run_ocr(inputs, cache=None, binary=None, max_edge=2400, candidate_count=1,
                     readings=[]
                     with tempfile.TemporaryDirectory(prefix='surge-ocr-rotations-') as temporary:
                         files={}
-                        for angle in settings['rotations_clockwise']:
+                        # In adaptive mode Swift owns the fallback, even without a daemon.
+                        for angle in ([0] if upright_first else settings['rotations_clockwise']):
                             target=Path(temporary)/f'r{angle:03d}.jpg'
                             with image.rotate(-angle,expand=True) as rotated:
                                 files[str(target.resolve())]=(angle,list(rotated.size))
                                 rotated.save(target,quality=settings['jpeg_quality'],subsampling=settings['subsampling'])
-                        command=[str(binary),temporary]
-                        if candidate_count>1:
-                            command.extend(['--candidate-count',str(candidate_count)])
-                        if language_correction:
-                            command.append('--language-correction')
-                            for word in settings['custom_words']:
-                                command.extend(['--custom-word',word])
+                        command=_ocr_command(binary,temporary,settings,candidate_count,language_correction)
                         if observer:
                             observer('recognizer_started', dict(inputs=[dict(rotation=a, sha256=digest(p), bytes=Path(p).stat().st_size)
                                 for p,(a,size) in sorted(files.items())]))
@@ -478,6 +505,9 @@ def run_ocr(inputs, cache=None, binary=None, max_edge=2400, candidate_count=1,
                             canonical = str(Path(returned).resolve()) if isinstance(returned,str) and Path(returned).is_absolute() else None
                             if canonical not in files:
                                 raise ValueError('OCR returned an unknown source file')
+                            if upright_first:
+                                readings.extend(result['rotations'])
+                                continue
                             angle,size=files[canonical]
                             reading=dict(rotation_clockwise=angle,size=size,seconds=result['seconds'],
                                          text=result.get('text',[]))
@@ -486,7 +516,7 @@ def run_ocr(inputs, cache=None, binary=None, max_edge=2400, candidate_count=1,
                             if 'operating_system' in result:
                                 reading['operating_system']=result['operating_system']
                             readings.append(reading)
-                        validate_readings(readings,candidate_count)
+                        validate_readings(readings,candidate_count,upright_first)
                         validate_corrected_readings(readings,language_correction)
                 finally:
                     image.close()
@@ -497,10 +527,7 @@ def run_ocr(inputs, cache=None, binary=None, max_edge=2400, candidate_count=1,
                           seconds=time.perf_counter()-started)
             if cache_path:
                 _write_ocr_cache(cache_path, evidence)
-            rows[idx] = dict(id=source['id'],file=str(path),source_sha256=source_sha256,
-                             **{key:evidence[key] for key in ('original_exif_oriented_size','rotations','seconds')},
-                             cache_hit=False,cache_key=cache_key,
-                             **({'decoder':decoder} if decoder is not None else {}))
+            rows[idx] = _ocr_image(source, path, cache_key, evidence, cache_hit=False)
     finally:
         _close_ocr_daemon(daemon)
     return dict(settings=settings,executable_sha256=executable_sha256,images=rows)
@@ -557,10 +584,22 @@ def alias_map(context):
     return {literal:next(iter(matches)) for literal,matches in aliases.items() if literal and len(matches)==1}
 
 
+def _complete_token_span(parts, target):
+    """Join adjacent whole tokens without matching inside the first or last one."""
+    for first in range(len(parts)):
+        span = ''
+        for last in range(first, len(parts)):
+            span += parts[last]
+            if span == target:
+                return True
+            if not target.startswith(span):
+                break
+    return False
+
+
 def complete_project_alias(text,literal):
     """Match a whole contiguous token span, permitting punctuation or token joins."""
-    parts=tokens(text);target=normalized(literal)
-    return any(''.join(parts[i:j])==target for i in range(len(parts)) for j in range(i+1,len(parts)+1))
+    return _complete_token_span(tokens(text), normalized(literal))
 
 
 def inverse_bbox(box,rotation):
@@ -750,8 +789,25 @@ def proposals(image,context):
             parts=tokens(text)
             line=''.join(parts)
             segments=[tokens(segment) for segment in non_url_segments(text)]
-            literal={a for a in aliases if any(a in ''.join(segment) if len(a)>=5 else a in segment
-                                              for segment in segments)}
+            def _literal_match(alias, segs, raw):
+                is_handle = '@' in raw or '#' in raw
+                for segment in segs:
+                    if alias in segment:
+                        return True
+                    joined = ''.join(segment)
+                    if len(alias) >= 6 and alias in joined:
+                        return True
+                    if len(alias) == 5 and alias in joined:
+                        if is_handle or _complete_token_span(segment, alias):
+                            return True
+                        # Allow exact single-character duplicate OCR artifact (e.g., "Figmaa" -> "figma")
+                        for tok in segment:
+                            if len(tok) == len(alias) + 1:
+                                for idx in range(len(tok) - 1):
+                                    if tok[idx] == tok[idx + 1] and (tok[:idx] + tok[idx + 1:]) == alias:
+                                        return True
+                return False
+            literal={a for a in aliases if _literal_match(a, segments, text)}
             selected={a:'ocr_literal' for a in literal}
             urls={a: url_evidence(text,a) for a in aliases}
             selected.update({a:'ocr_url_substring' for a,matches in urls.items()
@@ -864,6 +920,8 @@ def main():
     source.add_argument('--inputs',type=Path)
     parser.add_argument('--cache',type=Path)
     parser.add_argument('--ocr-max-edge',type=max_edge_argument,default=2400)
+    parser.add_argument('--upright-first',action='store_true',
+                        help='Only run extra rotations for weak or sideways upright OCR')
     parser.add_argument('--candidate-count',type=candidate_count_argument,default=1,
                         help='Apple Vision alternatives to retain (default: 1; maximum: 10)')
     parser.add_argument('--language-correction',action='store_true',
@@ -885,11 +943,12 @@ def main():
         parser.error('--binary requires --inputs')
     readings=run_ocr(json.loads(raw),args.cache,args.binary,max_edge=args.ocr_max_edge,
                      candidate_count=args.candidate_count,language_correction=args.language_correction,
-                     custom_words=custom_words) if args.inputs else json.loads(raw)
+                     custom_words=custom_words,upright_first=args.upright_first) if args.inputs else json.loads(raw)
     validate_ocr_settings(readings,args.ocr_max_edge,candidate_count=args.candidate_count,
-                          language_correction=args.language_correction,custom_words=custom_words)
+                          language_correction=args.language_correction,custom_words=custom_words,
+                          upright_first=args.upright_first)
     for image in readings.get('images',[]):
-        validate_readings(image['rotations'],args.candidate_count)
+        validate_readings(image['rotations'],args.candidate_count,args.upright_first)
     context_raw=args.context.read_bytes()
     context=json.loads(context_raw)
     result=dict(policy='OCR literal, adjacent duplicate glyph deletion, and opt-in uniquely aliased Vision alternatives; optional canonical company one-edit, unique project-prefix, and short-company consensus candidates; human review only.',

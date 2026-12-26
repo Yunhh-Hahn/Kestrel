@@ -315,6 +315,47 @@
   background: var(--bg-surface);
 }
 .review-pick img { position: absolute; inset: 0; }
+.review-brand-flag,
+.review-product-warning h3 {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.review-brand-flag {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.review-brand-flag svg,
+.review-product-warning svg { color: var(--triage-review); }
+.review-also-check-flag svg,
+.review-also-check svg { color: var(--accent); }
+.review-also-check h3 {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.review-also-check-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 6px;
+}
+.review-also-check-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
 .review-pick img, .review-strip img {
   display: block;
   width: 100%;
