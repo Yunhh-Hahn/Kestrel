@@ -14,6 +14,16 @@ from image_decode import open_rgb
 from rank_sponsor_candidates import digest, read, write
 from vlm_boundary_review import rerank_boundary
 
+BOUNDARY_FRACTION = .07
+GENERATION_SETTINGS = {'temperature': 0.0, 'max_tokens': 128, 'max_slice_nums': 9}
+ENABLE_THINKING = False
+
+
+def _verify_inputs(bindings, message):
+    for path, expected in bindings.items():
+        if digest(path) != expected:
+            raise ValueError(f'{message}: {path}')
+
 
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -26,8 +36,10 @@ def select_band(queue, protected):
     cut = len(queue['review_order']) - len(core)
     if not core <= set(queue['review_order']):
         raise ValueError('Queue lost protected IDs')
-    width = round(.07 * len(order))
+    width = round(BOUNDARY_FRACTION * len(order))
     before = width // 2
+    if not 0 < cut < len(tail) or not before:
+        return tail, []
     return tail, tail[max(0, cut-before):cut+width-before]
 
 
@@ -68,22 +80,32 @@ def parse_output(text, schema):
 def run(args):
     start = time.monotonic()
     config = read(args.config)
-    for path, expected in config['bindings'].items():
-        if digest(path) != expected:
-            raise ValueError(f'Input changed: {path}')
+    _verify_inputs(config['bindings'], 'Input changed')
     for name in ('inputs', 'queue', 'ranking', 'context', 'contract'):
         if config[name] not in config['bindings']:
             raise ValueError(f'Unbound input: {name}')
     rows = read(config['inputs'])['images']
     queue, ranking = read(config['queue']), read(config['ranking'])
     context, contract = read(config['context']), read(config['contract'])
-    if contract['boundary_fraction'] != .07 or contract['settings'] != {'temperature': 0.0, 'max_tokens': 128, 'enable_thinking': False, 'max_slice_nums': 9}:
+    if (contract['boundary_fraction'] != BOUNDARY_FRACTION
+            or contract['settings'] != dict(GENERATION_SETTINGS, enable_thinking=ENABLE_THINKING)):
         raise ValueError('Unsupported boundary contract')
     by_id = {r['id']: r for r in rows}
     ordered = queue['review_order'] + queue['deferred_order']
     if len(by_id) != len(rows) or len(set(ordered)) != len(ordered) or set(ordered) != set(by_id):
         raise ValueError('Queue must partition original inputs')
     tail, band = select_band(queue, ranking['protected'])
+    if not band:
+        args.output.mkdir(exist_ok=False)
+        result = rerank_boundary(ranking['protected'], tail, len(queue['review_order']), [], context, {})
+        write(args.output / 'protocol.json', dict(config=config, band=[], cache_hits=[], missing=[]))
+        write(args.output / 'outputs.json', {})
+        write(args.output / 'decisions.json', result)
+        write(args.output / 'completion.json', dict(
+            status='complete', stop_reason='no_swappable_band', inference_calls=0, selected=0,
+            cache_hits=0, invalid_or_missing=0, seconds=time.monotonic()-start, load_seconds=0,
+            decisions_sha256=digest(args.output / 'decisions.json')))
+        return result
     prompt = contract['prompt_prefix'] + json.dumps({k: context[k] for k in contract['context_fields'] if k in context}, ensure_ascii=False)
     model_path = Path(config['model_path'])
     if model_path.name != contract['model_revision']:
@@ -138,7 +160,7 @@ def run(args):
             write(args.output / 'completion.json', {'status': 'model_load_failed', 'error': repr(error)})
             raise
         load_seconds = time.monotonic() - tick
-        rendered = apply_chat_template(processor, model.config, prompt, num_images=1, enable_thinking=False)
+        rendered = apply_chat_template(processor, model.config, prompt, num_images=1, enable_thinking=ENABLE_THINKING)
         write(args.output / 'effective.json', {'rendered_prompt': rendered, 'load_seconds': load_seconds})
         failures = 0
         with (args.output / 'raw.jsonl').open('x') as stream:
@@ -148,8 +170,9 @@ def run(args):
                 record = {'id': image_id, 'cache_key': keys[image_id]}
                 try:
                     with open_rgb(by_id[image_id]['file']) as image:
-                        result = generate(model, processor, rendered, image=[image], temperature=0.0,
-                            max_tokens=128, max_slice_nums=9, logits_processors=[build_json_schema_logits_processor(processor.tokenizer, contract['schema'])], verbose=False)
+                        processor_logits = build_json_schema_logits_processor(processor.tokenizer, contract['schema'])
+                        result = generate(model, processor, rendered, image=[image],
+                                          logits_processors=[processor_logits], verbose=False, **GENERATION_SETTINGS)
                     record['tokens'] = {k: getattr(result, k, None) for k in ['prompt_tokens', 'generation_tokens']}
                     record['raw'] = result.text
                     record['parsed'] = parse_output(result.text, contract['schema'])
@@ -168,12 +191,15 @@ def run(args):
                 inference_calls += 1
                 print(json.dumps({'completed': inference_calls, 'expected': len(missing), 'seconds': record['seconds'], 'error': record.get('error')}), flush=True)
                 mx.clear_cache()
-                if failures >= 3 or record['peak_memory_bytes'] > 12 * 1024**3 or time.monotonic()-start > 8*3600:
-                    stop_reason = 'consecutive_errors' if failures >= 3 else 'memory_cap' if record['peak_memory_bytes'] > 12 * 1024**3 else 'wall_cap'
+                if failures >= 3:
+                    stop_reason = 'consecutive_errors'
+                elif record['peak_memory_bytes'] > 12 * 1024**3:
+                    stop_reason = 'memory_cap'
+                elif time.monotonic() - start > 8 * 3600:
+                    stop_reason = 'wall_cap'
+                if stop_reason:
                     break
-    for path, expected in config['bindings'].items():
-        if digest(path) != expected:
-            raise ValueError(f'Input changed during execution: {path}')
+    _verify_inputs(config['bindings'], 'Input changed during execution')
     result = rerank_boundary(ranking['protected'], tail, len(queue['review_order']), band, context, outputs)
     if stop_reason:
         result['review_order'] = queue['review_order']

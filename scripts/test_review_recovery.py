@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 import review_recovery as rr
+from stage3_unified_router import finalize_manifest
 import stage2_sponsor_attribution as stage2
 
 
@@ -102,6 +103,10 @@ class ReviewRecoveryTests(unittest.TestCase):
         for r in [answer('Other'), answer(confidence='medium'), answer(route='none'),
                   answer(primary_sponsors=['Acme', 'Other']), {'error': 'bad output'}]:
             self.assertFalse(rr.confirmed(r, packet(0), ctx, 'Acme', stage2.apply_guardrails))
+        self.assertFalse(rr.confirmed(answer(primary_sponsors=['Unknown']), packet(0), ctx,
+                                      'Acme', stage2.apply_guardrails))
+        self.assertTrue(rr.confirmed(answer(primary_sponsors=['Acme', 'Unknown']), packet(0), ctx,
+                                     'Acme', stage2.apply_guardrails))
         self.assertTrue(rr.confirmed(answer(), packet(0), ctx, 'Acme', stage2.apply_guardrails))
 
     def test_review_only_and_targeted_preserve_ready_and_partition(self):
@@ -122,6 +127,8 @@ class ReviewRecoveryTests(unittest.TestCase):
             self.assertEqual(report['added'], 3)
             self.assertEqual(report['named'], int(targeted))
             self.assertEqual(report['call_budget'], int(targeted))
+            self.assertNotIn('needs_review_unique_stacks', m)
+            finalize_manifest(m, None)
             self.assertEqual(m['needs_review_unique_stacks'], 4)
             self.assertEqual(sum(m['folder_counts']['needs_review'].values()), 4)
             self.assertEqual([r['id'] for r in m['needs_review']], [2, 6, 3, 4] if targeted else [2, 3, 4, 5])
@@ -139,7 +146,7 @@ class ReviewRecoveryTests(unittest.TestCase):
             self.assertEqual(report['added'], 0)
             self.assertLessEqual(report['call_budget'], 15)
 
-    def test_recheck_fallback_keeps_only_existing_slots_after_named_rescues(self):
+    def test_recheck_fallback_is_independent_of_buffer_after_named_rescues(self):
         def rejected(i):
             return dict(id=i, tier='rejected', route='none', folder=None, confidence='high',
                         primary_sponsors=[], secondary_sponsors=[], evidence='Unclear mark')
@@ -153,20 +160,26 @@ class ReviewRecoveryTests(unittest.TestCase):
         named = dict(id=3, tier='needs_review', route='sponsor', folder='Acme', primary_sponsors=['Acme'])
         m = dict(auto_attributed=[dict(id=6, folder='Other')], needs_review=[copy.deepcopy(named)],
                  rejected=[rejected(i) for i in (0, 1, 2, 4, 5)], folder_counts={})
-        self.assertEqual(rr.restore_recheck_reviews(None, m, raw, buffer, ctx, rechecked), 3)
+        for reasons in ({}, {99: 'shared'}, {5: 'cap'}):
+            trial = copy.deepcopy(m)
+            self.assertEqual(rr.restore_recheck_reviews(trial, raw, reasons, ctx, rechecked), 4)
+            row = trial['needs_review'][-1]
+            self.assertEqual((row['id'], row['folder'], row['review_reason']), (5, 'Acme', reasons.get(5, 'recheck')))
+        self.assertEqual(rr.restore_recheck_reviews(m, raw, buffer, ctx, rechecked), 4)
+        finalize_manifest(m, None)
         self.assertEqual(m['auto_attributed'], [dict(id=6, folder='Other')])
-        self.assertEqual([r['id'] for r in m['rejected']], [4, 5])
+        self.assertEqual([r['id'] for r in m['rejected']], [4])
         self.assertEqual(m['needs_review'][0]['folder'], 'Acme')
-        self.assertEqual(m['folder_counts']['needs_review'], {'Acme': 3, 'Other': 2})
-        self.assertEqual(m['needs_review_unique_stacks'], 4)
-        product, repeat, both = m['needs_review'][1:]
+        self.assertEqual(m['folder_counts']['needs_review'], {'Acme': 4, 'Other': 2})
+        self.assertEqual(m['needs_review_unique_stacks'], 5)
+        product, repeat, both = m['needs_review'][1:4]
         self.assertEqual(stage2.sponsor_folders(product), ['Acme'])
         self.assertEqual(product['review_evidence']['product'], dict(sponsor='Acme', z_score=7., matching_crops=3))
         self.assertEqual(stage2.sponsor_folders(repeat), ['Other'])
         self.assertEqual(repeat['rep_face_sim'], .87)
         self.assertEqual(stage2.sponsor_folders(both), ['Acme', 'Other'])
         for row in m['needs_review'][1:]:
-            self.assertEqual(row['review_reason'], buffer[row['id']])
+            self.assertEqual(row['review_reason'], buffer.get(row['id'], 'recheck'))
             self.assertEqual(row['review_evidence']['reason'], 'recheck_fallback')
             self.assertEqual(row['review_evidence']['previous_evidence'], 'Unclear mark')
             for owner in row['primary_sponsors']:
@@ -175,7 +188,7 @@ class ReviewRecoveryTests(unittest.TestCase):
             self.assertEqual(row['route'], 'sponsor')
             self.assertEqual(row['confidence'], 'low')
             self.assertFalse(row['secondary_sponsors'])
-        self.assertEqual(rr.restore_recheck_reviews(None, m, raw, buffer, ctx, rechecked), 0)
+        self.assertEqual(rr.restore_recheck_reviews(m, raw, buffer, ctx, rechecked), 0)
 
     def test_recheck_suggestions_exclude_restricted_names_and_merge_matching_signals(self):
         ctx = dict(sponsors=['Acme', 'Host', 'OptOut', 'Club', 'Every sponsor'],
@@ -183,9 +196,10 @@ class ReviewRecoveryTests(unittest.TestCase):
         names = ['OptOut', 'Host', 'Other', 'Club', 'Every sponsor', 'Acme']
         hits = {i: dict(product=(s, 5.3, 3), repeat=(s, .86, 3)) for i, s in enumerate(names)}
         raw = {i: answer(route='none', primary_sponsors=[]) for i in hits}
-        m = dict(needs_review=[], folder_counts={},
+        m = dict(auto_attributed=[], needs_review=[], folder_counts={},
                  rejected=[dict(id=i, tier='rejected', route='none') for i in hits])
-        self.assertEqual(rr.restore_recheck_reviews(None, m, raw, dict.fromkeys(hits, 'rank'), ctx, hits), 1)
+        self.assertEqual(rr.restore_recheck_reviews(m, raw, dict.fromkeys(hits, 'rank'), ctx, hits), 1)
+        finalize_manifest(m, None)
         self.assertEqual(m['folder_counts']['needs_review'], {'Acme': 1})
         self.assertEqual(m['needs_review'][0]['primary_sponsors'], ['Acme'])
         self.assertEqual([r['id'] for r in m['rejected']], list(range(5)))
@@ -196,9 +210,9 @@ class ReviewRecoveryTests(unittest.TestCase):
                 1: dict(product=('Acme', 7., 2), repeat=('Other', .80, 3)),
                 2: dict(product=('Acme', 7., 3), repeat=('Other', .91, 2))}
         raw = {i: answer(route='none', primary_sponsors=[]) for i in hits}
-        m = dict(needs_review=[], folder_counts={},
+        m = dict(auto_attributed=[], needs_review=[], folder_counts={},
                  rejected=[dict(id=i, tier='rejected', route='none') for i in hits])
-        self.assertEqual(rr.restore_recheck_reviews(None, m, raw, dict.fromkeys(hits, 'rank'), ctx, hits), 2)
+        self.assertEqual(rr.restore_recheck_reviews(m, raw, dict.fromkeys(hits, 'rank'), ctx, hits), 2)
         self.assertEqual([r['id'] for r in m['rejected']], [0])
         face, product = m['needs_review']
         self.assertEqual(face['primary_sponsors'], ['Other'])
@@ -221,6 +235,6 @@ class ReviewRecoveryTests(unittest.TestCase):
                 row = dict(dict(id=1, tier='rejected', route='none'), **updates)
                 m = dict(rejected=[row], needs_review=[])
                 before = copy.deepcopy(m)
-                self.assertEqual(rr.restore_recheck_reviews(None, m, {1: record}, {1: 'rank'},
+                self.assertEqual(rr.restore_recheck_reviews(m, {1: record}, {1: 'rank'},
                                                            dict(sponsors=['Acme']), {1: dict(product=('Acme', 6., 3))}), 0)
                 self.assertEqual(m, before)

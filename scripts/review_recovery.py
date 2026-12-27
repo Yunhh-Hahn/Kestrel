@@ -5,6 +5,8 @@ import time
 
 import numpy as np
 
+from attribution_policy import allowed_sponsor_names, has_guard_flags
+
 
 def add_options(parser):
     parser.add_argument('--sponsor-yield', action='store_true',
@@ -117,9 +119,7 @@ def nominate(stage1_dir, built, candidates, ready, raw, budget):
     from deferred_recheck import product_matches
 
     ctx = built['compact_context']
-    excluded = {name.casefold() for k in ('opt_out_sponsors', 'host_names', 'organizer_names')
-                for name in ctx.get(k, []) if isinstance(name, str)}
-    allowed = {s for s in ctx['sponsors'] if s.casefold() not in excluded}
+    allowed = allowed_sponsor_names(ctx)
     products = product_matches(stage1_dir, built['embedding_by_id'], list(candidates), ctx)
     anchors = {}
     for row in ready:
@@ -129,7 +129,7 @@ def nominate(stage1_dir, built, candidates, ready, raw, budget):
         if (row['route'] == 'sponsor' and row['confidence'] == 'high' and owner in allowed
                 and row['primary_sponsors'] == [owner] and 'raw' in record
                 and parsed.get('route') == 'sponsor' and owner in parsed.get('primary_sponsors', [])
-                and not any(row.get(k) for k in ('collision', 'burst_only', 'host_guard_triggered', 'override_used'))):
+                and not has_guard_flags(row, 'collision', 'burst_only')):
             anchors[i] = owner
     nearest = _ready_matches(built, candidates, anchors)
     selected = {}
@@ -155,36 +155,27 @@ def confirmed(record, packet, ctx, owner, guard):
     decision = guard(parsed, packet, ctx)
     return (decision['tier'] != 'rejected' and decision['route'] == 'sponsor'
             and decision['folder'] == owner and decision['primary_sponsors'] == [owner]
-            and not any(decision.get(k) for k in ('override_used', 'off_list_rejected',
-                                                  'host_guard_triggered', 'burst_only', 'collision')))
+            and not has_guard_flags(decision, 'burst_only', 'collision'))
 
 
-def restore_recheck_reviews(stage1_dir, manifest, raw, buffer, context, nominations):
-    """Restore buffered misses only with three local product crops or three sponsor photos."""
-    from stage3_unified_router import _assign_review_burst_stacks
-    from stage2_sponsor_attribution import folder_counts
-
-    eligible = nominations.keys() & buffer.keys() if buffer else set(nominations.keys())
-    if not eligible:
+def restore_recheck_reviews(manifest, raw, buffer, context, nominations):
+    """Restore nominated misses with three local product crops or three sponsor photos."""
+    if not nominations:
         return 0
-    excluded = {name.casefold() for k in ('opt_out_sponsors', 'host_names', 'organizer_names')
-                for name in context.get(k, []) if isinstance(name, str)}
-    excluded.update(('every sponsor', 'company unresolved'))
-    allowed = {s for s in context['sponsors'] if s.casefold() not in excluded}
+    allowed = allowed_sponsor_names(context)
     restored = set()
     review = manifest['needs_review']
     for row in manifest['rejected']:
         i = row['id']
-        if i not in eligible or row['route'] != 'none':
+        if i not in nominations or row['route'] != 'none' or row.get('named_only_excluded'):
             continue
         record = raw.get(i, {})
         parsed = record.get('parsed') or {}
         # A guard can turn a named answer into 'none'. Require an actual unnamed answer, too.
         if ('raw' not in record or record.get('error') or parsed.get('route') != 'none'
                 or parsed.get('primary_sponsors') or parsed.get('secondary_sponsors')
-                or any(row.get(k) for k in ('primary_sponsors', 'secondary_sponsors', 'host_guard_triggered',
-                                            'off_list_rejected', 'override_used', 'burst_only', 'collision',
-                                            'vgr_used', 'escalated'))):
+                or has_guard_flags(row, 'primary_sponsors', 'secondary_sponsors', 'burst_only',
+                                   'collision', 'vgr_used', 'escalated')):
             continue
         trace = dict(reason='recheck_fallback', previous_route='none',
                      previous_confidence=row.get('confidence'), previous_evidence=row.get('evidence'))
@@ -216,17 +207,12 @@ def restore_recheck_reviews(stage1_dir, manifest, raw, buffer, context, nominati
         restored.add(i)
     if restored:
         manifest['rejected'] = [r for r in manifest['rejected'] if r['id'] not in restored]
-        manifest['folder_counts']['needs_review'] = folder_counts(review)
-        manifest['needs_review_unique_stacks'] = _assign_review_burst_stacks(review, stage1_dir)
     return len(restored)
 
 
 def extend_review(stage1_dir, built, manifest, raw, buffer, fraction, reference, judge, guard,
                   max_unresolved_fraction=0.05):
     """Freeze fusion first. Only unjudged, still-filtered shortlist rows can spend extra slots."""
-    from stage3_unified_router import _assign_review_burst_stacks
-    from stage2_sponsor_attribution import folder_counts
-
     started = time.monotonic()
     pending = {r['id']: r for r in manifest['rejected']
                if r['route'] == 'stage1_filtered' and r['id'] not in raw}
@@ -270,8 +256,6 @@ def extend_review(stage1_dir, built, manifest, raw, buffer, fraction, reference,
         review.append(row)
     if reasons:
         manifest['rejected'] = [r for r in manifest['rejected'] if r['id'] not in reasons]
-        manifest['folder_counts']['needs_review'] = folder_counts(review)
-        manifest['needs_review_unique_stacks'] = _assign_review_burst_stacks(review, stage1_dir)
     return dict(eligible=len(candidates), slots=slots, added=len(additions),
                 buffer_added=len(reasons)-len(additions), call_budget=budget, checked=len(selected),
                 named=len(accepted), errors=sum(bool(raw[i].get('error')) for i in selected),

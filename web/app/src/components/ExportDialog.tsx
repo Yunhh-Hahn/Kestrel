@@ -1,13 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import { ApiError, coverageCsvUrl, exportRun, getExportReadiness, pickFolder } from '../api';
+import { errorMessage, formatPhotoCount } from '../format';
 import type { ExportLinkMode, ExportReadiness, ExportResponse } from '../types';
-import { useReviewDialog } from './LoupeDialog';
+import { useReviewDialog } from '../hooks/useReviewDialog';
 
 interface ExportDialogProps {
   runId: string;
-  readyCount: number;
-  reviewCount: number;
   onDismiss: () => void;
 }
 
@@ -57,9 +56,9 @@ function SponsorCoverage({ run_id: runId, coverage, missing_count: missingCount 
 }
 
 export function ExportDialog({
-  runId, readyCount, reviewCount, onDismiss,
+  runId, onDismiss,
 }: ExportDialogProps) {
-  const dialog = useReviewDialog(onDismiss);
+  const { props, close } = useReviewDialog(onDismiss);
   const id = useId();
   const path = useRef<HTMLInputElement>(null);
   const target = useRef<HTMLInputElement>(null);
@@ -70,7 +69,10 @@ export function ExportDialog({
   const [mode, setMode] = useState<ExportLinkMode>('clone');
   const [includeReview, setIncludeReview] = useState(false);
   const [readiness, setReadiness] = useState<ExportReadiness | null>();
-  const [holdUnresolved, setHoldUnresolved] = useState(false);
+  const [holdUnresolved, setHoldUnresolved] = useState(true);
+  const [ignoreUnreadable, setIgnoreUnreadable] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [checkError, setCheckError] = useState('');
   const [invalid, setInvalid] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -78,25 +80,32 @@ export function ExportDialog({
   const [copyStatus, setCopyStatus] = useState('');
   const checking = readiness === undefined;
   const privacy = readiness?.privacy;
-  const showPrivacy = privacy && (
-    privacy.sessions > 0 || privacy.unresolved_candidates > 0 || privacy.unprocessed_people > 0
-  );
+  const showPrivacy = privacy && (privacy.sessions > 0 || privacy.confirmed_excluded > 0 || privacy.unreadable_sessions > 0);
+  const hasUnreadable = !!readiness && readiness.privacy.unreadable_sessions > 0;
+  const blocked = !readiness || readiness.run_id !== runId || (hasUnreadable && !ignoreUnreadable);
+  const readyCount = readiness ? readiness.ready_count - (holdUnresolved ? readiness.held_ready : 0) : 0;
+  const reviewCount = readiness ? readiness.review_count - (holdUnresolved ? readiness.held_review : 0) : 0;
   const total = readyCount + (includeReview ? reviewCount : 0);
-  const close = () => dialog.ref.current?.close();
 
   useEffect(() => {
     let ignore = false;
+    setCheckError('');
+    setIgnoreUnreadable(false);
     setReadiness(undefined);
     getExportReadiness(runId).then(data => {
       if (ignore) return;
-      setHoldUnresolved(data.privacy.unresolved_candidates > 0);
+      if (data.run_id !== runId || !Array.isArray(data.privacy?.applied_excluded_photo_ids)
+        || !Array.isArray(data.privacy.flagged_unapplied_photo_ids)
+        || !Number.isInteger(data.privacy.unreadable_sessions)) throw new Error('Incomplete readiness response.');
+      setHoldUnresolved(true);
       setReadiness(data);
-    }).catch(() => {
-      // Older servers can still export without readiness data.
-      if (!ignore) setReadiness(null);
+    }).catch(reason => {
+      if (ignore) return;
+      setCheckError(reason instanceof ApiError ? reason.message : 'Could not verify export readiness.');
+      setReadiness(null);
     });
     return () => { ignore = true; };
-  }, [runId]);
+  }, [runId, attempt]);
 
   // Select just the new folder name once the controlled input has its full path.
   useLayoutEffect(() => {
@@ -131,7 +140,7 @@ export function ExportDialog({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || picking || checking || !total || !directory.trim()) return;
+    if (busy || picking || blocked || !total || !directory.trim()) return;
     setError('');
     setBusy(true);
     try {
@@ -139,10 +148,16 @@ export function ExportDialog({
         export_dir: directory.trim(),
         link_mode: mode,
         include_needs_review: includeReview,
-        hold_unresolved_takedowns: readiness ? holdUnresolved : undefined,
+        hold_unresolved_takedowns: holdUnresolved,
+        ignore_unreadable_sessions: ignoreUnreadable,
       }));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Check the destination and try again.');
+      if (reason instanceof ApiError && reason.status === 409) {
+        setReadiness(null);
+        setCheckError(reason.message);
+      } else {
+        setError(errorMessage(reason, 'Check the destination and try again.'));
+      }
     } finally {
       setBusy(false);
     }
@@ -161,7 +176,7 @@ export function ExportDialog({
   }
 
   return (
-    <dialog {...dialog} closedby="any" className="review-dialog review-export" aria-labelledby={id}>
+    <dialog {...props} className="review-dialog review-export" aria-labelledby={id}>
       <header>
         <h2 id={id}>{result ? 'Export complete' : 'Export folders'}</h2>
         <button type="button" onClick={close} aria-label="Close export">
@@ -240,12 +255,27 @@ export function ExportDialog({
               onChange={event => setIncludeReview(event.target.checked)} />
             Include photos still to review ({reviewCount})
           </label>
+          {!checking && blocked && (
+            <div role="alert">
+              <p>{checkError || 'Privacy coverage is incomplete. Resolve unreadable takedown sessions or override below.'}</p>
+              {hasUnreadable && (
+                <label>
+                  <input type="checkbox" checked={ignoreUnreadable} disabled={busy}
+                    onChange={event => setIgnoreUnreadable(event.target.checked)} />
+                  Ignore unreadable takedown sessions and export anyway
+                </label>
+              )}
+              <button type="button" onClick={() => setAttempt(n => n + 1)}>Retry checks</button>
+            </div>
+          )}
           {readiness && <SponsorCoverage {...readiness} />}
           {showPrivacy && (
             <section className="review-export-privacy">
               <h3>Privacy check</h3>
               <dl>
-                <dt>Confirmed exclusions</dt><dd>{privacy.confirmed_excluded}</dd>
+                <dt>Applied exclusions</dt><dd>{privacy.applied_excluded_photo_ids.length}</dd>
+                <dt>Flagged and held automatically</dt><dd>{privacy.flagged_unapplied_photo_ids.length}</dd>
+                <dt>Unreadable sessions</dt><dd>{privacy.unreadable_sessions}</dd>
                 <dt>Unresolved candidates</dt><dd>{privacy.unresolved_candidates}</dd>
                 <dt>Unprocessed people</dt><dd>{privacy.unprocessed_people}</dd>
               </dl>
@@ -256,14 +286,14 @@ export function ExportDialog({
               </label>
             </section>
           )}
-          <div className="review-export-summary" role="status" aria-atomic="true">
-            <strong>{total} {total === 1 ? 'photo' : 'photos'} from the entire run</strong>
+          {readiness && <div className="review-export-summary" role="status" aria-atomic="true">
+            <strong>{formatPhotoCount(total)} from the entire run</strong>
             <p>{readyCount} ready{includeReview && ` · ${reviewCount} to review`}</p>
-          </div>
+          </div>}
           {error && <p role="alert">Export failed. {error}</p>}
           <footer>
             <button type="button" onClick={close}>{busy ? 'Close' : 'Cancel'}</button>
-            <button type="submit" className="review-primary" disabled={busy || picking || checking || !total}>
+            <button type="submit" className="review-primary" disabled={busy || picking || blocked || !total}>
               {busy ? 'Exporting…' : checking ? 'Checking…' : 'Export folders'}
             </button>
           </footer>

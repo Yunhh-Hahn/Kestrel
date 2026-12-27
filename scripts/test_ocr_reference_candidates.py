@@ -6,10 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
+import ocr_reference_candidates as ocr
 from ocr_reference_candidates import alias_map, inverse_bbox, proposals, run_ocr, digest, main, validate_readings
 
 
@@ -133,7 +134,6 @@ class OcrProposalTests(unittest.TestCase):
         self.assertEqual(proposals(image,context)['candidates'],[])
 
     def test_short_company_consensus_rejects_uncorroborated_or_ambiguous(self):
-        import copy
         context=self.context('Zeta',short_company_ocr_consensus=True)
         variants=[]
         one=self.consensus_image();one['rotations'].pop();variants.append(one)
@@ -589,9 +589,7 @@ class SourceOcrTests(unittest.TestCase):
             run_ocr(self.inputs,language_correction=False,custom_words=[])
         cache=self.root/'corrected-cache'
         words=['AMD Labs','Example Works','AMD Labs']
-        observed=[]
-        def corrected_process(command,**kwargs):
-            observed.append(command)
+        def corrected_process(command, **_kwargs):
             self.assertIn('--language-correction',command)
             if 'AMD Labs' in command:
                 self.assertIn('Example Works',command)
@@ -757,6 +755,61 @@ class SourceOcrTests(unittest.TestCase):
         self.assertFalse((self.root/'cache').exists())
         self.assertFalse(self.directories[-1].exists())
 
+    def test_failed_and_malformed_observations_cannot_enter_cache(self):
+        cache = self.root / 'cache'
+        for observation in [{}, dict(text='  '), dict(text='a', confidence=True),
+                            dict(text='a', confidence=float('nan')), dict(text='a', confidence=-1),
+                            dict(text='a', error='failed'), dict(text='a', status='error')]:
+            def malformed(command, **options):
+                rows = [json.loads(line) for line in self.process(command, **options).splitlines()]
+                rows[0]['text'] = [observation]
+                return '\n'.join(json.dumps(row) for row in rows)
+            with (self.subTest(observation=observation), patch.object(subprocess, 'check_output', side_effect=malformed),
+                  self.assertRaises(ValueError)):
+                run_ocr(self.inputs, cache, self.binary, use_daemon=False)
+            self.assertFalse(cache.exists())
+        for marker in [dict(status='failed'), dict(error='failure')]:
+            with self.assertRaises(ValueError):
+                validate_readings([dict(rotation_clockwise=0, text=[], **marker)], upright_first=True)
+
+    def test_startup_and_request_timeouts_reap_workers(self):
+        for startup in (True, False):
+            proc = Mock()
+            proc.poll.return_value = None
+            proc.wait.side_effect = [subprocess.TimeoutExpired('ocr', 2), 0]
+            timeout = subprocess.TimeoutExpired('ocr', 1)
+            lines = [timeout] if startup else ['{"daemon_ready":true}', timeout]
+            with (self.subTest(startup=startup), patch.object(subprocess, 'Popen', return_value=proc),
+                  patch.object(ocr, '_daemon_line', side_effect=lines),
+                  patch.object(subprocess, 'check_output', side_effect=timeout) as directory,
+                  self.assertRaises(subprocess.TimeoutExpired)):
+                run_ocr(self.inputs, self.root / 'cache', self.binary)
+            self.assertGreater(directory.call_args.kwargs['timeout'], 0)
+            proc.kill.assert_called_once()
+            self.assertEqual(proc.wait.call_count, 2)
+            self.assertFalse((self.root / 'cache').exists())
+
+    def test_dead_daemons_fall_back_to_pil_in_serial_and_parallel(self):
+        second = self.root / 'second.png'
+        Image.new('RGB', (24,12), 'black').save(second)
+        inputs = dict(images=self.inputs['images'] + [dict(id=digest(second), file=str(second))])
+        for workers in (1, 2):
+            cache = self.root / f'cache-{workers}'
+            daemons = [Mock() for _ in range(workers)]
+            for daemon in daemons:
+                daemon.poll.return_value = None
+            with (self.subTest(workers=workers), patch.object(ocr, '_start_ocr_daemon', side_effect=daemons),
+                  patch.object(ocr, '_run_daemon_request', side_effect=EOFError) as request,
+                  patch.object(subprocess, 'check_output', side_effect=self.process)):
+                result = run_ocr(inputs, cache, self.binary, workers=workers)
+            self.assertEqual(request.call_count, workers)
+            self.assertEqual([r['id'] for r in result['images']], [r['id'] for r in inputs['images']])
+            for daemon in daemons:
+                daemon.wait.assert_called_once()
+            for row in result['images']:
+                payload = json.loads((cache / (row['cache_key']+'.json')).read_text())
+                self.assertEqual(payload['binding']['preprocessing_backend'], 'pil-jpeg-v1')
+
     def test_parallel_daemons_preserve_order_and_write_caches(self):
         import io, threading
         photos = []
@@ -768,22 +821,15 @@ class SourceOcrTests(unittest.TestCase):
         started = []
 
         class FakeDaemon:
-            def __init__(self, idx):
-                self.idx = idx
-                self.stdin = io.StringIO()
-                self.stdout = io.StringIO()
+            def __init__(self):
                 self.closed = False
-                self._last = None
-                self.stdin_orig = self.stdin
-                class _In:
-                    def __init__(inner):
-                        inner.closed = False
+
+                class _In(io.StringIO):
                     def write(inner, s):
-                        req = json.loads(s)
-                        self._last = req
+                        inner.path = json.loads(s)['file']
                         return len(s)
                     def flush(inner):
-                        p = self._last['file']
+                        p = inner.path
                         rots = [
                             dict(rotation_clockwise=a, size=[40, 20], seconds=0.01,
                                  text=[dict(text=Path(p).stem, confidence=0.9, region_index=0, box_in_region=[0,0,1,1])])
@@ -792,22 +838,18 @@ class SourceOcrTests(unittest.TestCase):
                         self.stdout = io.StringIO(json.dumps(dict(
                             file=p, original_exif_oriented_size=[40, 20], rotations=rots, seconds=0.01
                         )) + '\n')
-                    def close(inner):
-                        inner.closed = True
                 self.stdin = _In()
             def poll(self):
                 return None if not self.closed else 0
-            def wait(self, timeout=None):
+            def wait(self, **_kwargs):
                 self.closed = True
                 return 0
-            def terminate(self):
-                self.closed = True
             def kill(self):
                 self.closed = True
 
-        def fake_start(*args, **kwargs):
+        def fake_start(*_args):
             with lock:
-                d = FakeDaemon(len(started))
+                d = FakeDaemon()
                 started.append(d)
                 return d
 
@@ -815,6 +857,7 @@ class SourceOcrTests(unittest.TestCase):
         with patch('ocr_reference_candidates._start_ocr_daemon', side_effect=fake_start):
             res = run_ocr({'images': photos}, cache_dir, self.binary, workers=2)
         self.assertEqual(len(started), 2)
+        self.assertTrue(all(d.closed and d.stdin.closed and d.stdout.closed for d in started))
         self.assertEqual([r['id'] for r in res['images']], [p['id'] for p in photos])
         self.assertEqual([r['rotations'][0]['text'][0]['text'] for r in res['images']],
                          ['p0', 'p1', 'p2', 'p3'])

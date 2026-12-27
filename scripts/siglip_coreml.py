@@ -46,8 +46,11 @@ class CoreMLEncoder(Encoder):
     def __init__(self, package, manifest_sha256):
         try:
             import coremltools as ct
-            self.model = ct.models.MLModel(str(package), compute_units=ct.ComputeUnit.CPU_AND_NE)
         except (ImportError, AttributeError, RuntimeError, OSError, ValueError) as error:
+            raise CoreMLUnavailable(f'Core ML load failed: {error}') from error
+        try:
+            self.model = ct.models.MLModel(str(package), compute_units=ct.ComputeUnit.CPU_AND_NE)
+        except Exception as error:  # Core ML Tools 9 also throws plain Exception.
             raise CoreMLUnavailable(f'Core ML load failed: {error}') from error
         self.cache_signature = dict(CONTRACT, backend='coreml', unit='CPU_AND_NE',
                                     coremltools=ct.__version__, macos=platform.mac_ver()[0],
@@ -63,6 +66,9 @@ class CoreMLEncoder(Encoder):
                 pixels = np.ascontiguousarray(self.lut[rgb.transpose(2, 0, 1)[None]])
                 try:
                     prediction = self.model.predict({'pixels': pixels})
+                except Exception as error:
+                    raise CoreMLUnavailable(f'Core ML prediction failed: {error}') from error
+                try:
                     row = np.asarray(prediction['features'], dtype=np.float32)
                 except (RuntimeError, OSError, ValueError, TypeError, KeyError) as error:
                     raise CoreMLUnavailable(f'Core ML prediction failed: {error}') from error

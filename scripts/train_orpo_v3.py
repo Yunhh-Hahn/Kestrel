@@ -20,6 +20,8 @@ Usage:
 """
 import argparse
 import gc
+from contextlib import ExitStack, contextmanager
+import tempfile
 import json
 import math
 import os
@@ -39,8 +41,6 @@ from image_decode import open_rgb
 from stage2_sponsor_attribution import (
     DEFAULT_SETTINGS,
     ENUM_ESCAPE_ADDENDUM,
-    JSON_SCHEMA,
-    POLICY_PROMPT,
     StaticSystemPrefixCache,
     apply_guardrails,
     attach_lora_adapter,
@@ -48,7 +48,7 @@ from stage2_sponsor_attribution import (
     build_stage1_packets,
     build_system_prompt,
     build_user_prompt,
-    canon_key,
+    lora_adapter_provenance,
     compact_context,
     make_resolver,
     read_json,
@@ -63,6 +63,8 @@ DEFAULT_MODEL_PATH = (
     '32f3e8ecf65426fc3306969496342d504bfa13f3'
 )
 DEFAULT_OUT_DIR = REPO_ROOT / 'Results/distill-orpo-v3'
+PAIRS_FILENAME = 'pairs-2025-2026.jsonl'
+TRAIN_YEARS = (2025, 2026)
 
 DEFAULT_SOURCES = {
     2024: {
@@ -87,6 +89,52 @@ DEFAULT_SOURCES = {
     },
 }
 DEFAULT_TEACHER_INDEX = REPO_ROOT / 'Results/distill-astra-v1/dataset-index.json'
+
+
+def require_fresh(*paths):
+    destinations = [Path(path).absolute() for path in paths]
+    if len(set(destinations)) != len(destinations):
+        raise ValueError('Output paths must be distinct')
+    for path in destinations:
+        if path.exists() or path.is_symlink():
+            raise FileExistsError(path)
+    return destinations
+
+
+@contextmanager
+def new_outputs(*paths):
+    """Stage files beside their destinations, then link each finished file exclusively."""
+    destinations = require_fresh(*paths)
+    with ExitStack() as stack:
+        staged = []
+        for path in destinations:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            folder = stack.enter_context(tempfile.TemporaryDirectory(dir=path.parent))
+            staged.append(Path(folder) / path.name)
+        yield staged
+        published = []
+        try:
+            for source, path in zip(staged, destinations):
+                os.link(source, path)
+                published.append((source, path))
+        except BaseException:
+            for source, path in published:
+                if path.exists() and source.samefile(path):
+                    path.unlink()
+            raise
+
+
+def write_json(path, data):
+    """Write a UTF-8 JSON artifact to a fresh staging path."""
+    with path.open('x', encoding='utf-8') as stream:
+        json.dump(data, stream, indent=2, ensure_ascii=False)
+        stream.write('\n')
+
+
+def write_rows(path, rows):
+    with path.open('x') as stream:
+        for row in rows:
+            stream.write(json.dumps(row, ensure_ascii=False) + '\n')
 
 
 def normalize_ascii_quotes(text):
@@ -272,9 +320,172 @@ def _route_sponsor_key(obj):
     return (obj.get('route'), tuple(sorted(obj.get('primary_sponsors') or [])))
 
 
+def _album_files(year):
+    path = Path(DEFAULT_SOURCES[year]['stage1_dir']) / 'inputs.json'
+    rows = read_json(path)['images']
+    files = {row['id']: row['file'] for row in rows}
+    if not files or len(files) != len(rows) or any(not re.fullmatch('[0-9a-f]{64}', pid) for pid in files):
+        raise ValueError(f'Invalid original SHA256 manifest for {year}')
+    return files
+
+
+def holdout_ids(year=2024):
+    cfg = DEFAULT_SOURCES[year]
+    labels = load_ground_truth_by_id(cfg['labels_path'], compact_context(read_json(cfg['context_path'])))
+    if not labels:
+        raise ValueError(f'Missing holdout labels for {year}')
+    return set(_album_files(year)) | set(labels)
+
+
+def verify_original(row):
+    if sha256_file(row['file']) != row['id']:
+        raise ValueError(f"Original SHA256 mismatch for {row['id']}")
+
+
+def _teacher_records(index_path, years):
+    records = {}
+    if index_path and Path(index_path).is_file():
+        for rel in read_json(index_path)['files']:
+            path = REPO_ROOT / rel
+            if path.is_file():
+                record = read_json(path)
+                year = int(record['year'])
+                if year in years:
+                    records[year, record['id']] = record
+    return records
+
+
+def target_evidence(gt, prediction, resolve):
+    """Borrow text only on exact, fully resolved route and primary-set agreement."""
+    evidence = gt.get('evidence') or ''
+    if not is_generic_fallback_evidence(evidence) or prediction.get('route') != gt['route']:
+        return evidence
+    expected = {resolve(n) for n in gt.get('primary_sponsors') or []}
+    actual = {resolve(n) for n in prediction.get('primary_sponsors') or []}
+    if (None not in actual and actual == expected
+            and not is_generic_fallback_evidence(prediction.get('evidence'))):
+        return prediction['evidence']
+    return evidence
+
+
+def sft_target(gt, prediction, resolve):
+    if gt:
+        if gt.get('uninspected_migrated'):
+            return None
+        source = 'gt_neg' if gt['route'] == 'none' else 'gt_pos'
+        target = dict(gt, evidence=target_evidence(gt, prediction, resolve), confidence='high')
+    elif prediction.get('route') == 'none':
+        source = 'teacher_neg'
+        target = dict(route='none', evidence=prediction.get('evidence'), confidence='high')
+    else:
+        return None
+    return source, normalize_target_json(target, resolve)
+
+
+def _validate_pair(row, gt, resolve, teachers, predictions, student_logs):
+    source, category = row.get('source'), row.get('category')
+    chosen, rejected = row['chosen'], row['rejected']
+    for target in (chosen, rejected):
+        if not isinstance(target, dict) or normalize_target_json(target, resolve) != target:
+            raise ValueError('Expected a canonical training response')
+    if _route_sponsor_key(chosen) == _route_sponsor_key(rejected):
+        raise ValueError('Preference targets must differ')
+    if source == 'teacher_vs_base4b' and category == 'teacher_correction':
+        teacher = teachers.get((row['year'], row['id']))
+        if not teacher or normalize_target_json(teacher['target'], resolve) != chosen:
+            raise ValueError('Unverified teacher correction')
+    elif not gt or gt.get('uninspected_migrated') or _route_sponsor_key(chosen) != _route_sponsor_key(gt):
+        return False
+    elif source == 'pos_anchor_vs_synth_none':
+        return category == 'pos_anchor' and chosen['route'] in ('sponsor', 'every_sponsor') and rejected['route'] == 'none'
+    elif source not in ('gt_vs_base4b', 'gt_vs_orpo_v2', 'gt_vs_student_2b'):
+        raise ValueError('Unknown preference provenance')
+    else:
+        expected = ('fp_to_none' if chosen['route'] == 'none' else
+                    'fn_to_pos' if rejected['route'] in ('none', 'uncertain') else 'wrong_sponsor')
+        if category != expected:
+            raise ValueError('Preference category contradicts the target routes')
+    base, v2 = predictions
+    if source == 'gt_vs_student_2b':
+        log = row.get('student_log')
+        if not log or not row.get('student_log_sha256'):
+            raise ValueError('Missing student prediction provenance')
+        binding = (log, row['student_log_sha256'])
+        if binding not in student_logs:
+            if sha256_file(log) != binding[1]:
+                raise ValueError('Student prediction log changed')
+            student_logs[binding] = _load_raw_2a(log)
+        raw = student_logs[binding].get(row['id'])
+    else:
+        raw = (v2 if source == 'gt_vs_orpo_v2' else base).get(row['id'])
+    if not raw or normalize_target_json(raw, resolve) != rejected:
+        raise ValueError('Rejected response does not match the recorded prediction')
+    return True
+
+
+def source_predictions(cfg):
+    return tuple(_load_raw_2a(cfg[k]) if cfg.get(k) else {}
+                 for k in ('base_raw_path', 'orpo_v2_raw_path'))
+
+
+def validated_rows(rows, *, sft=False, importing=False, teacher_index=None):
+    """Bind rows to original album membership, current prompts and independent labels."""
+    excluded = holdout_ids()
+    teachers = _teacher_records(teacher_index or DEFAULT_TEACHER_INDEX, TRAIN_YEARS) if any(
+        r.get('category') == 'teacher_correction' for r in rows) else {}
+    sources = {}
+    student_logs = {}
+    accepted = []
+    for row in rows:
+        year, pid = row.get('year'), row.get('id')
+        if type(year) is not int or year not in TRAIN_YEARS or pid in excluded:
+            raise ValueError('Training year or holdout overlap is invalid')
+        if year not in sources:
+            cfg = DEFAULT_SOURCES[year]
+            cctx = compact_context(read_json(cfg['context_path']))
+            built = build_stage1_packets(cfg['stage1_dir'], context_path=cfg['context_path'])
+            sources[year] = (_album_files(year), cctx, make_resolver(cctx),
+                             load_ground_truth_by_id(cfg['labels_path'], cctx),
+                             {p['id']: p for p in built['shortlist_packets']}, source_predictions(cfg))
+        files, cctx, resolve, labels, packets, predictions = sources[year]
+        if pid not in files or Path(row['file']).resolve() != Path(files[pid]).resolve() or row['compact_context'] != cctx:
+            raise ValueError('Training row does not match source album and context')
+        gt = labels.get(pid)
+        if sft:
+            base, v2 = predictions
+            expected = sft_target(gt, v2.get(pid, base.get(pid, {})), resolve)
+            valid = expected == (row.get('source'), row.get('target'))
+        else:
+            valid = _validate_pair(row, gt, resolve, teachers, predictions, student_logs)
+        if not valid or pid not in packets:
+            if importing:
+                continue
+            raise ValueError(f'Ineligible or stale training example {pid}')
+        evidence = {k: packets[pid].get(k) for k in ('ocr_lines', 'evidence_crop')}
+        if not importing and any(row[k] != v for k, v in evidence.items()):
+            raise ValueError('Training evidence differs from the source packet')
+        verify_original(row)
+        accepted.append(dict(row, **evidence))
+    if not accepted:
+        raise ValueError('No eligible training examples')
+    return accepted
+
+
+def read_training_rows(path, **options):
+    lines = Path(path).read_text().splitlines()
+    return validated_rows([json.loads(line) for line in lines if line.strip()], **options)
+
+
+def training_prompt(row, enum_escape=False):
+    """Render both chat turns locally with the same production filters and policy."""
+    cctx = compact_context(row['compact_context'])
+    return dict(system_prompt=build_system_prompt(cctx, addendum=ENUM_ESCAPE_ADDENDUM if enum_escape else None),
+                user_prompt=build_user_prompt(row['ocr_lines'], row.get('evidence_crop') is not None))
+
+
 def build_orpo_v3_dataset(
     out_dir=DEFAULT_OUT_DIR,
-    train_years=(2025, 2026),
+    train_years=TRAIN_YEARS,
     holdout_year=2024,
     teacher_index_path=DEFAULT_TEACHER_INDEX,
     extra_student_raw_paths=None,
@@ -287,57 +498,39 @@ def build_orpo_v3_dataset(
     """Curate a balanced, strictly leak-free ORPO v3 preference-pair dataset from 2025 + 2026."""
     rng = random.Random(seed)
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    pairs_path = out_dir / PAIRS_FILENAME
+    summary_path = out_dir / 'dataset-summary.json'
+    require_fresh(pairs_path, summary_path)
     extra_student_raw_paths = extra_student_raw_paths or {}
+    if holdout_year != 2024 or not set(train_years).issubset(TRAIN_YEARS):
+        raise ValueError('Only 2025 and 2026 training with a 2024 holdout is supported')
+    excluded = holdout_ids(holdout_year)
+    teacher_by_yr_id = _teacher_records(teacher_index_path, train_years)
 
-    # Load holdout IDs strictly for zero-leakage verification (fail closed)
-    holdout_cfg = DEFAULT_SOURCES.get(holdout_year)
-    if not holdout_cfg or not holdout_cfg['labels_path'].exists():
-        raise RuntimeError(f'Missing holdout labels for year {holdout_year}')
-    h_ctx = compact_context(read_json(holdout_cfg['context_path']))
-    holdout_ids = set(load_ground_truth_by_id(holdout_cfg['labels_path'], h_ctx).keys())
-    if not holdout_ids:
-        raise RuntimeError(f'Loaded empty holdout ID set for year {holdout_year}')
-
-    # Load optional gpt-6.2-astra teacher labels (2025 + 2026 only)
-    teacher_by_yr_id = {}
-    if teacher_index_path and Path(teacher_index_path).exists():
-        t_idx = read_json(teacher_index_path)
-        for rel in t_idx.get('files', []):
-            tf = REPO_ROOT / rel
-            if not tf.exists():
-                continue
-            trec = read_json(tf)
-            yr = int(trec['year'])
-            if yr == holdout_year or yr not in train_years:
-                continue
-            teacher_by_yr_id[(yr, trec['id'])] = trec
-
-    buckets = {
-        'teacher_correction': [],
-        'fp_to_none': [],
-        'fn_to_pos': [],
-        'wrong_sponsor': [],
-        'pos_anchor': [],
+    caps = {
+        'teacher_correction': None,
+        'fp_to_none': max_fp_to_none,
+        'fn_to_pos': max_fn_to_pos,
+        'wrong_sponsor': max_wrong_sponsor,
+        'pos_anchor': max_pos_anchors,
     }
-    seen_photo_keys = set()
+    buckets = {category: [] for category in caps}
 
     for yr in train_years:
-        if yr == holdout_year:
-            raise ValueError(f'Holdout year {holdout_year} cannot appear in train_years')
         cfg = DEFAULT_SOURCES[yr]
         built = build_stage1_packets(cfg['stage1_dir'], context_path=cfg['context_path'])
         cctx = built['compact_context']
         resolve = make_resolver(cctx)
         gt_map = load_ground_truth_by_id(cfg['labels_path'], cctx)
-        base_map = _load_raw_2a(cfg['base_raw_path'])
-        v2_map = _load_raw_2a(cfg['orpo_v2_raw_path']) if cfg.get('orpo_v2_raw_path') else {}
+        base_map, v2_map = source_predictions(cfg)
         stud_path = extra_student_raw_paths.get(yr)
         stud_map = _load_raw_2a(stud_path) if stud_path and Path(stud_path).is_file() else {}
+        student_binding = (dict(student_log=str(Path(stud_path).resolve()), student_log_sha256=sha256_file(stud_path))
+                           if stud_map else {})
         pkt_by_id = {p['id']: p for p in built['shortlist_packets']}
 
         for pid, pkt in pkt_by_id.items():
-            if pid in holdout_ids:
+            if pid in excluded:
                 raise RuntimeError(f'Leakage detected: photo {pid} appears in holdout year {holdout_year}')
             gt = gt_map.get(pid)
             base_pred = base_map.get(pid)
@@ -366,6 +559,7 @@ def build_orpo_v3_dataset(
                     'compact_context': cctx,
                     'category': category,
                     'source': source_tag,
+                    **(student_binding if source_tag == 'gt_vs_student_2b' else {}),
                     'chosen': ch,
                     'rejected': rj,
                 }
@@ -377,16 +571,11 @@ def build_orpo_v3_dataset(
                     rec = _make_record('teacher_correction', t_norm, base_norm, 'teacher_vs_base4b')
                     if rec:
                         buckets['teacher_correction'].append(rec)
-                        seen_photo_keys.add((yr, pid))
                         continue
 
-            gt_key = (gt['route'], tuple(sorted(gt['primary_sponsors'])))
-            gt_ev = gt['evidence']
+            gt_ev = target_evidence(gt, v2_pred or {}, resolve)
             if is_generic_fallback_evidence(gt_ev):
-                for cand in (v2_norm, base_norm):
-                    if cand is not None and _route_sponsor_key(cand) == gt_key and not is_generic_fallback_evidence(cand.get('evidence')):
-                        gt_ev = cand['evidence']
-                        break
+                gt_ev = target_evidence(gt, base_pred, resolve)
             gt_target = normalize_target_json({
                 'evidence': gt_ev,
                 'route': gt['route'],
@@ -418,17 +607,14 @@ def build_orpo_v3_dataset(
                     rec = _make_record('fp_to_none', gt_target, wrong_pred, wrong_src)
                     if rec:
                         buckets['fp_to_none'].append(rec)
-                        seen_photo_keys.add((yr, pid))
                 elif gt_target['route'] in ('sponsor', 'every_sponsor') and wrong_pred['route'] in ('none', 'uncertain'):
                     rec = _make_record('fn_to_pos', gt_target, wrong_pred, wrong_src)
                     if rec:
                         buckets['fn_to_pos'].append(rec)
-                        seen_photo_keys.add((yr, pid))
                 elif gt_target['route'] in ('sponsor', 'every_sponsor') and wrong_pred['route'] in ('sponsor', 'every_sponsor'):
                     rec = _make_record('wrong_sponsor', gt_target, wrong_pred, wrong_src)
                     if rec:
                         buckets['wrong_sponsor'].append(rec)
-                        seen_photo_keys.add((yr, pid))
             elif gt_target['route'] in ('sponsor', 'every_sponsor'):
                 # 3) Positive retention anchors: base 4B got it right; contrast against a false-negative rejection
                 synth_neg = {
@@ -442,38 +628,24 @@ def build_orpo_v3_dataset(
                 rec = _make_record('pos_anchor', chosen_pos, synth_neg, 'pos_anchor_vs_synth_none')
                 if rec:
                     buckets['pos_anchor'].append(rec)
-                    seen_photo_keys.add((yr, pid))
 
-    caps = {
-        'teacher_correction': None,
-        'fp_to_none': max_fp_to_none,
-        'fn_to_pos': max_fn_to_pos,
-        'wrong_sponsor': max_wrong_sponsor,
-        'pos_anchor': max_pos_anchors,
-    }
     selected = []
     available_counts = {k: len(v) for k, v in buckets.items()}
     selected_counts = {}
     for cat, rows in buckets.items():
-        rows = list(rows)
         rng.shuffle(rows)
-        cap = caps[cat]
-        chosen_rows = rows if cap is None else rows[:cap]
+        chosen_rows = rows[:caps[cat]]
         selected_counts[cat] = len(chosen_rows)
         selected.extend(chosen_rows)
     rng.shuffle(selected)
 
     # Final hard leak check
     train_ids = {r['id'] for r in selected}
-    overlap = train_ids & holdout_ids
+    overlap = train_ids & excluded
     if overlap:
         raise RuntimeError(f'Leakage check failed: {len(overlap)} overlapping IDs with holdout {holdout_year}')
 
-    pairs_path = out_dir / 'pairs-2025-2026.jsonl'
-    with pairs_path.open('w') as f:
-        for row in selected:
-            f.write(json.dumps(row, ensure_ascii=False) + '\n')
-
+    selected = validated_rows(selected, teacher_index=teacher_index_path)
     by_year = Counter(r['year'] for r in selected)
     by_chosen_route = Counter(r['chosen']['route'] for r in selected)
     by_rejected_route = Counter(r['rejected']['route'] for r in selected)
@@ -489,26 +661,28 @@ def build_orpo_v3_dataset(
         'chosen_route_counts': dict(sorted(by_chosen_route.items())),
         'rejected_route_counts': dict(sorted(by_rejected_route.items())),
         'pairs_file': str(pairs_path),
-        'pairs_sha256': sha256_file(pairs_path),
     }
-    (out_dir / 'dataset-summary.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False) + '\n')
+    with new_outputs(pairs_path, summary_path) as (staged, receipt):
+        write_rows(staged, selected)
+        summary['pairs_sha256'] = sha256_file(staged)
+        write_json(receipt, summary)
     return summary
 
 
+def resized_pair_images(decoded, crop, settings=DEFAULT_SETTINGS):
+    """Prepare the same overview and optional detail for local training and both bundles."""
+    edge = settings['overview_max_edge']
+    if crop is None:
+        return [resize_max(decoded, edge)]
+    with decoded.crop(tuple(crop)) as detail:
+        return [resize_max(decoded, settings.get('overview_max_edge_cropped', edge)),
+                resize_max(detail, settings['crop_max_edge'])]
+
+
 def _load_pair_images(rec, settings=DEFAULT_SETTINGS):
-    imgs = []
-    has_crop = rec.get('evidence_crop') is not None
-    ov_edge = (
-        settings.get('overview_max_edge_cropped', settings['overview_max_edge'])
-        if has_crop
-        else settings['overview_max_edge']
-    )
+    verify_original(rec)
     with open_rgb(rec['file']) as decoded:
-        imgs.append(resize_max(decoded, ov_edge))
-        if has_crop:
-            x0, y0, x1, y1 = rec['evidence_crop']
-            imgs.append(resize_max(decoded.crop((x0, y0, x1, y1)), settings['crop_max_edge']))
-    return imgs
+        return resized_pair_images(decoded, rec.get('evidence_crop'), settings)
 
 
 def orpo_scalar_grads(lp_w, lp_l, orpo_lambda=0.15):
@@ -550,6 +724,13 @@ def train_orpo_v3(
     seed=42,
 ):
     """Run MLX ORPO v3 training (Hong et al., EMNLP 2024) on Qwen3.5-4B-MLX-4bit."""
+    out_path = Path(output_adapter_path).absolute()
+    meta_path = out_path.with_suffix('.json')
+    require_fresh(out_path, meta_path)
+    pairs_sha256 = sha256_file(pairs_path)
+    pairs = read_training_rows(pairs_path)
+    if pairs_sha256 != sha256_file(pairs_path):
+        raise ValueError('Training dataset changed during validation')
     os.environ['HF_HUB_OFFLINE'] = '1'
     os.environ['TRANSFORMERS_OFFLINE'] = '1'
 
@@ -561,10 +742,6 @@ def train_orpo_v3(
     from mlx_vlm.models.base import create_attention_mask
     from mlx_vlm.prompt_utils import apply_chat_template
     from mlx_vlm.trainer import get_peft_model
-
-    pairs = [json.loads(l) for l in Path(pairs_path).read_text().splitlines() if l.strip()]
-    if not pairs:
-        raise ValueError(f'No training pairs in {pairs_path}')
 
     rng = random.Random(seed)
     mx.random.seed(seed)
@@ -653,18 +830,22 @@ def train_orpo_v3(
         tok_lp = mx.take_along_axis(log_probs, c_arr[:, :, None], axis=-1).squeeze(-1)
         return mx.mean(tok_lp)
 
-    def _prefill_frozen_prefix(prompt_inputs, comp_ids):
+    def _completion_inputs(model_ref, prompt_inputs, comp_ids):
         p_ids = prompt_inputs['input_ids']
         c_arr = mx.array([comp_ids], dtype=p_ids.dtype)
         full_ids = mx.concatenate([p_ids, c_arr], axis=1)
         p_len = int(p_ids.shape[1])
         attn_mask = mx.ones(full_ids.shape, dtype=mx.int32)
-        emb = model.get_input_embeddings(
+        emb = model_ref.get_input_embeddings(
             full_ids,
             prompt_inputs.get('pixel_values'),
             mask=attn_mask,
             image_grid_thw=prompt_inputs.get('image_grid_thw'),
         )
+        return full_ids, c_arr, p_len, emb
+
+    def _prefill_frozen_prefix(prompt_inputs, comp_ids):
+        _, c_arr, p_len, emb = _completion_inputs(model, prompt_inputs, comp_ids)
         lm_model = model.language_model.model
         h = emb.inputs_embeds
         pos_ids = emb.position_ids
@@ -695,17 +876,7 @@ def train_orpo_v3(
         return _completion_mean_logprob_from_hidden(lm, lm.model.norm(h), c_arr, p_len)
 
     def _full_seq_mean_logprob(model_ref, prompt_inputs, comp_ids):
-        p_ids = prompt_inputs['input_ids']
-        c_arr = mx.array([comp_ids], dtype=p_ids.dtype)
-        full_ids = mx.concatenate([p_ids, c_arr], axis=1)
-        p_len = int(p_ids.shape[1])
-        attn_mask = mx.ones(full_ids.shape, dtype=mx.int32)
-        emb = model_ref.get_input_embeddings(
-            full_ids,
-            prompt_inputs.get('pixel_values'),
-            mask=attn_mask,
-            image_grid_thw=prompt_inputs.get('image_grid_thw'),
-        )
+        full_ids, c_arr, p_len, emb = _completion_inputs(model_ref, prompt_inputs, comp_ids)
         lm = model_ref.language_model
         h_norm = lm.model(
             full_ids,
@@ -729,8 +900,8 @@ def train_orpo_v3(
         for idx, rec in enumerate(order, 1):
             imgs = _load_pair_images(rec)
             try:
-                sys_txt = build_system_prompt(rec['compact_context'])
-                user_txt = build_user_prompt(rec['ocr_lines'], rec.get('evidence_crop') is not None)
+                prompt = training_prompt(rec)
+                sys_txt, user_txt = prompt['system_prompt'], prompt['user_prompt']
                 rendered = apply_chat_template(
                     processor,
                     model.config,
@@ -768,7 +939,7 @@ def train_orpo_v3(
                     mx.eval(lp_l, grad_l)
                     del pref_l
 
-                loss_val, _sft_l, _or_l, log_or, coef_w, coef_l = orpo_scalar_grads(
+                loss_val, _, _, log_or, coef_w, coef_l = orpo_scalar_grads(
                     float(lp_w.item()), float(lp_l.item()), orpo_lambda=orpo_lambda,
                 )
                 cw = mx.array(coef_w, dtype=mx.float32)
@@ -812,10 +983,7 @@ def train_orpo_v3(
                 gc.collect()
         mx.clear_cache()
 
-    out_path = Path(output_adapter_path).resolve()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
     weights = dict(tree_flatten(model.trainable_parameters()))
-    mx.save_safetensors(str(out_path), weights)
     meta = {
         'model_dir': str(Path(model_path).resolve()),
         'weight_scope': 'model',
@@ -826,24 +994,27 @@ def train_orpo_v3(
         'method': 'orpo_v3_scaled_proj',
         'pairs': len(pairs),
         'pairs_file': str(Path(pairs_path).resolve()),
-        'pairs_sha256': sha256_file(pairs_path),
+        'pairs_sha256': pairs_sha256,
         'epochs': int(epochs),
         'lr': float(lr),
         'orpo_lambda': float(orpo_lambda),
         'grad_accum': int(grad_accum),
         'trainable_params': int(trainable_params),
-        'train_years': [2025, 2026],
+        'train_years': sorted({row['year'] for row in pairs}),
+        'seed': seed,
         'holdout_years': [2024],
         'train_seconds': round(time.monotonic() - train_t0, 1),
     }
-    meta_path = out_path.with_suffix('.json')
-    meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + '\n')
+    with new_outputs(out_path, meta_path) as (adapter, receipt):
+        mx.save_safetensors(str(adapter), weights)
+        write_json(receipt, meta)
     print(json.dumps({'event': 'orpo_v3_saved', 'adapter': str(out_path), 'meta': str(meta_path)}), flush=True)
     return meta
 
 
 def select_2024_n40_subset(seed=42):
     """Deterministically select 20 diverse 2024 true positives + 20 hardest 2024 Stage 1 negatives."""
+    # Keep the public seed argument for compatibility. Selection follows shortlist order.
     cfg = DEFAULT_SOURCES[2024]
     built = build_stage1_packets(cfg['stage1_dir'], context_path=cfg['context_path'])
     cctx = built['compact_context']
@@ -878,8 +1049,18 @@ def select_2024_n40_subset(seed=42):
     return built, cctx, gt_map, selected_pos + selected_neg
 
 
-def eval_2024_n40(model_path, adapter_path=None, out_json=None, configs=None):
+def eval_2024_n40(model_path, adapter_path=None, out_json=None, configs=None, *, enum_escape_only=False):
     """Run clean held-out StormHacks 2024 n=40 evaluation across base, --enum-escape, and ORPO v3."""
+    if out_json:
+        report_path = Path(out_json)
+        raw_path = report_path.with_suffix('.raw.jsonl')
+        require_fresh(report_path, raw_path)
+    if enum_escape_only:
+        adapter_path = None
+    elif configs is None and adapter_path is None:
+        raise ValueError('Specify an adapter or select enum_escape_only')
+    if adapter_path is not None and not Path(adapter_path).is_file():
+        raise FileNotFoundError(adapter_path)
     os.environ['HF_HUB_OFFLINE'] = '1'
     os.environ['TRANSFORMERS_OFFLINE'] = '1'
 
@@ -887,7 +1068,7 @@ def eval_2024_n40(model_path, adapter_path=None, out_json=None, configs=None):
     from mlx_vlm import load as vlm_load
     from mlx_vlm.structured import build_json_schema_logits_processor
 
-    built, cctx, gt_map, eval_pkts = select_2024_n40_subset()
+    _, cctx, gt_map, eval_pkts = select_2024_n40_subset()
     resolve = make_resolver(cctx)
 
     if configs is None:
@@ -903,11 +1084,15 @@ def eval_2024_n40(model_path, adapter_path=None, out_json=None, configs=None):
                 {'name': 'base_4b_enum_escape', 'adapter': None, 'lora_alpha': 0.0, 'enum_escape': True},
             ]
 
-    results = []
+    model_dir = Path(model_path).resolve(strict=True)
+    generation = dict(temperature=0.0, max_tokens=192, seed=0)
+    results, records = [], []
     for cfg in configs:
         t0 = time.monotonic()
         model, processor = vlm_load(str(model_path), trust_remote_code=False)
+        provenance = None
         if cfg.get('adapter'):
+            provenance = lora_adapter_provenance(cfg['adapter'], cfg['lora_alpha'])
             attach_lora_adapter(model, Path(cfg['adapter']).resolve(strict=True), float(cfg['lora_alpha']), mx)
         tok = getattr(processor, 'tokenizer', processor)
         use_ee = bool(cfg.get('enum_escape'))
@@ -926,21 +1111,28 @@ def eval_2024_n40(model_path, adapter_path=None, out_json=None, configs=None):
                 pos_total += 1
             else:
                 neg_total += 1
-            imgs = _load_pair_images(pkt)
             tick = time.monotonic()
+            imgs = []
+            record = dict(config=cfg['name'], id=pkt['id'], file=pkt['file'],
+                          evidence_crop=pkt.get('evidence_crop'), expected=gt, raw=None)
             try:
+                imgs = _load_pair_images(pkt)
                 u_txt = build_user_prompt(pkt['ocr_lines'], pkt['evidence_crop'] is not None)
+                record['user_prompt'] = u_txt
                 lp = build_json_schema_logits_processor(tok, schema)
-                out = pc.generate(imgs, u_txt, temperature=0.0, max_tokens=192, seed=0, logits_processors=[lp])
+                out = pc.generate(imgs, u_txt, **generation, logits_processors=[lp])
+                record['raw'] = out.text
                 parsed = json.loads(out.text)
                 dec = apply_guardrails(parsed, pkt, cctx)
-            except Exception:
+            except Exception as error:
+                record['error'] = repr(error)
                 invalid += 1
                 dec = {'route': 'invalid', 'primary_sponsors': []}
             finally:
                 for im in imgs:
                     im.close()
             times.append(time.monotonic() - tick)
+            records.append(dict(record, seconds=times[-1], decision=dec))
 
             pred_route = dec['route']
             pred_sp = {resolve(s) for s in dec.get('primary_sponsors') or [] if resolve(s)}
@@ -970,15 +1162,29 @@ def eval_2024_n40(model_path, adapter_path=None, out_json=None, configs=None):
         }
         results.append(row)
         print(json.dumps(row), flush=True)
+        row.update(settings={**cfg, 'adapter': str(cfg['adapter']) if cfg.get('adapter') else None},
+                   adapter=provenance, system_prompt=sys_txt, schema=schema)
         del model, processor, pc
         gc.collect()
         mx.clear_cache()
 
-    report = {'benchmark': 'stormhacks2024_heldout_n40', 'results': results}
+    report = {
+        'benchmark': 'stormhacks2024_heldout_n40', 'results': results,
+        'model_path': str(model_dir), 'model_revision': model_dir.name,
+        'model_files': {str(path.relative_to(model_dir)): sha256_file(path)
+                        for path in sorted(model_dir.rglob('*')) if path.is_file()},
+        'selected_ids': [pkt['id'] for pkt in eval_pkts], 'generation': generation,
+        'image_settings': DEFAULT_SETTINGS, 'enable_thinking': False,
+        'context_sha256': sha256_file(DEFAULT_SOURCES[2024]['context_path']),
+        'labels_sha256': sha256_file(DEFAULT_SOURCES[2024]['labels_path']),
+    }
     if out_json:
-        p = Path(out_json)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n')
+        with new_outputs(raw_path, report_path) as (raw, summary):
+            write_rows(raw, records)
+            report.update(raw_file=raw_path.name, raw_sha256=sha256_file(raw))
+            write_json(summary, report)
+    else:
+        report['records'] = records
     return report
 
 
@@ -989,8 +1195,8 @@ def main():
     parser.add_argument('--eval-2024-n40', action='store_true', help='Run clean held-out StormHacks 2024 n=40 A/B evaluation')
     parser.add_argument('--out-dir', type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument('--model-path', type=Path, default=DEFAULT_MODEL_PATH)
-    parser.add_argument('--pairs', type=Path, default=DEFAULT_OUT_DIR / 'pairs-2025-2026.jsonl')
-    parser.add_argument('--adapter', type=Path, default=DEFAULT_OUT_DIR / 'lora-orpo-v3-r16-top8.safetensors')
+    parser.add_argument('--pairs', type=Path)
+    parser.add_argument('--adapter', type=Path)
     parser.add_argument('--rank', type=int, default=16)
     parser.add_argument('--alpha', type=float, default=32.0)
     parser.add_argument('--layer-start', type=int, default=24)
@@ -1006,13 +1212,22 @@ def main():
     if not (args.build_dataset or args.train or args.eval_2024_n40):
         parser.error('Specify at least one of --build-dataset, --train, or --eval-2024-n40')
 
+    args.adapter = args.adapter or args.out_dir / 'lora-orpo-v3-r16-top8.safetensors'
+    if args.eval_2024_n40:
+        eval_path = args.out_dir / ('eval-2024-n40-enum-escape.json' if args.enum_escape_only else 'eval-2024-n40.json')
+        require_fresh(eval_path, eval_path.with_suffix('.raw.jsonl'))
+    if args.train:
+        require_fresh(args.adapter, args.adapter.with_suffix('.json'))
+    if args.eval_2024_n40 and not args.enum_escape_only and not args.train and not args.adapter.is_file():
+        parser.error(f'Missing requested adapter {args.adapter}. Use --enum-escape-only for a base comparison.')
     if args.build_dataset:
         summary = build_orpo_v3_dataset(out_dir=args.out_dir, seed=args.seed)
+        args.pairs = args.pairs or Path(summary['pairs_file'])
         print(json.dumps(summary, indent=2))
 
     if args.train:
         train_orpo_v3(
-            pairs_path=args.pairs,
+            pairs_path=args.pairs or args.out_dir / PAIRS_FILENAME,
             model_path=args.model_path,
             output_adapter_path=args.adapter,
             rank=args.rank,
@@ -1027,11 +1242,11 @@ def main():
         )
 
     if args.eval_2024_n40:
-        adapter_arg = None if args.enum_escape_only else (args.adapter if args.adapter.exists() else None)
+        adapter_arg = None if args.enum_escape_only else args.adapter
         eval_2024_n40(
             model_path=args.model_path,
-            adapter_path=adapter_arg,
-            out_json=args.out_dir / ('eval-2024-n40-enum-escape.json' if args.enum_escape_only else 'eval-2024-n40.json'),
+            adapter_path=adapter_arg, enum_escape_only=args.enum_escape_only,
+            out_json=eval_path,
         )
 
 

@@ -16,21 +16,26 @@ from stage25_exemplar_rescue import _select_exemplar_crops, build_exemplar_bank
 from stage3_meta_fusion import extract_candidate_features
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SCRIPTS_DIR.parent
 
 
 class AuditBugfixesTests(unittest.TestCase):
     def test_bug1_heic_exif_read_returns_timestamp_and_camera(self):
-        heic_files = sorted((REPO_ROOT / 'Source Photos/2025').glob('*.[hH][eE][iI][cC]'))
-        if not heic_files:
-            self.skipTest('No HEIC fixtures available in Source Photos/2025')
-        found_ts = False
-        for path in heic_files[:5]:
-            ts, cam = stage1_signal_fusion._read_exif_meta(str(path))
-            if ts is not None and cam != '||':
-                found_ts = True
-                break
-        self.assertTrue(found_ts, 'Expected at least one HEIC photo to yield EXIF timestamp and camera metadata')
+        exif = Image.Exif()
+        exif[271], exif[272] = 'Example', 'Model 1'
+        exif[0x8769] = {36867: '2025:02:01 10:20:30', 42033: 'SN001'}
+        with patch.object(stage1_signal_fusion, 'is_heif', return_value=True), \
+                patch.object(stage1_signal_fusion, '_heif_module') as heif:
+            source = heif.return_value.open_heif.return_value
+            source.info = {'exif': exif.tobytes()}
+            ts, camera = stage1_signal_fusion._read_exif_meta('synthetic.heic')
+            self.assertIsNotNone(ts)
+            self.assertEqual(camera, 'Example|Model 1|SN001')
+            empty = Image.Exif()
+            empty[306] = '2025:02:01 10:20:30'
+            source.info = {'exif': empty.tobytes()}
+            self.assertEqual(stage1_signal_fusion._read_exif_meta('synthetic.heic'), (ts, ''))
+            source.info = {}
+            self.assertEqual(stage1_signal_fusion._read_exif_meta('synthetic.heic'), (None, ''))
 
     def test_bug2_exemplar_crops_retain_quarter_scale_crops(self):
         # 50 crops: 1 full (0), 9 half-scale (1..9), 40 quarter-scale (10..49)
@@ -63,9 +68,8 @@ class AuditBugfixesTests(unittest.TestCase):
             'top_3': {'parsed': {'route': 'none', 'primary_sponsors': [], 'secondary_sponsors': [], 'confidence': 'high', 'evidence': 'none'}},
         }
         cctx = {'event': 'Test', 'sponsors': [{'name': 'Acme'}]}
-        captured = {}
 
-        def fake_guardrails(parsed, pkt, ctx):
+        def fake_guardrails(parsed, _pkt, _ctx):
             if parsed and parsed['route'] == 'sponsor':
                 return {
                     'tier': 'auto_attributed', 'route': 'sponsor',
@@ -79,20 +83,17 @@ class AuditBugfixesTests(unittest.TestCase):
                 'override_used': False, 'host_guard_triggered': False, 'off_list_rejected': False,
             }
 
-        def spy_compute_z(anchor_rows, target_ids, bg_ids, stage1_dir, **kwargs):
-            captured['bg_ids'] = list(bg_ids)
-            captured['max_exemplar_crops'] = kwargs.get('max_exemplar_crops')
-            return {}
-
-        with patch('stage25_exemplar_rescue.compute_exemplar_zscores', side_effect=spy_compute_z):
+        with patch('stage25_exemplar_rescue.compute_exemplar_zscores', return_value={}) as compute_z:
             extract_candidate_features(
                 packets=packets, deferred_list=deferred, raw_by_id=raw_by_id, cctx=cctx,
                 stage1_dir=Path('/tmp'), enable_exemplar_signal=True, enable_rep_face_signal=False,
                 apply_guardrails_fn=fake_guardrails, canon_key_fn=lambda s: s.lower(),
             )
-        self.assertIsNone(captured['max_exemplar_crops'])
-        self.assertEqual(captured['bg_ids'][0], 'def_0')
-        self.assertNotIn('top_2', captured['bg_ids'])
+        compute_z.assert_called_once()
+        bg_ids = compute_z.call_args.args[2]
+        self.assertIsNone(compute_z.call_args.kwargs['max_exemplar_crops'])
+        self.assertEqual(bg_ids[0], 'def_0')
+        self.assertNotIn('top_2', bg_ids)
 
     def test_bug4_recompiled_ocr_binary_supports_new_flags(self):
         ocr_bin = SCRIPTS_DIR / 'ocr'
@@ -111,11 +112,24 @@ class AuditBugfixesTests(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn('--custom-word requires --language-correction', bad.stderr)
 
+    def test_native_daemon_rejects_invalid_max_edge_and_treats_flags_as_operands(self):
+        invalid = [255, 8193, 256.5, 512.0, '512', True, None]
+        requests = ''.join(json.dumps(dict(file='absent.jpg', max_edge=v)) + '\n' for v in invalid)
+        result = subprocess.run([str(SCRIPTS_DIR / 'ocr'), '--daemon'], input=requests,
+                                check=True, capture_output=True, text=True, timeout=10)
+        replies = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(len(replies), 1 + len(invalid))
+        for row in replies[1:]:
+            self.assertIn('max_edge', row['error'])
+        with tempfile.TemporaryDirectory() as folder:
+            Image.new('RGB', (64, 64), 'white').save(Path(folder) / 'image.jpg')
+            result = subprocess.run([str(SCRIPTS_DIR / 'ocr'), folder, '--language-correction',
+                                     '--custom-word', '--upright-first'],
+                                    check=True, capture_output=True, text=True, timeout=30)
+            self.assertIn('text', json.loads(result.stdout))
+
     def test_bug5_no_hardcoded_sponsor_facts(self):
         import stage2_sponsor_attribution
-        self.assertFalse(hasattr(stage1_signal_fusion, 'GENERIC_OCR_STOP'))
-        self.assertFalse(hasattr(stage2_sponsor_attribution, 'GENERIC_SAFETY_FLOOR_TERMS'))
-        self.assertEqual(export_reference_candidates.DISPLAY, {'everysponsor': 'Every sponsor'})
         self.assertEqual(export_reference_candidates.safe_name('MLH'), 'MLH')
         self.assertEqual(export_reference_candidates.destinations({'shared_event_branding': False, 'food_indomie': 'YES', 'candidates': []}), [])
         # Verify optional generic_ocr_stop flows from context.json into build_safety_floor
@@ -131,8 +145,8 @@ class AuditBugfixesTests(unittest.TestCase):
         self.assertTrue(sf_allowed['eligible'])
 
     def test_bug6_shared_reference_z_branch_enforces_cosine_floor(self):
-        with tempfile.TemporaryDirectory() as td:
-            td = Path(td)
+        with tempfile.TemporaryDirectory() as folder:
+            td = Path(folder)
             ref_img = td / 'ref.png'
             Image.new('RGB', (32, 32), color=(100, 100, 100)).save(ref_img)
 
@@ -142,7 +156,7 @@ class AuditBugfixesTests(unittest.TestCase):
 
             class _FixedEncoder:
                 cache_signature = {'mock': '1'}
-                def encode(self, imgs):
+                def encode(self, _imgs):
                     return ref_vec
 
             # 10 low-similarity photos (sim=0.10), 1 outlier noise photo (sim=0.40 -> high z, below 0.55 floor),

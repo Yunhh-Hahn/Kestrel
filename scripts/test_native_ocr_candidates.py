@@ -177,7 +177,8 @@ class Native(unittest.TestCase):
 
     def test_default_ocr_observer_receipts_and_context_independent_cache(self):
         binary=self.root/'ocr';binary.write_bytes(b'synthetic executable identity');events=[]
-        def recognize(command,text):
+        def recognize(command,text,timeout=None):
+            self.assertGreater(timeout,0)
             return '\n'.join(json.dumps(dict(file=str(p.resolve()),seconds=.001,text=[])) for p in sorted(Path(command[1]).glob('*.jpg')))
         manifest=dict(images=[dict(id=self.digest,file=str(self.image))])
         with patch.object(ocr.subprocess,'check_output',side_effect=recognize) as call:

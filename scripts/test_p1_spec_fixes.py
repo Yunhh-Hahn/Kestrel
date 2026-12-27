@@ -1,4 +1,5 @@
 """Regression tests for P1 Stage 1, OCR, Stage 2, Stage 2.5, rep-face, and Stage 3 fixes."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -224,15 +225,30 @@ class P1SpecFixTests(unittest.TestCase):
         self.assertGreater(t_auto, 1.0)
         self.assertGreater(t_rev, 1.0)
 
+    def test_conformal_thresholds_recheck_ties_clamps_and_rounding(self):
+        for positive, negative in ((.9, .9), (.99, .96), (.82222, .82221)):
+            threshold, _ = calibrate_conformal_thresholds(
+                [positive] * 20 + [negative] * 20, [1] * 20 + [0] * 20, [True] * 40)
+            self.assertGreater(threshold, 1.)
+
     def test_emeans_rescue_skips_verified_none(self):
-        with tempfile.TemporaryDirectory() as td:
-            td = Path(td)
-            (td / 'rankings.json').write_text('{"images": []}')
-            rescued, remaining, _ = emeans_rescue_rejected(
-                [], [{'id': 'p1', 'route': 'verified_none'}], td,
-            )
-            self.assertEqual(rescued, [])
-            self.assertEqual(len(remaining), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            basis = np.eye(256, dtype=np.float32)
+            np.savez(td / 'match.npz', features=basis[:1])
+            np.savez(td / 'noise.npz', features=basis[1:2])
+            rows = [dict(id=str(i), file=str(i), stage1_rank=i, crop_source='none') for i in range(25)]
+            idx = [dict(id=i, embedding_file=str(td / ('match.npz' if i in ('0', 'a') else 'noise.npz')))
+                   for i in ['a', *(row['id'] for row in rows)]]
+            (td / 'embedding-index.json').write_text(json.dumps(dict(images=idx)))
+            anchors = [dict(id='a', route='sponsor', primary_sponsors=['Acme'])]
+            rescued, _, _ = emeans_rescue_rejected(anchors, rows, td)
+            self.assertEqual([r['id'] for r in rescued], ['0'])
+            for change in (dict(route='verified_none'), dict(route='stage2_skipped'), dict(named_only_excluded=True)):
+                trial = [dict(rows[0], **change), *rows[1:]]
+                rescued, remaining, _ = emeans_rescue_rejected(anchors, trial, td)
+                self.assertFalse(rescued)
+                self.assertEqual(remaining, trial)
 
     def test_attach_lora_alpha_zero_skips_wrapping(self):
         with tempfile.TemporaryDirectory() as td:

@@ -1,5 +1,10 @@
 """Local synthetic cases for opt-in Review suggestions from a single camera."""
 import unittest
+from pathlib import Path
+import tempfile
+import json
+
+import stage2_sponsor_attribution as stage2
 from unittest.mock import patch
 
 import numpy as np
@@ -29,7 +34,7 @@ class ReviewBurstTests(unittest.TestCase):
     def run_bursts(self, blocked=()):
         with (patch.object(bursts, '_read_exif_meta', side_effect=self.meta.__getitem__),
               patch.object(bursts, '_load_global_vec', side_effect=self.vectors.__getitem__)):
-            return bursts.recover_bursts(None, self.built, self.m, self.raw, blocked)
+            return bursts.recover_bursts(self.built, self.m, self.raw, blocked)
 
     def test_one_suggestion_per_anchor_never_promotes_or_chains(self):
         self.m['rejected'].append(dict(self.target, id='y', file='y'))
@@ -41,14 +46,33 @@ class ReviewBurstTests(unittest.TestCase):
         self.assertEqual([r['id'] for r in self.m['rejected']], ['y'])
         self.assertEqual(self.target['tier'], 'needs_review')
         self.assertEqual(self.target['review_evidence']['anchors'], ['a'])
+        bursts.finalize_manifest(self.m, None)
         self.assertEqual(self.m['folder_counts']['needs_review'], {'Acme': 1})
+
+    def test_stacks_require_all_destinations_and_isolate_warnings(self):
+        rows = [dict(id=str(i), file=str(i), route='sponsor', folder=names[0],
+                     primary_sponsors=list(names)) for i, names in enumerate(('A', 'AB', 'BA', 'AB', 'AB'))]
+        for r in rows[-2:]:
+            r['product_warning'] = {'reason': 'mark_and_code'}
+        manifest = dict(auto_attributed=[], needs_review=rows)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            np.savez(path / 'e.npz', features=[[1., 0.]])
+            (path / 'rankings.json').write_text(json.dumps({'images': [
+                dict(id=r['id'], embedding_file=str(path / 'e.npz')) for r in rows]}))
+            with patch.object(bursts, '_read_exif_meta', return_value=(10, 'cam')):
+                bursts.finalize_manifest(manifest, path)
+        self.assertEqual(manifest['needs_review_unique_stacks'], 4)
+        self.assertEqual([r['review_stack_representative'] for r in rows], [True, True, False, True, True])
+        self.assertEqual(rows[1]['review_stack_id'], rows[2]['review_stack_id'])
+        self.assertEqual(manifest['folder_counts']['needs_review'], {'A': 5, 'B': 4})
 
     def test_named_and_protected_decisions_survive(self):
         self.m['needs_review'].append(dict(self.target, id='y', file='y', folder='Other',
                                            tier='needs_review', route='sponsor', primary_sponsors=['Other']))
         self.assertEqual(self.run_bursts({'x'})['added'], 0)
         self.assertEqual(self.m['needs_review'][0]['folder'], 'Other')
-        for flag in ('vgr_used', 'escalated', 'host_guard_triggered', 'off_list_rejected', 'override_used'):
+        for flag in ('named_only_excluded', 'vgr_used', 'escalated', 'host_guard_triggered', 'off_list_rejected', 'override_used'):
             self.target[flag] = True
             self.assertEqual(self.run_bursts()['added'], 0)
             del self.target[flag]
@@ -67,9 +91,16 @@ class ReviewBurstTests(unittest.TestCase):
         self.assertEqual(self.run_bursts()['added'], 0)
         c = dict(self.m['auto_attributed'][0], id='c', file='c', rep_face_sim=.9)
         self.m['auto_attributed'].append(c)
-        self.raw['c'] = dict(parsed=c.copy(), raw='sponsor')
+        c['meta_source'] = 'fast_track_positive'
+        self.packets['c'].update(visual_top5=[dict(owner='Acme', z_score=3.1)],
+                                 ocr_hits=[dict(owner='Acme', term='acme', alnum_len=4, exact_token=True)])
+        self.raw['c'] = stage2._fast_track_record({'id': 'c'}, self.packets['c'])
         self.assertEqual(self.run_bursts()['added'], 0)
         del c['rep_face_sim']
+        direct = self.packets['c'].pop('ocr_hits')
+        self.packets['c']['ocr_hits'] = []
+        self.assertEqual(self.run_bursts()['added'], 0)
+        self.packets['c']['ocr_hits'] = direct
         self.assertEqual(self.run_bursts()['added'], 1)
         self.assertEqual(self.target['review_evidence']['anchors'], ['a', 'c'])
 

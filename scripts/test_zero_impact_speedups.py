@@ -11,13 +11,7 @@ from PIL import Image
 
 from image_decode import open_rgb, oriented_size
 from ocr_reference_candidates import digest as ocr_digest
-from reference_retrieval import (
-    crop_boxes,
-    digest as retrieval_digest,
-    embedding_cache_path,
-    embeddings,
-    retrieve,
-)
+from reference_retrieval import digest as retrieval_digest, retrieve
 from rep_face_rescue import FaceEmbedder
 from stage3_meta_fusion import extract_candidate_features
 from stage3_unified_router import route_and_fuse_album
@@ -29,14 +23,12 @@ class _MockPreparedEncoder:
     def __init__(self):
         self.cache_signature = {'mock': '1.0'}
         self.prepare_calls = 0
-        self.encode_prepared_calls = 0
 
     def prepare_batches(self, images):
         self.prepare_calls += 1
         return [np.asarray(im.resize((8, 8)), dtype=np.float32) for im in images]
 
     def encode_prepared(self, batches):
-        self.encode_prepared_calls += 1
         vecs = []
         for arr in batches:
             v = arr.reshape(-1)[:16]
@@ -257,7 +249,7 @@ class ZeroImpactSpeedupsTests(unittest.TestCase):
         self.assertNotIn('boundary_contract', src)
 
     def test_run_ocr_uses_single_persistent_daemon_and_skips_python_decode(self):
-        import os, stat, subprocess, sys
+        import stat, subprocess, sys
         from ocr_reference_candidates import run_ocr
 
         with tempfile.TemporaryDirectory() as td:
@@ -295,14 +287,11 @@ class ZeroImpactSpeedupsTests(unittest.TestCase):
             # Compiled native binary must emit daemon_ready handshake and exit cleanly on EOF
             native_bin = Path(__file__).resolve().parent / 'ocr'
             if native_bin.exists():
-                proc = subprocess.Popen(
+                proc = subprocess.run(
                     [str(native_bin), '--daemon', '--max-edge', '2400'],
-                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                    input='', capture_output=True, text=True, check=True, timeout=5,
                 )
-                ready = json.loads(proc.stdout.readline())
-                proc.stdin.close()
-                proc.stdout.close()
-                self.assertEqual(proc.wait(timeout=5), 0)
+                ready = json.loads(proc.stdout.splitlines()[0])
                 self.assertTrue(ready.get('daemon_ready'))
 
     def test_load_inputs_and_run_ocr_skip_redundant_photo_hashing_when_disabled(self):
@@ -384,14 +373,55 @@ class ZeroImpactSpeedupsTests(unittest.TestCase):
         )
         self.assertEqual(len(man11['auto_attributed']) + len(man11['needs_review']), 2)
 
-    def test_stage2_exposes_overlap_rep_face_option(self):
-        import inspect
+    def test_face_overlap_reuses_complete_batch_and_disabled_mode_never_embeds(self):
         import stage2_sponsor_attribution as s2
-        sig = inspect.signature(s2.run_stage2)
-        self.assertIn('overlap_rep_face', sig.parameters)
-        self.assertTrue(sig.parameters['overlap_rep_face'].default)
-        self.assertIn('use_enum_escape', sig.parameters)
-        self.assertFalse(sig.parameters['use_enum_escape'].default)
+
+        with (tempfile.TemporaryDirectory() as folder, patch('builtins.print'),
+              patch.object(s2, 'detect_low_power_mode', return_value=False)):
+            root = Path(folder)
+            packets = []
+            for i in range(4):
+                source = root / f'original{i}'
+                source.write_bytes(bytes([i]))
+                pid = s2.sha256_file(source)
+                pkt = dict(id=pid, file=str(source), stage1_rank=i, crop_source='none', ocr_lines=[],
+                           evidence_crop=None, safety_floor={'eligible': False}, ocr_hits=[], product_hits=[],
+                           family_counts={'Acme': 2}, visual_top5=[], shared_hits=[])
+                packets.append(pkt)
+                key = s2.cache_key_for(pkt, {'sponsors': ['Acme']}, root.name, s2.DEFAULT_SETTINGS)
+                parsed = dict(route='sponsor', primary_sponsors=['Acme'], secondary_sponsors=[],
+                              confidence='high', evidence='Acme booth')
+                (root / f'{key}.json').write_text(json.dumps(dict(id=pid, cache_key=key, parsed=parsed)))
+                np.savez(root / f'{pid}.npz', features=np.eye(4)[[i]])
+            vector_paths = {p['id']: str(root / (p['id'] + '.npz')) for p in packets}
+            (root / 'rankings.json').write_text(json.dumps(dict(images=[
+                dict(id=pid, embedding_file=path) for pid, path in vector_paths.items()])))
+            built = dict(shortlist_packets=packets[:3], stage1_deferred=packets[3:], album_size=4,
+                         compact_context={'sponsors': ['Acme']}, embedding_by_id=vector_paths,
+                         make_packet={p['id']: p for p in packets}.__getitem__)
+            faces = {p['id']: np.array([[1., 0.]]) for p in packets}
+            results = []
+            for enabled, overlap in [(True, True), (True, False), (False, True)]:
+                out = root / f'{enabled}-{overlap}'
+                with (patch.object(s2, 'build_stage1_packets', return_value=built),
+                      patch.object(FaceEmbedder, 'embed_photos_batch', return_value=faces) as embed):
+                    s2.run_stage2(root, out, root, cache_dir=root, overlap_rep_face=overlap,
+                                  enable_rep_face_rescue=enabled, skip_pos_burst_dups=False, skip_neg_burst_dups=False)
+                if enabled:
+                    self.assertEqual(embed.call_count, 1)
+                    self.assertEqual({i for _, i in embed.call_args.args[0]}, set(faces))
+                else:
+                    embed.assert_not_called()
+                results.append(s2.read_json(out / 'attribution-manifest.json'))
+            self.assertEqual(results[0], results[1])
+            self.assertEqual(results[0]['needs_review'][0]['route'], 'rep_face_match')
+            self.assertEqual([r['id'] for r in results[2]['rejected']], [packets[-1]['id']])
+            source.write_bytes(b'changed deferred original')
+            with (patch.object(s2, 'build_stage1_packets', return_value=built),
+                  patch.object(FaceEmbedder, 'embed_photos_batch') as embed,
+                  self.assertRaisesRegex(ValueError, 'SHA256 mismatch')):
+                s2.run_stage2(root, root / 'changed', root, enable_rep_face_rescue=True)
+            embed.assert_not_called()
 
     def test_enum_escape_schema_and_guardrail_stripping(self):
         import stage2_sponsor_attribution as s2
@@ -457,7 +487,7 @@ class ZeroImpactSpeedupsTests(unittest.TestCase):
 
         eps = 1e-6
         for lp_w, lp_l, lam in [(-0.35, -1.20, 0.15), (-0.80, -0.25, 0.25), (-0.05, -2.50, 0.10)]:
-            loss0, _, _, _, gw, gl = v3.orpo_scalar_grads(lp_w, lp_l, orpo_lambda=lam)
+            _, _, _, _, gw, gl = v3.orpo_scalar_grads(lp_w, lp_l, orpo_lambda=lam)
             fd_w = (v3.orpo_scalar_grads(lp_w + eps, lp_l, lam)[0] - v3.orpo_scalar_grads(lp_w - eps, lp_l, lam)[0]) / (2 * eps)
             fd_l = (v3.orpo_scalar_grads(lp_w, lp_l + eps, lam)[0] - v3.orpo_scalar_grads(lp_w, lp_l - eps, lam)[0]) / (2 * eps)
             self.assertAlmostEqual(gw, fd_w, places=5)

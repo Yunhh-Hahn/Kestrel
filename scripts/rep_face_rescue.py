@@ -15,7 +15,8 @@ fallback to facenet-pytorch (MTCNN + InceptionResnetV1) to:
 
 Per-photo face embeddings are cached by original photo SHA256 + backend name.
 """
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
@@ -28,6 +29,8 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from image_decode import is_heif, open_rgb
+from attribution_policy import allowed_sponsors, canon_key, has_guard_flags, make_resolver
+from stage2_inference import read_json, sha256_file
 
 
 def default_face_thresholds(backend):
@@ -40,30 +43,32 @@ def default_face_thresholds(backend):
 
 def flatten_rep_bank(rep_bank):
     """Flatten {sponsor: [{'anchor_count', 'centroid'}, ...]} into parallel lists + matrix."""
-    rep_sponsors, rep_counts, rep_vecs = [], [], []
+    rep_sponsors, rep_counts, rep_vecs, sources = [], [], [], []
     for sp, reps in rep_bank.items():
         for rep in reps:
             rep_sponsors.append(sp)
             rep_counts.append(rep['anchor_count'])
+            sources.append(rep.get('source'))
             rep_vecs.append(rep['centroid'])
-    return rep_sponsors, rep_counts, np.stack(rep_vecs)
+    return rep_sponsors, rep_counts, np.stack(rep_vecs), sources
 
 
-def score_face_against_rep_bank(vecs, rep_sponsors, rep_counts, rep_mat, match_sim, margin_min):
+def score_face_against_rep_bank(vecs, rep_sponsors, rep_counts, rep_mat, sources, match_sim, margin_min):
     """Return (top_sp, top_sim, second_sim, anchor_count, passed) or None if no faces."""
     if vecs is None or len(vecs) == 0:
         return None
     sims = vecs @ rep_mat.T
-    sp_best, sp_cnt = {}, {}
+    sp_best, sp_cnt, trusted = {}, {}, {}
     for j, sp in enumerate(rep_sponsors):
         val = float(sims[:, j].max())
         if val > sp_best.get(sp, -1.0):
             sp_best[sp] = val
             sp_cnt[sp] = rep_counts[j]
+            trusted[sp] = sources[j] == 'user_headshot'
     ranked_sp = sorted(sp_best.items(), key=lambda x: -x[1])
     top_sp, top_sim = ranked_sp[0]
     second_sim = ranked_sp[1][1] if len(ranked_sp) > 1 else 0.0
-    eff_match_sim = max(match_sim, 0.65) if sp_cnt[top_sp] < 3 else match_sim
+    eff_match_sim = max(match_sim, 0.65) if sp_cnt[top_sp] < 3 and not trusted[top_sp] else match_sim
     passed = (top_sim >= eff_match_sim) and ((top_sim - second_sim) >= margin_min)
     return top_sp, top_sim, second_sim, sp_cnt[top_sp], passed
 
@@ -89,12 +94,7 @@ def _load_resized_rgb(photo_path, max_edge=800):
         try:
             rgb = oriented if oriented.mode == 'RGB' else oriented.convert('RGB')
             try:
-                w, h = rgb.size
-                m = max(w, h)
-                if m > max_edge:
-                    scale = max_edge / float(m)
-                    return rgb.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.Resampling.BILINEAR)
-                return rgb.copy()
+                return _resize_max(rgb, max_edge)
             finally:
                 if rgb is not oriented:
                     rgb.close()
@@ -159,7 +159,7 @@ class FaceEmbedder:
                 self.backend = 'insightface_buffalo_l'
                 return
             except Exception:
-                if self.requested_backend == 'insightface':
+                if self.requested_backend != 'auto':
                     raise
         import torch
         from facenet_pytorch import InceptionResnetV1, MTCNN
@@ -167,10 +167,6 @@ class FaceEmbedder:
         self._mtcnn = MTCNN(keep_all=True, min_face_size=36, device='cpu')
         self._resnet = InceptionResnetV1(pretrained='vggface2').eval().to(self._device)
         self.backend = 'facenet_vggface2'
-
-    @property
-    def default_thresholds(self):
-        return default_face_thresholds(self._resolve_backend())
 
     def _embed_pil(self, im):
         embs = np.zeros((0, 512), dtype=np.float32)
@@ -302,6 +298,7 @@ class FaceEmbedder:
 
         Returns {photo_id: embeddings [K, 512] float32}.
         """
+        items = list(items)
         results = {}
         uncached = []
         seen = set()
@@ -321,18 +318,9 @@ class FaceEmbedder:
 
         prev_backend = self._resolve_backend()
         self._ensure_loaded()
-        if self.backend != prev_backend and cache_dir is not None:
-            still_uncached = []
-            for photo_path, photo_id, _ in uncached:
-                cfile = self._cache_file(cache_dir, photo_id)
-                if cfile is not None and cfile.exists():
-                    with np.load(cfile, allow_pickle=False) as z:
-                        results[photo_id] = z['embeddings'].astype(np.float32)
-                else:
-                    still_uncached.append((photo_path, photo_id, cfile))
-            uncached = still_uncached
-            if not uncached:
-                return results
+        if self.backend != prev_backend:
+            # A cache-only hit from the speculative backend cannot join the fallback batch.
+            return self.embed_photos_batch(items, cache_dir=cache_dir, max_workers=max_workers)
 
         def _decode(arg):
             path, pid, cfile = arg
@@ -378,39 +366,45 @@ def _count_distinct_anchor_captures(
     near_dup_sim=0.90,
 ):
     """Collapse rapid same-camera bursts and near-duplicate re-exports into distinct captures."""
-    ids = list(anchor_ids)
-    n = len(ids)
-    if n <= 1:
-        return n
-    parent = list(range(n))
+    # Missing vectors cannot establish independent captures.
+    ids = [i for i in anchor_ids if i in anchor_meta_by_id]
+    groups = capture_groups(ids, anchor_meta_by_id, max_burst_seconds=max_burst_seconds,
+                            burst_sim=burst_sim, near_dup_sim=near_dup_sim)
+    return len(set(groups.values()))
 
-    def find(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
 
-    for i in range(n):
-        mi = anchor_meta_by_id.get(ids[i])
-        if mi is None:
+def capture_groups(ids, metadata, *, max_burst_seconds, burst_sim, near_dup_sim, destinations=None):
+    """Group near-duplicates and same-camera bursts, optionally within identical folder sets."""
+    parent = {pid: pid for pid in ids}
+
+    def find(pid):
+        while parent[pid] != pid:
+            parent[pid] = parent[parent[pid]]
+            pid = parent[pid]
+        return pid
+
+    for i, left in enumerate(ids):
+        first = metadata.get(left)
+        if first is None:
             continue
-        (ti, ci), vi = mi
-        for j in range(i + 1, n):
-            mj = anchor_meta_by_id.get(ids[j])
-            if mj is None:
+        (ti, ci), vi = first
+        for j in range(i + 1, len(ids)):
+            right = ids[j]
+            if destinations is not None and destinations[left] != destinations[right]:
                 continue
-            (tj, cj), vj = mj
+            second = metadata.get(right)
+            if second is None:
+                continue
+            (tj, cj), vj = second
             sim = float(vi @ vj)
             same_burst = (
-                bool(ci) and ci == cj and ci != '||'
+                ci and ci == cj and ci != '||'
                 and ti is not None and tj is not None
-                and abs(ti - tj) <= max_burst_seconds
-                and sim >= burst_sim
+                and abs(ti - tj) <= max_burst_seconds and sim >= burst_sim
             )
-            near_dup = sim >= near_dup_sim
-            if same_burst or near_dup:
-                parent[find(i)] = find(j)
-    return len({find(i) for i in range(n)})
+            if same_burst or sim >= near_dup_sim:
+                parent[find(left)] = find(right)
+    return {pid: find(pid) for pid in ids}
 
 
 def build_rep_face_bank(
@@ -516,15 +510,6 @@ def build_rep_face_bank(
                                 break
                     if is_cross_sponsor:
                         break
-            if not is_cross_sponsor and negative_face_ids:
-                neg_hits = 0
-                for neg_id in negative_face_ids:
-                    nvecs = embs_by_id.get(neg_id)
-                    if nvecs is not None and len(nvecs) and float((nvecs @ centroid).max()) >= cross_sponsor_reject_sim:
-                        neg_hits += 1
-                        if neg_hits >= max_negative_appearances:
-                            is_cross_sponsor = True
-                            break
             if not is_cross_sponsor:
                 verified.append({
                     'centroid': centroid,
@@ -534,7 +519,8 @@ def build_rep_face_bank(
                 })
         if verified:
             rep_bank[sp] = verified
-    return rep_bank
+    return filter_roaming_reps(rep_bank, embs_by_id, negative_face_ids,
+                               cross_sponsor_reject_sim, max_negative_appearances)
 
 
 def filter_roaming_reps(
@@ -574,40 +560,39 @@ def filter_roaming_reps(
     return filtered
 
 
-def load_headshot_entries(rep_headshots_path):
-    """Load validated headshot entries from a rep-headshots.json file."""
-    import json
+def load_headshot_entries(rep_headshots_path, *, context, album_ids):
+    """Validate every eligible source before any cache lookup or embedding."""
     p = Path(rep_headshots_path)
-    if not p.is_file():
-        return []
-    data = json.loads(p.read_text())
-    entries = data.get('headshots') if isinstance(data, dict) else []
+    data = read_json(p)
+    if not isinstance(data, dict) or not isinstance(data.get('headshots'), list):
+        raise ValueError('Invalid headshot manifest')
+    resolve = make_resolver(context)
+    album = set(album_ids)
     out = []
-    for entry in (entries or []):
-        name = str(entry.get('name') or '').strip()
-        raw_file = str(entry.get('file') or '').strip()
-        if not name or not raw_file:
+    for entry in data['headshots']:
+        if not isinstance(entry, dict) or not all(
+                isinstance(entry.get(k), str) and entry[k].strip() for k in ('name', 'file')):
+            raise ValueError('Headshots need a name and file')
+        name = resolve(entry['name'])
+        if not name:
             continue
-        fp = Path(raw_file)
-        if not fp.is_absolute():
-            fp = (p.parent / fp).resolve()
-        if not fp.is_file():
-            continue
-        sha = str(entry.get('sha256') or fp.stem)
+        fp = (p.parent / entry['file']).resolve(strict=True)
+        sha = sha256_file(fp)
+        if entry.get('sha256', sha) != sha:
+            raise ValueError('Headshot SHA256 mismatch')
+        if sha in album or any(entry.get(k) in album for k in ('source_sha256', 'source_id')):
+            raise ValueError('Album contains rep-headshot sources')
         out.append({'name': name, 'file': str(fp), 'sha256': sha})
     return out
 
 
-def merge_headshot_seeds(rep_bank, rep_headshots_path, embedder, cache_dir=None):
-    """Embed optional user-supplied sponsor rep/speaker headshots into rep_bank.
+def merge_headshot_seeds(rep_bank, rep_headshots_path, embedder, cache_dir=None, *, context, album_ids):
+    """Only use the largest detected face per verified, eligible headshot."""
+    entries = load_headshot_entries(rep_headshots_path, context=context, album_ids=album_ids)
+    return _merge_entries(rep_bank, entries, embedder, cache_dir)
 
-    Takes the largest prominent face per headshot (skipping 0-face images cleanly)
-    and adds it with source='user_headshot'. Downstream Stage 3 always routes
-    face-only matches to needs_review (never auto_attributed).
-    """
-    entries = load_headshot_entries(rep_headshots_path)
-    if not entries:
-        return rep_bank, 0
+
+def _merge_entries(rep_bank, entries, embedder, cache_dir):
     added = 0
     for entry in entries:
         seed_id = f"headshot-{entry['sha256']}"
@@ -623,9 +608,101 @@ def merge_headshot_seeds(rep_bank, rep_headshots_path, embedder, cache_dir=None)
         vec = vec / max(float(np.linalg.norm(vec)), 1e-6)
         rep_bank.setdefault(entry['name'], []).append({
             'centroid': vec,
-            'anchor_count': 3,
+            'anchor_count': 1,
             'anchor_ids': [f"headshot:{entry['sha256'][:12]}"],
             'source': 'user_headshot',
         })
         added += 1
     return rep_bank, added
+
+
+def judged_negative_ids(raw):
+    """One vote per independently judged photo, never its synthetic burst copies."""
+    return {pid for pid, rec in raw.items()
+            if (rec.get('parsed') or {}).get('route') == 'none'
+            and not rec.get('burst_dedup_skipped') and not rec.get('synthetic')
+            and not rec.get('burst_rep_id') and not rec.get('review_only') and not rec.get('error')}
+
+
+def capture_metadata(rows, embeddings):
+    from stage1_signal_fusion import _load_global_vec, _read_exif_meta
+
+    meta = {}
+    for row in rows:
+        pid = row['id']
+        if pid in embeddings and row.get('file'):
+            try:
+                meta[pid] = _read_exif_meta(row['file']), _load_global_vec(embeddings[pid])
+            except (OSError, ValueError, KeyError, IndexError):
+                continue
+    return meta
+
+
+def build_scoped_bank(anchors, others, faces, thresholds, raw, metadata, minimum, *, nomination=False):
+    """Share capture and roaming checks while keeping nomination thresholds separate."""
+    cluster = thresholds['rep_cluster_sim']
+    bank = build_rep_face_bank(
+        anchors, faces, min_anchor_appearances=minimum,
+        rep_cluster_sim=max(.55, cluster) if nomination else cluster,
+        cross_sponsor_reject_sim=thresholds['cross_sponsor_reject_sim'],
+        extra_cross_sponsor_rows=others, negative_face_ids=judged_negative_ids(raw),
+        anchor_meta_by_id=metadata,
+    )
+    if nomination:
+        # A burst with three files but only two captures cannot provide three supports.
+        for reps in bank.values():
+            for rep in reps:
+                rep['anchor_count'] = rep['distinct_anchor_count']
+    return bank
+
+
+def representative_matches(anchors, reviews, photos, raw, context, stage1_dir, minimum,
+                           faces, backend, thresholds, cache_dir, headshots):
+    """Return verified photo matches and diagnostics for either fusion strategy."""
+    start = time.monotonic()
+    entries = load_headshot_entries(headshots, context=context, album_ids=photos) if headshots else []
+    if not anchors and not entries:
+        return {}, None
+    allowed = allowed_sponsors(context)
+    anchors = [r for r in anchors if canon_key(r['primary_sponsors'][0]) in allowed
+               and not has_guard_flags(r)]
+    counts = Counter(r['primary_sponsors'][0] for r in anchors)
+    eligible = any(n >= minimum for n in counts.values())
+    metadata = None
+    if eligible and stage1_dir is not None:
+        path = Path(stage1_dir) / 'rankings.json'
+        rows = read_json(path)['images'] if path.is_file() else []
+        metadata = capture_metadata(anchors, {x['id']: x['embedding_file'] for x in rows})
+
+    # Precomputed vectors pin the backend for headshots too. Otherwise select once
+    # for the entire batch, including any cache hits, before building centroids.
+    if faces is None:
+        embedder = FaceEmbedder(backend=backend or 'auto')
+        items = [(row['file'], pid) for pid, row in photos.items()]
+        faces = embedder.embed_photos_batch(items, cache_dir=cache_dir) if eligible or entries else {}
+        backend = embedder.backend or embedder._resolve_backend()
+    else:
+        backend = backend if backend and backend != 'auto' else 'insightface_buffalo_l'
+        embedder = None
+    defs = thresholds or default_face_thresholds(backend)
+    bank = build_scoped_bank(anchors, reviews, faces, defs, raw, metadata, minimum) if eligible else {}
+    if entries:
+        if embedder is None or embedder.backend is None:
+            embedder = FaceEmbedder(backend=backend)
+        bank, _ = _merge_entries(bank, entries, embedder, cache_dir)
+
+    hits = {}
+    if bank:
+        flat = flatten_rep_bank(bank)
+        for pid in photos:
+            hit = score_face_against_rep_bank(faces.get(pid), *flat, defs['match_sim'], defs['margin_min'])
+            if hit and hit[4]:
+                hits[pid] = hit[0], hit[1], hit[3]
+    return hits, {
+        'status': 'complete' if bank else 'no_verified_reps',
+        'backend': backend,
+        'rep_sponsors': len(bank),
+        'rep_centroids_by_sponsor': {sp: len(reps) for sp, reps in bank.items()},
+        'face_hits_total': len(hits),
+        'seconds': round(time.monotonic() - start, 2),
+    }

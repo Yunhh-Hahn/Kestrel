@@ -13,6 +13,8 @@ import time
 import unicodedata
 from pathlib import Path
 
+DEFAULT_REVIEW_FRACTION = 0.35
+
 # Preserve the frozen context-name-promotion-v1 matching semantics.
 def tokens(s,fold=False):
  s=unicodedata.normalize('NFKC',s)
@@ -76,10 +78,8 @@ def select(ranking, context, ocr, fraction):
     ocr_ids = [r['id'] for r in rows]
     if len(ocr_ids) != len(set(ocr_ids)) or set(ocr_ids) != set(ids):
         raise ValueError('OCR IDs must match the album exactly')
-    budget = math.floor(fraction * len(ids))
     # Never fail logo-dense albums (>35% protected); expand the queue to keep all protected photos.
-    if len(core) > budget:
-        budget = len(core)
+    tail_budget = max(0, math.floor(fraction * len(ids)) - len(core))
     validate_context(context)
     entries = extract(context)
     if not entries:
@@ -98,18 +98,17 @@ def select(ranking, context, ocr, fraction):
         if names:
             matched[row['id']] = names
     order = [i for i in tail if i in matched] + [i for i in tail if i not in matched]
-    selected = set(core) | set(order[:budget - len(core)])
+    review = core + order[:tail_budget]
+    deferred = order[tail_budget:]
     return {
         'schema': 'surge-context-review-queue-v1',
         'policy': 'protected_core_graph_order_exact_context_promotion',
         'status': 'human_review_required',
         'review_fraction_requested': fraction,
-        'input_count': len(ids), 'review_count': len(selected),
+        'input_count': len(ids), 'review_count': len(review),
         'protected_count': len(core),
-        'review_order': core + order[:budget - len(core)],
-        'deferred_order': order[budget - len(core):],
-        'review_ids': sorted(selected),
-        'deferred_ids': sorted(set(ids) - selected),
+        'review_order': review, 'deferred_order': deferred,
+        'review_ids': sorted(review), 'deferred_ids': sorted(deferred),
         'candidate_name_hints': matched,
         'context_entries': entries,
         'limits': ['Deferred is not definitive no', 'Name hints are not company assignments',
@@ -124,18 +123,22 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--context-sha256', required=True, help='Expected context digest from the upstream run configuration')
     parser.add_argument('--event-key', help='Select an event from a multi-event ranking file')
-    parser.add_argument('--review-fraction', type=float, default=0.35)
+    parser.add_argument('--review-fraction', type=float, default=DEFAULT_REVIEW_FRACTION)
     args = parser.parse_args()
     started = time.perf_counter()
     payloads = {name: getattr(args, name).read_bytes() for name in ['ranking', 'context', 'ocr']}
-    if hashlib.sha256(payloads['context']).hexdigest() != args.context_sha256:
+    hashes = {name: hashlib.sha256(raw).hexdigest() for name, raw in payloads.items()}
+    if hashes['context'] != args.context_sha256:
         raise ValueError('Context differs from the expected upstream configuration')
     data = {name: json.loads(raw) for name, raw in payloads.items()}
     ranking = data['ranking'][args.event_key] if args.event_key else data['ranking']
+    for name in ('context', 'ocr'):
+        key = f'{name}_sha256'
+        if key in ranking and ranking[key] != hashes[name]:
+            raise ValueError(f'{name} differs from the ranking input')
     result = select(ranking, data['context'], data['ocr'], args.review_fraction)
-    result['inputs'] = {name: {'path': str(getattr(args, name).resolve()),
-                              'sha256': hashlib.sha256(raw).hexdigest()}
-                        for name, raw in payloads.items()}
+    result['inputs'] = {name: {'path': str(getattr(args, name).resolve()), 'sha256': sha}
+                        for name, sha in hashes.items()}
     result['ocr_settings'] = data['ocr'].get('settings')
     result['ocr_executable_sha256'] = data['ocr'].get('executable_sha256')
     result['python_version'] = sys.version

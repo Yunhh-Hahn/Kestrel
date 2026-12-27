@@ -30,14 +30,14 @@ sorted/
 - Sorts albums into sponsor and vendor folders. Choose **Symlink** to keep originals untouched without duplicating photos.
 - Uses Qwen3.5-4B, SigLIP2, and Apple Vision OCR to spot logos, branded food and merch, stage shots, and workshop photos.
 - Groups bursts in the review studio. Zoom and pan in the lightbox, then press `K` to keep, `R` to reject, or `Esc` to go back.
-- Shows **Check brand** on individual photos when a package may belong to another brand. Open the photo for the evidence. The warning leaves sponsor folders intact.
+- With optional CLI package OCR (`--product-check`), shows **Check brand** when a package may belong to another brand. Open the photo for the evidence. The warning leaves sponsor folders intact.
 - **Takedown** uses face matching to find photos of attendees who opted out. Queue multiple people and quarantine confirmed matches with the option to undo.
-- Before export, check sponsor coverage in `coverage.csv` and hold back photos with unresolved opt-out matches for privacy.
+- Check sponsor coverage in `coverage.csv`. Sponsor exports always exclude flagged photos and applied takedowns. Pending opt-out matches are held by default.
 - Runs 100% locally on `127.0.0.1`. Nothing leaves your Mac.
 
 ## Performance
 
-The Standard web preset protects the first 17% of the ranked album and checks later photos using sponsor evidence and rescue. It uses nearby shots and combined sponsor evidence to suggest folders in Review, prioritizing unresolved photos. Allow roughly one hour per 1,000 photos on the test Mac. See the [pipeline notes](docs/album-pipeline.md#standard-web-preset-and-review-options) for the measured runs and separate timing of Review checks.
+The default **Balanced** preset protects the top 25% of the ranked album, then checks strong sponsor evidence up to 52%. Allow about 54 minutes per 1,000 photos on the test Mac. **Fast** and **High Recall** have planning rates of 42 and 90 minutes. All three use Qwen3.5-4B with the ORPO v2 adapter. See the [preset specification and measurements](docs/standard-web-preset.md) and [review and export notes](docs/album-pipeline.md#standard-web-preset-and-review-options).
 
 The earlier benchmark below used three event albums (2,368 photos total) on an Apple M2 Mac (16 GB RAM, ~2.2 h per 1,000 photos cold).
 

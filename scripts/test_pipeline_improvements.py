@@ -22,6 +22,7 @@ from stage2_sponsor_attribution import sponsor_folders
 from stage3_unified_router import (
     attach_also_check_suggestions,
     recover_product_z_review,
+    route_and_fuse_album,
     score_verified_product_z,
 )
 
@@ -123,7 +124,7 @@ class PipelineImprovementsTests(unittest.TestCase):
                 ],
                 'folder_counts': {'needs_review': {}},
             }
-            rep = recover_product_z_review(root, built, manifest, {}, cctx, hits_by_id=hits, blocked={'p005'})
+            rep = recover_product_z_review(root, built, manifest, cctx, hits_by_id=hits, blocked={'p005'})
             self.assertEqual(rep['added'], 1)
             self.assertEqual(rep['named'], 1)
             self.assertEqual(manifest['auto_attributed'][0]['folder'], 'Other')
@@ -142,6 +143,43 @@ class PipelineImprovementsTests(unittest.TestCase):
             self.assertEqual(manifest['auto_attributed'][0]['tier'], 'auto_attributed')
             self.assertEqual(manifest['auto_attributed'][0]['folder'], 'Other')
             self.assertEqual(manifest['needs_review'][2]['also_check'][0]['sponsor'], 'Acme')
+
+    def test_product_z_caps_both_overflowing_bands_before_display_rounding(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            def vector(name, cosine):
+                path = root / f'{name}.npz'
+                _save_vec(path, np.array([[cosine, np.sqrt(1 - cosine ** 2)]]))
+                return str(path)
+            reference = vector('reference', 1.)
+            ref = dict(name='Acme', kind='product', visually_verified=True, variant='Bowl',
+                       embedding_file=reference, embedding_sha256=hashlib.sha256(Path(reference).read_bytes()).hexdigest())
+            (root / 'product-candidates.json').write_text(json.dumps(dict(references=[ref])))
+            strong, secondary, bg = vector('strong', .9), vector('secondary', .72), vector('bg', 0.)
+            files = {str(i): strong if i < 25 else secondary if i < 50 else bg for i in range(499)}
+            (root / 'rankings.json').write_text(json.dumps(dict(images=[dict(id=i) for i in files])))
+            ctx = dict(sponsors=['Acme'])
+            built = dict(embedding_by_id=files)
+            hits, info = score_verified_product_z(root, built, ctx)
+            self.assertEqual(info['cap_per_ref'], 14)
+            self.assertEqual(len(hits), 28)
+            self.assertEqual(sum(rows[0]['z'] >= 3 for rows in hits.values()), 14)
+            self.assertEqual(sum(2.5 <= rows[0]['z'] < 3 for rows in hits.values()), 14)
+            for i in range(50):
+                files[str(i)] = strong
+            hits, info = score_verified_product_z(root, built, ctx)
+            self.assertEqual(len(hits), 14)
+            self.assertEqual(info['candidates'], 0)
+            self.assertTrue(all(2.995 < rows[0]['z'] < 3 for rows in hits.values()))
+            self.assertEqual(score_verified_product_z(root, built, dict(ctx, opt_out_sponsors=['ACME']))[0], {})
+
+    def test_weak_product_suggestion_requires_guarded_model_secondary(self):
+        ctx = dict(sponsors=['Acme', 'Other', 'Rival'], name_equivalents={'AC': 'Acme'})
+        raw = {'p': dict(parsed=dict(route='sponsor', primary_sponsors=['Other'], secondary_sponsors=['AC']))}
+        row = dict(id='p', folder='Other', primary_sponsors=['Other'], secondary_sponsors=['Rival'])
+        hits = {'p': [dict(sponsor=s, cos=.72, z=2.99, crop=[]) for s in ('Acme', 'Rival')]}
+        attach_also_check_suggestions(dict(needs_review=[row]), hits, raw, ctx)
+        self.assertEqual([h['sponsor'] for h in row['also_check']], ['Acme'])
 
     def test_evidence_crop_exemplar_bank_excludes_background_tiles(self):
         feats = np.arange(16, dtype=np.float32).reshape(4, 4)
@@ -162,6 +200,13 @@ class PipelineImprovementsTests(unittest.TestCase):
         np.testing.assert_array_equal(bank_filtered['Acme'], feats[[1, 3]])
         bank_legacy = build_exemplar_bank(manifest, {'a1': feats})
         np.testing.assert_array_equal(bank_legacy['Acme'], feats)
+        # Disjoint, missing or mismatched crop metadata preserves the original bank.
+        for evidence, bounds in [([120, 120, 150, 150], boxes), (None, boxes), ([0, 0, 10, 10], boxes[:-1])]:
+            bank = build_exemplar_bank(manifest, {'a1': feats}, boxes_by_id={'a1': bounds},
+                                       evidence_crops_by_id={'a1': evidence})
+            np.testing.assert_array_equal(bank['Acme'], feats)
+        np.testing.assert_array_equal(_filter_tiles_by_evidence_crop(
+            feats, boxes, [2, 39, 5, 41], min_cover=.99, fallback_top_k=1), feats[[1]])
 
     def test_select_review_queue_expands_budget_for_logo_dense_albums(self):
         ids = [f'i{k}' for k in range(10)]
@@ -179,6 +224,68 @@ class PipelineImprovementsTests(unittest.TestCase):
         self.assertEqual(q['review_count'], 6)
         self.assertEqual(set(q['review_ids']), set(protected))
 
+    def test_shared_decisions_suppress_names_before_rescue_in_both_modes(self):
+        ctx = dict(sponsors=['Acme', 'Other'])
+        base = dict(file='unused', stage1_rank=1, crop_source='none', shared_hits=[{}])
+        packets = [dict(base, id='burst', burst_only=True), dict(base, id='vgr'),
+                   dict(base, id='grid', shared_hits=[]),
+                   dict(base, id='escalated', safety_floor=dict(eligible=True, sponsors=['Acme']),
+                        ocr_hits=[dict(owner='Acme', alnum_len=8)])]
+        shared = dict(parsed=dict(route='every_sponsor', confidence='high', evidence='A sponsor grid'))
+        negative = dict(parsed=dict(route='none', confidence='high', evidence='Nothing'))
+        raw = dict(burst=shared, grid=shared, vgr=negative, escalated=negative)
+        kwargs = dict(schema_version='test', album_size=5, packets=packets,
+                      deferred_list=[dict(base, id='limited', route='stage2_skipped')],
+                      raw_by_id=raw, cctx=ctx, vgr_by_id={'vgr': dict(lineup_pick='Every sponsor')},
+                      esc_by_id={'escalated': shared}, enable_rep_face_fusion=True)
+        from unittest.mock import patch
+        for mode in ('rules', 'meta'):
+            face_hits = {i: ('Acme', .98, 3) for i in (*raw, 'limited')}
+            with patch('rep_face_rescue.representative_matches', return_value=(face_hits, dict(backend='test'))):
+                m, _ = route_and_fuse_album(**kwargs, fusion_mode=mode)
+                self.assertEqual([r['id'] for r in m['auto_attributed']], ['escalated'])
+                self.assertEqual({r['id'] for r in m['needs_review']}, {'burst', 'vgr', 'grid'})
+                for r in m['needs_review'] + m['auto_attributed']:
+                    self.assertEqual(r['folder'], 'Every sponsor')
+                    self.assertEqual(r['burst_only'], r['id'] == 'burst')
+                    self.assertFalse(r['collision'])
+                    self.assertTrue(r['meta_source'])
+                self.assertEqual(m['rejected'][0]['route'], 'stage2_skipped')
+                m, _ = route_and_fuse_album(**kwargs, fusion_mode=mode, named_only=True)
+                self.assertEqual({r['id'] for r in m['rejected'] if r.get('named_only_excluded')}, set(raw))
+                hits = {i: [dict(sponsor='Acme', z=7., cos=.9, crop=[])] for i in face_hits}
+                report = recover_product_z_review(None, {}, m, ctx, hits_by_id=hits)
+                self.assertEqual(report['added'], 0)
+                self.assertEqual(len(m['rejected']), 5)
+
+    def test_top_secondary_cannot_duplicate_ready_or_win_from_ocr(self):
+        ctx = dict(sponsors=['Alpha', 'Beta'])
+        pkt = dict(id='p', file='unused', stage1_rank=1, crop_source='none',
+                   safety_floor=dict(eligible=True, sponsors=['Beta']), ocr_hits=[dict(owner='Beta', alnum_len=8)],
+                   visual_top5=[dict(owner='Beta', z_score=6.)], family_counts={'Alpha': 2})
+        raw = dict(p=dict(parsed=dict(route='sponsor', confidence='high', evidence='Alpha booth',
+                                      primary_sponsors=['Alpha'], secondary_sponsors=['Beta'])))
+        from stage3_meta_fusion import DEFAULT_META_MODEL
+        model = dict(DEFAULT_META_MODEL, bias=2., weights=[0., 0., 0., 2.] + [0.] * 8)
+        m, _ = route_and_fuse_album(schema_version='test', album_size=1, packets=[pkt], deferred_list=[],
+                                    raw_by_id=raw, vgr_by_id={}, esc_by_id={}, cctx=ctx, meta_model=model)
+        winner = m['auto_attributed'][0]
+        self.assertEqual(winner['primary_sponsors'], ['Alpha'])
+        self.assertEqual(winner['secondary_sponsors'], ['Beta'])
+        self.assertEqual(winner['model_secondaries'], ['Beta'])
+
+    def test_partner_display_downgrade_survives_rules_verification(self):
+        ctx = dict(sponsors=['Alpha'], partner_display_mappings={'Example': 'Alpha'})
+        pkt = dict(id='p', file='unused', stage1_rank=1, crop_source='none')
+        mapped = dict(parsed=dict(route='none', evidence='Example booth', confidence='high'))
+        named = dict(parsed=dict(route='sponsor', primary_sponsors=['Alpha'], evidence='Alpha', confidence='high'))
+        for first, verifier in ((mapped, named), (named, mapped)):
+            m, _ = route_and_fuse_album(schema_version='test', album_size=1, packets=[pkt], deferred_list=[],
+                                        raw_by_id={'p': first}, vgr_by_id={}, esc_by_id={}, cctx=ctx,
+                                        verify_by_id={'p': verifier}, fusion_mode='rules')
+            self.assertFalse(m['auto_attributed'])
+            self.assertEqual(m['needs_review'][0]['confidence'], 'medium' if first is mapped else 'high')
+
     def test_sponsor_folders_expands_multi_primary_rep_face_match(self):
         row = {'route': 'rep_face_match', 'folder': 'RBC', 'primary_sponsors': ['RBC', 'Huawei']}
         self.assertEqual(sponsor_folders(row), ['RBC', 'Huawei'])
@@ -193,7 +300,7 @@ class PipelineImprovementsTests(unittest.TestCase):
         raw = {'r1': {'raw': '{}', 'parsed': {'route': 'none', 'primary_sponsors': [], 'secondary_sponsors': []}}}
         ctx = {'sponsors': ['Acme'], 'opt_out_sponsors': [], 'host_names': [], 'organizer_names': []}
         noms = {'r1': {'product': ('Acme', 5.2, 3)}}
-        restored = restore_recheck_reviews(None, manifest, raw, {}, ctx, noms)
+        restored = restore_recheck_reviews(manifest, raw, {}, ctx, noms)
         self.assertEqual(restored, 1)
         self.assertEqual(manifest['needs_review'][0]['folder'], 'Acme')
         self.assertEqual(manifest['needs_review'][0]['review_reason'], 'recheck')

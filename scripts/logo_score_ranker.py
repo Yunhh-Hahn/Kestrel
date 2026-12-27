@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 FEATURE_ORDER=('raw','median','zscore','margin')
+MIN_BANK_STD = 1e-8
 ENCODER={'model':'google/siglip2-base-patch16-224',
          'model_revision':'75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2',
          'preprocess':'exif-rgb-siglip2-224-v1'}
@@ -29,7 +30,7 @@ def validate_model(model):
             or ('inference_crop_settings' in model and model['inference_crop_settings'] not in SUPPORTED_CROP_SETTINGS)):
         raise ValueError('Logo-score encoder or crop policy differs.')
     coefficients=model.get('coefficients')
-    if (not isinstance(coefficients,list)or len(coefficients)!=4
+    if (not isinstance(coefficients,list)or len(coefficients)!=len(FEATURE_ORDER)
             or any(type(v)not in(int,float)for v in coefficients)
             or not np.isfinite(coefficients).all()):
         raise ValueError('Logo-score coefficients must contain four finite numbers.')
@@ -40,8 +41,16 @@ def validate_model(model):
     return model
 
 
+def read_json(path):
+    return json.loads(Path(path).read_text())
+
+
 def load_model(path):
-    return validate_model(json.loads(Path(path).read_text()))
+    return validate_model(read_json(path))
+
+
+def inference_crop_settings(model):
+    return model.get('inference_crop_settings', model['crop_settings'])
 
 
 def _matrix(value, name):
@@ -77,7 +86,7 @@ def make_features(raw, margin, bank_raw):
     if np.abs(raw).max(initial=0)>1.00001 or np.abs(bank).max(initial=0)>1.00001 or np.abs(margin).max(initial=0)>2.00002:
         raise ValueError('Logo-score inputs are outside cosine or margin bounds.')
     scale=bank.std(axis=0,ddof=0)
-    if (scale<=1e-8).any():
+    if (scale <= MIN_BANK_STD).any():
         raise ValueError('Logo-score bank has a constant or near-constant owner column.')
     return np.stack([raw,raw-np.median(bank,axis=0),(raw-bank.mean(axis=0))/scale,margin],axis=-1)
 
@@ -88,7 +97,7 @@ def score(features, model, *, encoder, crop_settings):
             or model.get('inference_crop_settings',crop_settings)!=crop_settings):
         raise ValueError('Feature source differs from the logo-score model.')
     array=np.asarray(features,dtype=np.float64)
-    if array.ndim!=3 or array.shape[2]!=4 or not np.isfinite(array).all():
+    if array.ndim!=3 or array.shape[2]!=len(FEATURE_ORDER) or not np.isfinite(array).all():
         raise ValueError('Expected finite query-by-owner-by-four features.')
     result=array@np.asarray(model['coefficients'],dtype=np.float64)
     if not np.isfinite(result).all():

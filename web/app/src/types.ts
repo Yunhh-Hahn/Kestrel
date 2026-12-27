@@ -1,13 +1,22 @@
 export type ThemeMode = 'dark' | 'light';
 export type WorkspaceTab = 'setup' | 'run' | 'review' | 'takedown';
 
-export type LintSeverity = 'error' | 'warning' | 'info';
 export type RunPreset = 'balanced' | 'high_recall' | 'fast_named';
 export type ReferenceKind = 'logo' | 'product' | 'booth' | 'headshot';
 export type TriageDecision = 'approved' | 'rejected' | 'needs_review';
 export type ExportLinkMode = 'clone' | 'symlink';
 
+interface PresetDescriptor {
+  id: RunPreset;
+  label: string;
+  description: string;
+  hours_per_1k: number;
+  requires_orpo_adapter: boolean;
+}
+
 export interface HealthResponse {
+  presets: PresetDescriptor[];
+  default_preset: RunPreset;
   ok: boolean;
   repo_root: string;
   python_version: string;
@@ -29,7 +38,7 @@ export interface ReferenceAsset {
   preview_url: string;
 }
 
-export interface SponsorEntry {
+interface SponsorEntry {
   name: string;
   aliases: string[];
   products: string[];
@@ -54,10 +63,6 @@ export interface DraftResponse {
   draft_id: string;
 }
 
-export interface ParseTextRequest {
-  raw_text: string;
-}
-
 export interface ParseTextResponse {
   sponsors: string[];
   name_equivalents: Record<string, string>;
@@ -70,16 +75,11 @@ export interface UploadLogosResponse {
   errors: string[];
 }
 
-export interface LintIssue {
-  severity: LintSeverity;
+interface LintIssue {
+  severity: 'error' | 'warning' | 'info';
   code: string;
   message: string;
   suggestion: string | null;
-}
-
-export interface LintRequest {
-  draft: EventContextDraft;
-  preset?: RunPreset;
 }
 
 export interface LintResponse {
@@ -129,7 +129,7 @@ export interface CreateRunRequest {
 
 export interface StageState {
   stage: string;
-  status: 'pending' | 'running' | 'complete' | 'failed_or_interrupted' | string;
+  status: 'pending' | 'running' | 'complete' | 'failed_or_interrupted' | 'failed' | 'unknown';
   pid?: number;
   returncode?: number;
   seconds?: number;
@@ -159,12 +159,7 @@ export interface RunDetail extends RunSummary {
   album_dir: string | null;
 }
 
-export interface RunStreamEvent {
-  status: RunDetail['status'];
-  stages: StageState[];
-  log_tail: string;
-  has_manifest: boolean;
-  error: string | null;
+export interface RunStreamEvent extends Pick<RunDetail, 'status' | 'stages' | 'log_tail' | 'has_manifest' | 'error'> {
   updated_at: string;
 }
 
@@ -183,7 +178,9 @@ export interface PhotoItem {
   stage1_rank: number | null;
   crop_source: string | null;
   tier: string;
-  route: string | null;
+  route: 'sponsor' | 'rep_face_match' | 'every_sponsor' | 'uncertain' | 'none' | 'sponsor_incidental'
+    | 'stage1_filtered' | 'stage2_skipped' | 'verified_none' | 'emeans_merch_rescue'
+    | 'safety_floor_override' | 'invalid' | 'filtered' | 'burst_only' | 'unknown' | null;
   folder: string | null;
   primary_sponsors: string[];
   primary_scores?: Record<string, number>;
@@ -255,14 +252,11 @@ export interface OverrideRequest {
   note?: string | null;
 }
 
-export interface BatchOverrideRequest {
-  photo_ids: string[];
-  decision: TriageDecision;
-  folder?: string | null;
-  note?: string | null;
+export interface OverridePatch extends OverrideRequest {
+  photo_id: string;
 }
 
-export interface SponsorCoverageRow {
+interface SponsorCoverageRow {
   sponsor: string;
   approved: number;
   pending: number;
@@ -271,9 +265,12 @@ export interface SponsorCoverageRow {
   missing: boolean;
 }
 
-export interface ExportPrivacySummary {
+interface ExportPrivacySummary {
   sessions: number;
   confirmed_excluded: number;
+  applied_excluded_photo_ids: string[];
+  flagged_unapplied_photo_ids: string[];
+  unreadable_sessions: number;
   unresolved_candidates: number;
   unresolved_photo_ids: string[];
   unprocessed_people: number;
@@ -283,6 +280,10 @@ export interface ExportReadiness {
   run_id: string;
   coverage: SponsorCoverageRow[];
   missing_count: number;
+  ready_count: number;
+  review_count: number;
+  held_ready: number;
+  held_review: number;
   privacy: ExportPrivacySummary;
 }
 
@@ -290,7 +291,8 @@ export interface ExportRequest {
   export_dir: string;
   link_mode: ExportLinkMode;
   include_needs_review: boolean;
-  hold_unresolved_takedowns?: boolean;
+  hold_unresolved_takedowns: boolean;
+  ignore_unreadable_sessions?: boolean;
 }
 
 export interface ExportResponse {
@@ -300,12 +302,6 @@ export interface ExportResponse {
   auto_count: number;
   review_count: number;
   held_unresolved?: number;
-}
-
-export interface ReviewStudioProps {
-  runId: string | null;
-  onSelectRun: (runId: string) => void;
-  onJumpToSetup: () => void;
 }
 
 export type TakedownDecision = 'pending' | 'flagged' | 'dismissed';
@@ -324,7 +320,7 @@ export interface TakedownFace {
   selected: boolean;
 }
 
-export interface TakedownReference {
+interface TakedownReference {
   ref_id: string;
   filename: string;
   faces: TakedownFace[];
@@ -373,10 +369,20 @@ export interface TakedownScanRequest {
   expand_confirmed?: boolean;
 }
 
+export interface TakedownActionPlan {
+  mode: TakedownActionMode;
+  run_id: string | null;
+  affected_count: number;
+  flagged_count: number;
+  revision: string;
+}
+
 export interface TakedownApplyRequest {
+  revision?: string;
   mode: TakedownActionMode;
   export_dir?: string;
   link_mode?: ExportLinkMode;
+  annotate_flagged?: boolean;
 }
 
 export interface TakedownApplyResponse {
@@ -387,25 +393,12 @@ export interface TakedownApplyResponse {
   message: string;
 }
 
-export interface TakedownBatchApplyRequest {
+export interface TakedownBatchApplyRequest extends TakedownApplyRequest {
   session_ids: string[];
-  mode: TakedownActionMode;
-  export_dir?: string;
-  link_mode?: ExportLinkMode;
-}
-
-export interface TakedownRestoreQuarantineRequest {
-  quarantine_dir: string;
 }
 
 export interface TakedownRestoreQuarantineResponse {
   restored_count: number;
   quarantine_dir: string;
   message: string;
-}
-
-export interface TakedownModeProps {
-  runs: RunSummary[];
-  activeRunId: string | null;
-  onRunUpdated: () => void;
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, CircleAlert } from 'lucide-react';
 import { cancelRun, getRun, subscribeRunStream } from '../api';
+import { errorMessage } from '../format';
 import type { RunDetail, StageState } from '../types';
 
 interface RunMonitorProps {
@@ -37,7 +38,7 @@ function stageStatus(run: RunDetail, index: number) {
     return steps.every((step) => step.status === 'complete') ? 'Complete' : 'Pending';
   }
   // Fusion may run inside attribution. A manifest makes export available, not complete.
-  if (run.has_manifest && index === 3) return 'Ready in review';
+  if (run.status === 'complete' && run.has_manifest && index === 3) return 'Ready in review';
   if (run.status === 'complete') {
     const nestedFusion = index === 2 && run.has_manifest
       && run.stages.some((step) => stageIndex(step) === 1 && step.status === 'complete');
@@ -115,6 +116,7 @@ function LogViewer({ text }: { text: string }) {
 
 export function RunMonitor({ runId, onJumpToSetup, onUpdate, onReview }: RunMonitorProps) {
   const [run, setRun] = useState<RunDetail>();
+  const revision = useRef(0);
   const [attempt, setAttempt] = useState(0);
   const [streamError, setStreamError] = useState('');
   const [cancelling, setCancelling] = useState(false);
@@ -123,11 +125,12 @@ export function RunMonitor({ runId, onJumpToSetup, onUpdate, onReview }: RunMoni
   useEffect(() => {
     if (!runId) return;
     let current = true;
+    const request = ++revision.current;
     setStreamError('');
     getRun(runId).then((detail) => {
-      if (current) setRun(detail);
+      if (current && request === revision.current) setRun(detail);
     }).catch((error) => {
-      if (current) setStreamError('Could not load this run. ' + error.message);
+      if (current && request === revision.current) setStreamError('Could not load this run. ' + error.message);
     });
     return () => { current = false; };
   }, [runId, attempt]);
@@ -140,15 +143,18 @@ export function RunMonitor({ runId, onJumpToSetup, onUpdate, onReview }: RunMoni
 
   useEffect(() => {
     if (!runId || status !== 'running') return;
+    let live = true;
     const source = subscribeRunStream(runId, (event) => {
+      if (!live) return;
+      revision.current++;
       setStreamError('');
       // Each event contains the current tail, including lines seen in earlier events.
       setRun((prev) => prev?.status === 'running' ? { ...prev, ...event } : prev);
       if (event.status !== 'running') source.close();
     }, () => {
-      setStreamError('Live updates paused. Check the local connection or retry.');
+      if (live) setStreamError('Live updates paused. Check the local connection or retry.');
     });
-    return () => source.close();
+    return () => { live = false; source.close(); };
   }, [runId, status, attempt]);
 
   async function cancel() {
@@ -156,10 +162,12 @@ export function RunMonitor({ runId, onJumpToSetup, onUpdate, onReview }: RunMoni
     setCancelling(true);
     setCancelError('');
     try {
-      setRun(await cancelRun(runId));
+      const cancelled = await cancelRun(runId);
+      revision.current++;
+      setRun(cancelled);
       setStreamError('');
     } catch (reason) {
-      setCancelError(reason instanceof Error ? reason.message : 'Could not cancel this run.');
+      setCancelError(errorMessage(reason, 'Could not cancel this run.'));
     } finally {
       setCancelling(false);
     }

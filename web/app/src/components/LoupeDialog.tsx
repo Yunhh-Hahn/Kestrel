@@ -1,56 +1,10 @@
-import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, Minus, Plus, X } from 'lucide-react';
+import { formatPercent } from '../format';
+import { usePhotoGestures, wheelZoomFactor } from '../hooks/usePhotoGestures';
+import { useReviewDialog } from '../hooks/useReviewDialog';
 import { useTriageKeyboard, type TriageActions } from '../hooks/useTriageKeyboard';
 import type { PhotoItem } from '../types';
-
-// Both review dialogs mount on demand. Keep native focus return and Escape handling.
-export function useReviewDialog(onDismiss: () => void) {
-  const ref = useRef<HTMLDialogElement>(null);
-
-  useLayoutEffect(() => {
-    const dialog = ref.current!;
-    // React's autoFocus runs while a newly mounted dialog is still hidden.
-    const initial = dialog.querySelector<HTMLElement>('[data-initial-focus]');
-    if (initial) initial.autofocus = true;
-    dialog.returnValue = '';
-    dialog.showModal();
-
-    let pointer: number | null = null;
-    function outside(event: PointerEvent) {
-      if (event.target !== ref.current) return false;
-      const { left, right, top, bottom } = dialog.getBoundingClientRect();
-      return event.clientX < left || event.clientX > right ||
-        event.clientY < top || event.clientY > bottom;
-    }
-    function down(event: PointerEvent) {
-      pointer = event.button === 0 && outside(event) ? event.pointerId : null;
-    }
-    function up(event: PointerEvent) {
-      if (pointer === event.pointerId && outside(event)) dialog.close();
-      pointer = null;
-    }
-    function cancel() {
-      pointer = null;
-    }
-    if (!('closedBy' in HTMLDialogElement.prototype)) {
-      dialog.addEventListener('pointerdown', down);
-      dialog.addEventListener('pointerup', up);
-      dialog.addEventListener('pointercancel', cancel);
-    }
-    return () => {
-      dialog.removeEventListener('pointerdown', down);
-      dialog.removeEventListener('pointerup', up);
-      dialog.removeEventListener('pointercancel', cancel);
-      dialog.close();
-    };
-  }, []);
-
-  function onClose() {
-    // A StrictMode remount can reopen the dialog before the queued close event.
-    if (!ref.current?.open) onDismiss();
-  }
-  return { ref, onClose };
-}
 
 type Point = { x: number; y: number };
 
@@ -58,13 +12,11 @@ function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
 }
 
-function usePhotoZoom(photoId: string) {
+function usePhotoZoom(photoId: string, unavailable: boolean) {
   const viewport = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
   const [scale, setScale] = useState(1);
   const view = useRef({ scale: 1, offset: { x: 0, y: 0 } });
-  const drag = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null);
-  const [dragging, setDragging] = useState(false);
 
   // Bound the visible image, excluding the letterboxing from object-fit: contain.
   // Translate in screen pixels after scaling so a drag stays under the pointer.
@@ -103,15 +55,12 @@ function usePhotoZoom(photoId: string) {
   }, [apply]);
 
   useLayoutEffect(() => {
-    drag.current = null;
-    setDragging(false);
     view.current = { scale: 1, offset: { x: 0, y: 0 } };
     setScale(1);
     const pane = viewport.current!;
     function wheel(event: WheelEvent) {
       event.preventDefault();
-      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? pane.clientHeight : 1;
-      zoomTo(view.current.scale * Math.exp(-event.deltaY * unit * 0.0025), event);
+      zoomTo(view.current.scale * wheelZoomFactor(event, pane.clientHeight), event);
     }
     const observer = new ResizeObserver(() => apply(view.current.scale, view.current.offset));
     observer.observe(pane);
@@ -122,43 +71,18 @@ function usePhotoZoom(photoId: string) {
     };
   }, [photoId, apply, zoomTo]);
 
-  function start(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!event.isPrimary || event.button !== 0 || !image.current) return;
-    event.currentTarget.focus({ preventScroll: true });
-    event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
-    setDragging(view.current.scale > 1);
-  }
-
-  function move(event: ReactPointerEvent<HTMLDivElement>) {
-    const pointer = drag.current;
-    if (!pointer || pointer.id !== event.pointerId) return;
-    const dx = event.clientX - pointer.x;
-    const dy = event.clientY - pointer.y;
-    if (!pointer.moved && Math.hypot(dx, dy) < 3) return;
-    pointer.moved = true;
-    pointer.x = event.clientX;
-    pointer.y = event.clientY;
-    const { scale, offset } = view.current;
-    if (scale > 1) apply(scale, { x: offset.x + dx, y: offset.y + dy });
-  }
-
-  function finish(event: ReactPointerEvent<HTMLDivElement>) {
-    const pointer = drag.current;
-    if (!pointer || pointer.id !== event.pointerId) return;
-    drag.current = null;
-    setDragging(false);
-    if (event.type === 'pointerup' && !pointer.moved &&
-        Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 3) {
-      zoomTo(view.current.scale > 1 ? 1 : 2.2, event);
-    }
-  }
+  const { dragging, gestures } = usePhotoGestures({
+    photoId, disabled: unavailable, zoomed: scale > 1,
+    onPan(dx, dy) {
+      const { scale, offset } = view.current;
+      apply(scale, { x: offset.x + dx, y: offset.y + dy });
+    },
+    onTap: event => zoomTo(view.current.scale > 1 ? 1 : 2.2, event),
+  });
 
   return {
-    viewport, image, scale, dragging,
+    viewport, image, scale, dragging, gestures,
     onZoom: (direction: -1 | 0 | 1) => zoomTo(direction === 0 ? 1 : view.current.scale + direction * 0.25),
-    onPointerDown: start, onPointerMove: move, onPointerUp: finish,
-    onPointerCancel: finish, onLostPointerCapture: finish,
   };
 }
 
@@ -179,23 +103,14 @@ interface LoupeDialogProps {
 export function LoupeDialog({
   photo, index, count, actions, onDismiss, vendorPicker, infoButton, decisions, strip, notice, children,
 }: LoupeDialogProps) {
-  const dialog = useReviewDialog(onDismiss);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const { viewport, image, scale, dragging, onZoom, ...gestures } = usePhotoZoom(photo.id);
   const unavailable = !photo.file_exists || failedUrl === photo.full_url;
-  const close = () => dialog.ref.current?.close();
+  const { viewport, image, scale, dragging, onZoom, gestures } = usePhotoZoom(photo.id, unavailable);
+  const { props, close, focusPreview } = useReviewDialog(onDismiss, viewport);
   useTriageKeyboard({ ...actions, onToggleLightbox: close, onZoom });
 
-  // After a pointer action, Space and Enter should operate the photo again.
-  // Keyboard users can still tab to a control and activate it natively.
-  function focusPreview(event: React.MouseEvent) {
-    if (dialog.ref.current?.open && event.detail && event.target instanceof Element && event.target.closest('button')) {
-      viewport.current?.focus({ preventScroll: true });
-    }
-  }
-
   return (
-    <dialog {...dialog} closedby="any" className="review-dialog review-loupe" aria-label="Photo lightbox">
+    <dialog {...props} className="review-dialog review-loupe" aria-label="Photo lightbox">
       <header className="review-loupe-toolbar">
         <div className="review-loupe-title" aria-live="polite" aria-atomic="true">
           <h2 className="review-truncate" title={photo.filename}>{photo.filename}</h2>
@@ -205,7 +120,7 @@ export function LoupeDialog({
         <div className="review-zoom" role="group" aria-label="Zoom" onClick={focusPreview}>
           <button type="button" aria-label="Zoom out" aria-keyshortcuts="-" disabled={unavailable || scale <= 1}
             onClick={() => onZoom(-1)}><Minus size={18} aria-hidden="true" /></button>
-          <span>{Math.round(scale * 100)}%</span>
+          <span>{formatPercent(scale)}</span>
           <button type="button" aria-label="Zoom in" aria-keyshortcuts="+ =" disabled={unavailable || scale >= 4}
             onClick={() => onZoom(1)}><Plus size={18} aria-hidden="true" /></button>
           <button type="button" aria-keyshortcuts="0" disabled={unavailable} onClick={() => onZoom(0)}>Fit</button>

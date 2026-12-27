@@ -6,27 +6,38 @@ import { Check, ChevronLeft, ChevronRight, Upload, X } from 'lucide-react';
 import {
   ApiError, applyTakedownAction, applyTakedownBatchAction, clearTakedownCache, createTakedownSession,
   deleteTakedownReference, deleteTakedownSession, getTakedownSession, listTakedownSessions,
-  pickFolder, restoreTakedownQuarantine, saveTakedownBatchDecisions,
+  pickFolder, planTakedown, restoreTakedownQuarantine, saveTakedownBatchDecisions,
   saveTakedownDecision, startTakedownScan, toggleTakedownFace, uploadTakedownReferences,
 } from '../api';
-import { useReviewDialog } from '../components/LoupeDialog';
+import { errorMessage, formatPercent, formatPhotoCount } from '../format';
+import { usePhotoGestures, wheelZoomFactor } from '../hooks/usePhotoGestures';
+import { useReviewDialog } from '../hooks/useReviewDialog';
 import type {
-  ExportLinkMode, TakedownActionMode, TakedownApplyResponse, TakedownDecision, TakedownFace,
-  TakedownMatch, TakedownModeProps, TakedownRestoreQuarantineResponse, TakedownSession, TakedownSourceKind,
+  ExportLinkMode, RunSummary, TakedownActionMode, TakedownActionPlan, TakedownApplyResponse, TakedownDecision,
+  TakedownFace, TakedownMatch, TakedownRestoreQuarantineResponse, TakedownSession, TakedownSourceKind,
 } from '../types';
 import '../styles/takedown.css';
 
 const queues = { pending: 'To check', flagged: 'Flagged', dismissed: 'Not them' };
 const queueKeys = Object.keys(queues) as TakedownDecision[];
 const number = new Intl.NumberFormat('en-US');
-const similarity = (photo: TakedownMatch) => Math.round(photo.similarity * 100) + '%';
+const highSimilarity = 0.5;
+const confidenceLabels = { high: 'High', medium: 'Medium', low: 'Low' };
+
+function matchConfidence(similarity: number) {
+  const level = similarity >= highSimilarity ? 'high' : similarity >= 0.35 ? 'medium' : 'low';
+  const label = confidenceLabels[level];
+  const percent = formatPercent(similarity);
+  return { level, label, percent, summary: percent + ' · ' + label };
+}
+
 type Decision = Exclude<TakedownDecision, 'pending'>;
 type Job = 'upload' | 'edit' | 'scan' | 'save' | 'cache' | 'reload' | 'add' | 'remove';
 type Operation = (id: string) => Promise<TakedownSession>;
 type Decide = (photo: TakedownMatch, decision: Decision) => void;
 
 function message(reason: unknown) {
-  return reason instanceof Error ? reason.message : 'Something went wrong. Please try again.';
+  return errorMessage(reason, 'Something went wrong. Please try again.');
 }
 
 function selectedFaces(session: TakedownSession | null) {
@@ -58,6 +69,12 @@ function initialDraft(session?: TakedownSession | null): PersonDraft {
 
 type ChangeDraft = (changes: Partial<PersonDraft>, id?: string) => void;
 
+interface TakedownModeProps {
+  runs: RunSummary[];
+  activeRunId: string | null;
+  onRunUpdated: () => void;
+}
+
 export function TakedownMode({ runs, activeRunId, onRunUpdated }: TakedownModeProps) {
   const [sessions, setSessions] = useState<TakedownSession[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -77,16 +94,6 @@ export function TakedownMode({ runs, activeRunId, onRunUpdated }: TakedownModePr
   const busy = locked || session?.status === 'scanning';
 
   const peopleWithFlags = useMemo(() => sessions.filter(s => s.counts.flagged > 0), [sessions]);
-  const totalFlaggedUnique = useMemo(() => {
-    const ids = new Set<string>();
-    for (const person of peopleWithFlags) {
-      for (const photo of person.matches) {
-        if (photo.decision === 'flagged') ids.add(photo.photo_id);
-      }
-    }
-    return ids.size;
-  }, [peopleWithFlags]);
-
   const reload = useCallback(async (signal?: AbortSignal) => {
     setJob('reload');
     try {
@@ -272,7 +279,7 @@ export function TakedownMode({ runs, activeRunId, onRunUpdated }: TakedownModePr
         </footer>
       </aside>
       <Results session={session} busy={busy} notice={notice} draft={draft} changeDraft={changeDraft}
-        peopleWithFlags={peopleWithFlags} totalFlaggedUnique={totalFlaggedUnique}
+        peopleWithFlags={peopleWithFlags}
         onDecide={(photo, decision) => {
           if (photo.decision !== decision) {
             void update('save', key => saveTakedownDecision(key, photo.photo_id, decision));
@@ -585,7 +592,6 @@ type Selection = { id: string; index: number };
 
 interface ActionContext {
   peopleWithFlags: TakedownSession[];
-  totalFlaggedUnique: number;
   onRunUpdated: () => void;
   onFilesChanged: () => Promise<void>;
 }
@@ -616,9 +622,8 @@ function Results({ session, busy, notice, draft, changeDraft, onDecide, onBatch,
     return result;
   }, [session?.matches, threshold]);
   const photos = session?.status === 'scanning' ? [] : lists[tab];
-  const high = tab === 'pending' ? photos.filter(photo => photo.similarity >= 0.5) : [];
-  const flagged = lists.flagged.length;
-  const applyCount = flagged || actions.totalFlaggedUnique;
+  const high = tab === 'pending' ? photos.filter(photo => photo.similarity >= highSimilarity) : [];
+  const hasFlags = actions.peopleWithFlags.length > 0;
   const canApply = session?.status === 'complete' || actions.peopleWithFlags.some(s => s.session_id !== session?.session_id);
   const found = viewing ? photos.findIndex(photo => photo.photo_id === viewing.id) : -1;
   // Saving a decision removes that photo from this queue. Keep its position.
@@ -665,12 +670,12 @@ function Results({ session, busy, notice, draft, changeDraft, onDecide, onBatch,
           </div>
           {high.length > 0 && (
             <button type="button" disabled={busy} title={'Flag ' + high.length + ' visible matches'}
-              onClick={() => onBatch(high.map(photo => photo.photo_id))}>Flag ≥ 50%</button>
+              onClick={() => onBatch(high.map(photo => photo.photo_id))}>Flag ≥ {formatPercent(highSimilarity)}</button>
           )}
-          <button className="td-primary" type="button" disabled={busy || !applyCount || !canApply}
+          <button className="td-primary" type="button" disabled={busy || !hasFlags || !canApply}
             aria-haspopup="dialog"
             onClick={event => { event.currentTarget.focus(); setApplying(session); }}>
-            Apply takedown ({number.format(applyCount)})
+            Apply takedown
           </button>
         </div>
         <div className="td-filter-row">
@@ -699,7 +704,7 @@ function Results({ session, busy, notice, draft, changeDraft, onDecide, onBatch,
           <div className="td-grid">
             {photos.map((photo, i) => (
               <MatchTile key={session?.session_id + ':' + photo.photo_id + ':' + photo.file_exists}
-                photo={photo} index={i} disabled={busy}
+                photo={photo} index={i} disabled={busy} showFaceBox={showFaceBox}
                 onOpen={setViewing} onDecide={onDecide} />
             ))}
           </div>
@@ -746,28 +751,54 @@ interface MatchProps {
   photo: TakedownMatch;
   index: number;
   disabled: boolean;
+  showFaceBox: boolean;
   onDecide: Decide;
 }
 
-const MatchTile = memo(function MatchTile({ photo, index, disabled, onDecide, onOpen }: MatchProps & {
+const MatchTile = memo(function MatchTile({ photo, index, disabled, showFaceBox, onDecide, onOpen }: MatchProps & {
   onOpen: (selection: Selection) => void;
 }) {
   const [failed, setFailed] = useState(false);
+  const [aspect, setAspect] = useState(4 / 3);
+  const confidence = matchConfidence(photo.similarity);
+  const [x1, y1, x2, y2] = photo.face_bbox;
+  const frameAspect = 4 / 3;
+  const rw = aspect > frameAspect ? (aspect / frameAspect) * 100 : 100;
+  const rh = aspect > frameAspect ? 100 : (frameAspect / aspect) * 100;
+  const ox = (100 - rw) / 2;
+  const oy = (100 - rh) / 2;
+  const topPct = oy + y1 * rh;
   return (
     <article className="td-tile">
       <button type="button" className="td-photo" aria-haspopup="dialog"
-        aria-label={photo.filename + ', ' + similarity(photo) + ' match'}
+        aria-label={photo.filename + ', ' + confidence.percent + ' ' + confidence.label + ' confidence match'}
         onClick={event => {
           event.currentTarget.focus({ preventScroll: true });
           onOpen({ id: photo.photo_id, index });
         }}>
         <span className="td-frame">
           {!photo.file_exists || failed ? 'Preview unavailable' : (
-            <img src={photo.thumb_url} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
+            <img src={photo.thumb_url} alt="" loading="lazy" decoding="async"
+              onLoad={event => {
+                const img = event.currentTarget;
+                if (img.naturalWidth && img.naturalHeight) setAspect(img.naturalWidth / img.naturalHeight);
+              }}
+              onError={() => setFailed(true)} />
           )}
-          <span className="td-match">
+          {showFaceBox && photo.file_exists && !failed && x2 > x1 && y2 > y1 && (
+            <span className="td-tile-face-box" data-confidence={confidence.level} aria-hidden="true" style={{
+              left: (ox + x1 * rw) + '%',
+              top: topPct + '%',
+              width: ((x2 - x1) * rw) + '%',
+              height: ((y2 - y1) * rh) + '%',
+            }}>
+              <span className="td-face-tag" data-inside={topPct < 14 || undefined}>{confidence.percent}</span>
+            </span>
+          )}
+          <span className="td-match" data-confidence={confidence.level}
+            title={`Similarity ${(photo.similarity * 100).toFixed(1)}% (${confidence.label} confidence)`}>
             {photo.face_crop_url && <img src={photo.face_crop_url} alt="" width="40" height="40" loading="lazy" decoding="async" />}
-            {similarity(photo)}
+            <span>{confidence.summary}</span>
           </span>
         </span>
         <span className="td-truncate" title={photo.filename}>{photo.filename}</span>
@@ -790,7 +821,6 @@ interface LightboxProps extends MatchProps {
   onOpen: (index: number) => void;
   count: number;
   faces: TakedownFace[];
-  showFaceBox: boolean;
   boxToggle: React.ReactNode;
   notice: React.ReactNode;
   onDismiss: () => void;
@@ -799,11 +829,11 @@ interface LightboxProps extends MatchProps {
 function TakedownLightbox({
   photo, index, count, faces, showFaceBox, boxToggle, disabled, onDecide, onOpen, notice, onDismiss,
 }: LightboxProps) {
-  const dialog = useReviewDialog(onDismiss);
   const stage = useRef<HTMLDivElement>(null);
   const [referenceIndex, setReferenceIndex] = useState(0);
+  const confidence = matchConfidence(photo.similarity);
   const reference = faces[referenceIndex] ?? faces[0];
-  const close = () => dialog.ref.current?.close();
+  const { props, close, focusPreview } = useReviewDialog(onDismiss, stage);
 
   function shortcut(event: KeyboardEvent<HTMLDialogElement>) {
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
@@ -835,16 +865,12 @@ function TakedownLightbox({
   }
 
   return (
-    <dialog {...dialog} closedby="any" className="td-dialog td-lightbox" aria-label="Check photo"
-      onKeyDown={shortcut} onClick={event => {
-        if (event.detail && dialog.ref.current?.open && event.target instanceof Element && event.target.closest('button')) {
-          stage.current?.focus({ preventScroll: true });
-        }
-      }}>
+    <dialog {...props} className="td-dialog td-lightbox" aria-label="Check photo"
+      onKeyDown={shortcut} onClick={focusPreview}>
       <header className="td-light-header">
         <div className="td-filename" aria-live="polite" aria-atomic="true">
           <h2 className="td-truncate" title={photo.filename}>{photo.filename}</h2>
-          <span>{similarity(photo)} match · {index + 1} / {count}</span>
+          <span>{confidence.summary} confidence ({photo.similarity.toFixed(2)}) · {index + 1} / {count}</span>
         </div>
         <div className="td-comparison">
           {reference && (
@@ -896,11 +922,9 @@ function boundedView(scale: number, x: number, y: number) {
   return { scale, x: Math.max(-limit, Math.min(limit, x)), y: Math.max(-limit, Math.min(limit, y)) };
 }
 
-function FaceCanvas({ photo, showFaceBox }: { photo: TakedownMatch; showFaceBox: boolean }) {
+function FaceCanvas({ photo, showFaceBox }: Pick<MatchProps, 'photo' | 'showFaceBox'>) {
   const viewport = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
-  const pointer = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null);
-  const [dragging, setDragging] = useState(false);
   const [failed, setFailed] = useState(!photo.file_exists);
   const [view, setView] = useState(fitView);
   const [fit, setFit] = useState({ width: 0, height: 0 });
@@ -929,6 +953,7 @@ function FaceCanvas({ photo, showFaceBox }: { photo: TakedownMatch; showFaceBox:
   // All offsets are fractions of the *fitted* photo, never the letterboxed
   // viewport. This also preserves the point of interest across resizes.
   const { width, height } = fit;
+  const confidence = matchConfidence(photo.similarity);
   const [x1, y1, x2, y2] = photo.face_bbox;
 
   useEffect(() => {
@@ -939,8 +964,7 @@ function FaceCanvas({ photo, showFaceBox }: { photo: TakedownMatch; showFaceBox:
       const rect = pane.getBoundingClientRect();
       const x = (event.clientX - rect.left - rect.width / 2) / width;
       const y = (event.clientY - rect.top - rect.height / 2) / height;
-      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
-      const factor = Math.exp(-event.deltaY * unit * 0.0025);
+      const factor = wheelZoomFactor(event, rect.height);
       setView(prev => {
         const scale = Math.max(1, Math.min(4, prev.scale * factor));
         const ratio = scale / prev.scale;
@@ -951,53 +975,37 @@ function FaceCanvas({ photo, showFaceBox }: { photo: TakedownMatch; showFaceBox:
     return () => pane.removeEventListener('wheel', zoom);
   }, [width, height]);
 
-  function start(event: PointerEvent<HTMLDivElement>) {
-    if (!event.isPrimary || event.button !== 0 || failed) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    pointer.current = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
-    setDragging(view.scale > 1);
-  }
-
-  function move(event: PointerEvent<HTMLDivElement>) {
-    const drag = pointer.current;
-    if (!drag || drag.id !== event.pointerId) return;
-    const dx = event.clientX - drag.x;
-    const dy = event.clientY - drag.y;
-    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
-    drag.moved = true;
-    drag.x = event.clientX;
-    drag.y = event.clientY;
-    if (width && height && view.scale > 1) {
-      setView(prev => boundedView(prev.scale, prev.x + dx / width, prev.y + dy / height));
-    }
-  }
-
-  function finish(event: PointerEvent<HTMLDivElement>) {
-    const drag = pointer.current;
-    if (!drag || drag.id !== event.pointerId) return;
-    pointer.current = null;
-    setDragging(false);
-    if (event.type !== 'pointerup' || drag.moved || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) >= 3) return;
-    const scale = 2.4;
-    setView(view.scale > 1 ? fitView : boundedView(scale,
-      (0.5 - (x1 + x2) / 2) * scale, (0.5 - (y1 + y2) / 2) * scale));
-  }
+  const { dragging, gestures } = usePhotoGestures({
+    photoId: photo.photo_id, disabled: failed, zoomed: view.scale > 1,
+    onPan(dx, dy) {
+      if (width && height) {
+        setView(prev => boundedView(prev.scale, prev.x + dx / width, prev.y + dy / height));
+      }
+    },
+    onTap() {
+      const scale = 2.4;
+      setView(view.scale > 1 ? fitView : boundedView(scale,
+        (0.5 - (x1 + x2) / 2) * scale, (0.5 - (y1 + y2) / 2) * scale));
+    },
+  });
 
   return (
-    <div ref={viewport} className="td-viewport" data-zoomed={view.scale > 1} data-dragging={dragging}
-      onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish}
-      onLostPointerCapture={finish}>
+    <div ref={viewport} className="td-viewport" data-zoomed={view.scale > 1} data-dragging={dragging} {...gestures}>
       {failed ? <p role="status">Full photo unavailable</p> : (
         <>
           <img ref={image} src={photo.full_url} draggable={false} alt={photo.filename} onError={() => setFailed(true)}
             style={{ transform: 'translate3d(' + view.x * width + 'px,' + view.y * height + 'px,0) scale(' + view.scale + ')' }} />
           {showFaceBox && width > 0 && x2 > x1 && y2 > y1 && (
-            <span className="td-face-box" aria-hidden="true" style={{
+            <span className="td-face-box" data-confidence={confidence.level} aria-hidden="true" style={{
               width: (x2 - x1) * width * view.scale,
               height: (y2 - y1) * height * view.scale,
               marginLeft: ((x1 - 0.5) * view.scale + view.x) * width,
               marginTop: ((y1 - 0.5) * view.scale + view.y) * height,
-            }} />
+            }}>
+              <span className="td-face-label" data-inside={y1 < 0.08 || undefined}>
+                {confidence.summary}
+              </span>
+            </span>
           )}
         </>
       )}
@@ -1059,11 +1067,11 @@ function useQuarantineRestore(onFilesChanged: RestoreProps['onFilesChanged']) {
 }
 
 function useFileDialog(onDismiss: () => void, busy: boolean) {
-  const dialog = useReviewDialog(onDismiss);
+  const { props, close } = useReviewDialog(onDismiss);
   return {
-    close: () => dialog.ref.current?.close(),
+    close,
     props: {
-      ...dialog,
+      ...props,
       onPointerDownCapture(event: PointerEvent<HTMLDialogElement>) {
         if (busy) event.stopPropagation();
       },
@@ -1090,7 +1098,7 @@ function RestoreModal({ onDismiss, onFilesChanged }: RestoreProps) {
   }, [restored, restoring]);
 
   return (
-    <dialog {...props} closedby="any" className="td-dialog td-action" aria-labelledby={title}>
+    <dialog {...props} className="td-dialog td-action" aria-labelledby={title}>
       <header className="td-line">
         <h2 id={title}>{restored ? 'Files restored' : 'Restore quarantine'}</h2>
         <button type="button" className="td-icon" aria-label="Close restore" disabled={restoring} onClick={close}>
@@ -1141,7 +1149,7 @@ function sharedSource(people: TakedownSession[]) {
 }
 
 function ActionModal({
-  session, peopleWithFlags, totalFlaggedUnique, onRunUpdated, onFilesChanged, onDismiss,
+  session, peopleWithFlags, onRunUpdated, onFilesChanged, onDismiss,
 }: ActionProps) {
   const title = useId();
   const path = useRef<HTMLInputElement>(null);
@@ -1150,11 +1158,11 @@ function ActionModal({
   const hasOtherFlags = peopleWithFlags.some(s => s.session_id !== session.session_id);
   const canApplySingle = flagged > 0 && session.status === 'complete';
   const [all, setAll] = useState(!canApplySingle && hasOtherFlags);
-  const scope = all ? peopleWithFlags : [session];
-  const count = all ? totalFlaggedUnique : flagged;
+  const scope = useMemo(() => all ? peopleWithFlags : [session], [all, peopleWithFlags, session]);
   const { run, album, mixed } = sharedSource(scope);
   const [mode, setMode] = useState<TakedownActionMode>(run ? 'exclude_from_run' : 'export_flagged_list');
   const [link, setLink] = useState<ExportLinkMode>('clone');
+  const [annotate, setAnnotate] = useState(true);
   const [directory, setDirectory] = useState('');
   const [picking, setPicking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -1169,8 +1177,23 @@ function ActionModal({
   const move = mode === 'quarantine_move';
   const clean = mode === 'export_clean_album';
   const childName = (move ? 'quarantine' : clean ? 'clean-album' : 'flagged-photos') + '-' + session.session_id.slice(0, 8);
-  const waiting = scope.some(s => s.status === 'scanning');
-  const canSubmit = !busy && !picking && !waiting && count > 0 && (all || canApplySingle) &&
+  const waiting = scope.some(s => s.status !== 'complete');
+  const request = useMemo(() => ({ mode, session_ids: scope.map(person => person.session_id) }), [scope, mode]);
+  const [preview, setPreview] = useState<{ request: typeof request; plan?: TakedownActionPlan; error?: string }>();
+  const current = preview?.request === request ? preview : undefined;
+  const plan = current?.plan;
+  useEffect(() => {
+    if (waiting || result) return;
+    let active = true;
+    setPreview(undefined);
+    planTakedown(request).then(plan => {
+      if (active) setPreview({ request, plan });
+    }).catch(reason => {
+      if (active) setPreview({ request, error: message(reason) });
+    });
+    return () => { active = false; };
+  }, [request, waiting, result]);
+  const canSubmit = !busy && !picking && !waiting && plan && plan.flagged_count > 0 && (all || canApplySingle) &&
     (exclude ? !!run : !!directory.trim()) && !(clean && mixed);
 
   useLayoutEffect(() => {
@@ -1193,14 +1216,16 @@ function ActionModal({
     setSubmitting(true);
     setError('');
     try {
-      const request = {
+      const action = {
         mode,
+        revision: plan.revision,
         ...(!exclude && { export_dir: directory.trim() }),
         ...(!exclude && !move && { link_mode: link }),
+        ...(mode === 'export_flagged_list' && { annotate_flagged: annotate }),
       };
       const response = all
-        ? await applyTakedownBatchAction({ ...request, session_ids: peopleWithFlags.map(s => s.session_id) })
-        : await applyTakedownAction(session.session_id, request);
+        ? await applyTakedownBatchAction({ ...action, session_ids: request.session_ids })
+        : await applyTakedownAction(session.session_id, action);
       setResult(response);
       if (response.mode === 'exclude_from_run') onRunUpdated();
       if (response.mode === 'quarantine_move') await onFilesChanged();
@@ -1229,7 +1254,7 @@ function ActionModal({
   }
 
   return (
-    <dialog {...props} closedby="any" className="td-dialog td-action" aria-labelledby={title}>
+    <dialog {...props} className="td-dialog td-action" aria-labelledby={title}>
       <header className="td-line">
         <h2 id={title}>{restored ? 'Files restored' : result ? 'Takedown complete' : 'Apply takedown'}</h2>
         <button type="button" className="td-icon" onClick={close} disabled={busy} aria-label="Close takedown">
@@ -1266,7 +1291,7 @@ function ActionModal({
                 <input type="radio" name="scope" value="person" checked={!all} disabled={!canApplySingle}
                   data-initial-focus={!all || undefined} onChange={() => changeScope(false)} />
                 <span>This person only
-                  <span className="td-quiet">{number.format(flagged)} {flagged === 1 ? 'photo' : 'photos'}</span>
+                  <span className="td-quiet">{formatPhotoCount(flagged, number)}</span>
                 </span>
               </label>
               <label>
@@ -1274,16 +1299,15 @@ function ActionModal({
                   onChange={() => changeScope(true)} />
                 <span>All queued people
                   <span className="td-quiet">
-                    {number.format(totalFlaggedUnique)} unique {totalFlaggedUnique === 1 ? 'photo' : 'photos'} across{' '}
                     {number.format(peopleWithFlags.length)} {peopleWithFlags.length === 1 ? 'person' : 'people'}
                   </span>
                 </span>
               </label>
             </fieldset>
-          ) : <p>{number.format(flagged)} {flagged === 1 ? 'photo' : 'photos'} flagged</p>}
+          ) : <p>{formatPhotoCount(flagged, number)} flagged</p>}
           {(waiting || mixed || run || album) && (
             <p className="td-quiet">
-              {waiting ? 'Wait for the selected scans to finish.'
+              {waiting ? 'Complete every selected scan before applying an action.'
                 : run || album || 'These people have different sources. Clean exports require one shared album or run.'}
             </p>
           )}
@@ -1299,10 +1323,16 @@ function ActionModal({
               </label>
             ))}
           </fieldset>
+          {!waiting && (current?.error ? <p role="alert">{current.error}</p> : (
+            <p role="status">{plan
+              ? formatPhotoCount(plan.affected_count, number)
+                + (clean ? ' to export after exclusions' : ' affected') + ' · verified by path and SHA256'
+              : 'Verifying affected photos…'}</p>
+          ))}
           {move ? (
             <p className="td-warning" role="alert">
               <strong>This moves the original files out of the album.</strong> Keep the quarantine folder and
-              its restore-map.json file to move each photo back to its original location.
+              its restore-map.json file. Restore on this Mac using the original studio journal.
             </p>
           ) : (
             <p className="td-quiet">
@@ -1315,6 +1345,13 @@ function ActionModal({
             <FolderField key={mode} label="Target folder" prompt="Select parent folder for takedown"
               childName={childName} value={directory} onChange={value => { setDirectory(value); setError(''); }}
               disabled={busy} onPicking={setPicking} />
+          )}
+          {mode === 'export_flagged_list' && (
+            <label className="td-check">
+              <input type="checkbox" checked={annotate} disabled={busy}
+                onChange={event => setAnnotate(event.target.checked)} />
+              Include annotated preview copies (face box + similarity in <code>annotated/</code>)
+            </label>
           )}
           {!exclude && !move && (
             <fieldset className="td-links" disabled={busy}>

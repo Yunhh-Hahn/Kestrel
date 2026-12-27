@@ -28,16 +28,23 @@ guard !rawArgs.isEmpty else {
 let daemonMode = rawArgs.first == "--daemon"
 let directory: URL? = daemonMode ? nil : URL(fileURLWithPath: rawArgs[0]).standardizedFileURL
 let arguments = Array(rawArgs.dropFirst())
-let tiled = arguments.contains("--tiles")
-let uprightFirst = arguments.contains("--upright-first")
-let languageCorrection = arguments.contains("--language-correction")
+var tiled = false
+var uprightFirst = false
+var languageCorrection = false
 var candidateCount = 1
 var maxEdge = 2400
 var customWords = [String]()
 var optionIndex = 0
 while optionIndex < arguments.count {
     switch arguments[optionIndex] {
-    case "--tiles", "--language-correction", "--upright-first":
+    case "--tiles":
+        tiled = true
+        optionIndex += 1
+    case "--language-correction":
+        languageCorrection = true
+        optionIndex += 1
+    case "--upright-first":
+        uprightFirst = true
         optionIndex += 1
     case "--max-edge":
         guard optionIndex + 1 < arguments.count,
@@ -218,7 +225,18 @@ if daemonMode {
                     throw NSError(domain: "SurgeOCR", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid daemon request JSON"])
                 }
                 filePath = path
-                let reqMaxEdge = (reqObj["max_edge"] as? Int) ?? maxEdge
+                var reqMaxEdge = maxEdge
+                if let raw = reqObj["max_edge"] {
+                    guard let number = raw as? NSNumber,
+                          CFGetTypeID(number) != CFBooleanGetTypeID(),
+                          !["d", "f"].contains(String(cString: number.objCType)),
+                          let value = raw as? Int, (256...8192).contains(value) else {
+                        throw NSError(domain: "SurgeOCR", code: 3, userInfo: [
+                            NSLocalizedDescriptionKey: "max_edge must be an integer from 256 to 8192"
+                        ])
+                    }
+                    reqMaxEdge = value
+                }
                 let url = URL(fileURLWithPath: path).standardizedFileURL
                 emitJSON(try recognizeFile(url, maxEdge: reqMaxEdge, start: start))
             } catch {

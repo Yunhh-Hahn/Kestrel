@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 import numpy as np
 from PIL import Image
 
+from web import run_manager as manager
 from web import server, takedown
 
 
@@ -76,9 +77,9 @@ class TakedownTests(unittest.TestCase):
         self.album.mkdir()
         self.runs = self.temp / "runs"
         self.store = self.runs / ".takedown"
-        self.enterContext(patch.multiple(server, RUNS=self.runs, RESULTS=self.temp / "Results",
+        self.enterContext(patch.multiple(manager, RUNS=self.runs, RESULTS=self.temp / "Results",
                                          REPO_ROOT=self.temp, _catalog={}, _jobs={}, _scanning=None))
-        self.enterContext(patch.object(server, "_pipeline_processes", return_value={}))
+        self.enterContext(patch.object(manager, "_pipeline_processes", return_value={}))
         self.enterContext(patch.object(takedown, "FaceEmbedder", FakeEmbedder))
         FakeEmbedder.images.clear()
         FakeEmbedder.settings.clear()
@@ -143,20 +144,15 @@ class TakedownTests(unittest.TestCase):
         return response.json()
 
     def apply(self, mode, target=None, status=200, **kwargs):
-        if target is not None:
-            kwargs["export_dir"] = str(target)
-        response = self.client.post(self.url + "/actions/apply", json=dict(mode=mode, **kwargs))
-        self.assertEqual(response.status_code, status, response.text)
-        if status == 200:
-            result = response.json()
-            self.assertEqual(result["mode"], mode)
-            self.assertEqual(result["output_path"], str(target) if target else None)
-            return result
+        return self._apply(self.url + "/actions/apply", mode, target, status, **kwargs)
 
     def batch(self, ids, mode, target=None, status=200, **kwargs):
+        return self._apply("/api/takedown/batch/apply", mode, target, status, session_ids=ids, **kwargs)
+
+    def _apply(self, endpoint, mode, target, status, **kwargs):
         if target is not None:
             kwargs["export_dir"] = str(target)
-        response = self.client.post("/api/takedown/batch/apply", json=dict(session_ids=ids, mode=mode, **kwargs))
+        response = self.client.post(endpoint, json=dict(mode=mode, **kwargs))
         self.assertEqual(response.status_code, status, response.text)
         result = response.json()
         if status == 200:
@@ -186,7 +182,7 @@ class TakedownTests(unittest.TestCase):
                  for name, level in [("first", 1), ("both", 2), ("second", 7), ("keep", 6)]}
         options = {}
         if run:
-            manifest = self.runs / "demo" / server.MANIFEST
+            manifest = self.runs / "demo" / manager.MANIFEST
             manifest.parent.mkdir()
             rows = [dict(id=name, file=str(path)) for name, path in paths.items()]
             manifest.write_text(json.dumps(dict(auto_attributed=rows)))
@@ -233,14 +229,14 @@ class TakedownTests(unittest.TestCase):
 
     def test_batch_exclude_merges_notes_and_preserves_manifest(self):
         ids, paths = self.two_people(run=True)
-        manifest = self.runs / "demo" / server.MANIFEST
+        manifest = self.runs / "demo" / manager.MANIFEST
         before = manifest.read_bytes()
         self.client.put("/api/runs/demo/overrides/keep", json={"decision": "approved"})
-        with patch.object(server, "_write_json", wraps=server._write_json) as write:
+        with patch.object(manager, "_write_json", wraps=manager._write_json) as write:
             result = self.batch([ids[1], ids[0], ids[1]], "exclude_from_run")
             write.assert_called_once()
         self.assertEqual((result["run_id"], result["affected_count"]), ("demo", 3))
-        edits = json.loads(manifest.with_name(server.OVERRIDES).read_text())["overrides"]
+        edits = json.loads(manifest.with_name(manager.OVERRIDES).read_text())["overrides"]
         self.assertEqual(edits["keep"]["decision"], "approved")
         for name, labels in (("both", "Ben, Ada"), ("first", "Ada"), ("second", "Ben")):
             self.assertEqual(edits[name]["decision"], "rejected")
@@ -252,9 +248,10 @@ class TakedownTests(unittest.TestCase):
 
     def test_batch_clean_and_per_person_exports(self):
         ids, paths = self.two_people()
-        self.create()  # An idle session does not change the shared source.
+        self.create()
         clean = self.temp / "clean"
-        result = self.batch([*ids, self.sid], "export_clean_album", clean, link_mode="symlink")
+        self.batch([*ids, self.sid], "export_clean_album", clean, status=400)
+        result = self.batch(ids, "export_clean_album", clean, link_mode="symlink")
         self.assertEqual(result["affected_count"], 1)
         self.assertEqual([p.resolve() for p in clean.glob("*.png")], [paths["keep"]])
         lines = (clean / "takedown-removed.txt").read_text().splitlines()
@@ -297,13 +294,13 @@ class TakedownTests(unittest.TestCase):
         first = self.photo("same.png", 1)
         ids = [self.flag_person(1, "A")]
         self.create()
-        manifest = self.runs / "demo" / server.MANIFEST
+        manifest = self.runs / "demo" / manager.MANIFEST
         manifest.parent.mkdir()
         manifest.write_text(json.dumps(dict(auto_attributed=[dict(id="different-id", file=str(first))])))
         ids.append(self.flag_person(1, "B", run_id="demo"))
         self.batch(ids, "exclude_from_run", status=400)
         self.batch(ids, "export_clean_album", self.temp / "mismatch", status=400)
-        self.assertFalse(manifest.with_name(server.OVERRIDES).exists())
+        self.assertFalse(manifest.with_name(manager.OVERRIDES).exists())
         self.assertFalse((self.temp / "mismatch").exists())
         self.assertEqual(self.batch(ids, "export_flagged_list", self.temp / "ok")["affected_count"], 1)
         first.write_bytes(picture(3))
@@ -328,11 +325,96 @@ class TakedownTests(unittest.TestCase):
         self.assertEqual(self.restore(target)["restored_count"], 2)
         self.assertEqual(first.read_bytes(), second.read_bytes())
 
+    def test_plan_deduplicates_originals_and_rejects_failed_scan_or_changed_selection(self):
+        ids, paths = self.two_people()
+        request = dict(session_ids=ids, mode="quarantine_move")
+        endpoint = "/api/takedown/batch/plan"
+        plan = self.client.post(endpoint, json=request).json()
+        self.assertEqual(plan["affected_count"], 3)
+        self.decide(self.get()["matches"][0], "dismissed")
+        target = self.temp / "quarantine"
+        self.batch(ids, "quarantine_move", target, revision=plan["revision"], status=409)
+        session = self.root / "session.json"
+        session.write_text(json.dumps(dict(json.loads(session.read_text()), status="failed")))
+        self.assertEqual(self.client.post(endpoint, json=request).status_code, 400)
+        self.batch(ids, "quarantine_move", target, status=400)
+        self.assertFalse(target.exists())
+        self.assertTrue(all(path.exists() for path in paths.values()))
+
+    def test_restore_after_interrupted_quarantine(self):
+        files = [self.photo("a.png", 1), self.photo("b.png", 1)]
+        self.flag_person(1, "A")
+        target = self.temp / "quarantine"
+        original = takedown._move_exclusive
+
+        class Interrupted(Exception):
+            pass
+
+        def interrupt(src, dest, sha):
+            if src == files[1]:
+                raise Interrupted()
+            original(src, dest, sha)
+
+        with patch.object(takedown, "_move_exclusive", side_effect=interrupt), self.assertRaises(Interrupted):
+            self.apply("quarantine_move", target)
+        self.assertFalse(files[0].exists())
+        self.assertTrue(files[1].exists())
+        self.assertEqual(self.restore(target)["restored_count"], 1)
+        self.assertTrue(all(path.read_bytes() == picture(1) for path in files))
+
+    def test_restore_checks_real_map_and_hash_against_private_journal(self):
+        src = self.photo("first.png", 1)
+        self.flag_person(1, "A")
+        target = self.temp / "quarantine"
+        self.apply("quarantine_move", target)
+        mapping = target / "restore-map.json"
+        original = mapping.read_bytes()
+        edited = json.loads(original)
+        edited[0]["original_path"] = str(self.album / "unrelated.png")
+        mapping.write_text(json.dumps(edited))
+        self.restore(target, 400)
+        mapping.write_bytes(original)
+        (target / src.name).write_bytes(picture(2))
+        self.restore(target, 400)
+        self.assertFalse(src.exists())
+        self.assertFalse((self.album / "unrelated.png").exists())
+
+    def test_cross_volume_move_and_exclusive_restore(self):
+        import errno
+        src = self.photo("first.png", 1)
+        self.flag_person(1, "A")
+        target = self.temp / "quarantine"
+        with patch.object(takedown.os, "link", side_effect=OSError(errno.EXDEV, "cross volume")):
+            self.apply("quarantine_move", target)
+            self.assertFalse(src.exists())
+            self.assertEqual(self.restore(target)["restored_count"], 1)
+        self.assertEqual(src.read_bytes(), picture(1))
+        self.apply("quarantine_move", target)
+        link = takedown.os.link
+        def race(source, destination, **kwargs):
+            destination.write_bytes(b"concurrent")
+            link(source, destination, **kwargs)
+        with patch.object(takedown.os, "link", side_effect=race):
+            self.restore(target, 400)
+        self.assertEqual(src.read_bytes(), b"concurrent")
+        self.assertEqual((target / src.name).read_bytes(), picture(1))
+
+    def test_persisted_face_id_cannot_unlink_outside_refs(self):
+        ref = self.upload()
+        file = self.root / "session.json"
+        data = json.loads(file.read_text())
+        data["references"][0]["faces"][0]["face_id"] = "../outside"
+        file.write_text(json.dumps(data))
+        outside = self.root / "outside.jpg"
+        outside.write_bytes(b"keep")
+        self.assertEqual(self.client.delete(self.url + "/references/" + ref["ref_id"]).status_code, 409)
+        self.assertEqual(outside.read_bytes(), b"keep")
+
     def test_batch_quarantine_once_and_undo(self):
         ids, paths = self.two_people()
         original = {p: p.read_bytes() for p in paths.values()}
         target = self.temp / "quarantine"
-        with patch.object(takedown.shutil, "move", wraps=takedown.shutil.move) as move:
+        with patch.object(takedown, "_move_exclusive", wraps=takedown._move_exclusive) as move:
             result = self.batch(ids, "quarantine_move", target)
             self.assertEqual(move.call_count, 3)
         self.assertEqual(result["affected_count"], 3)
@@ -358,19 +440,19 @@ class TakedownTests(unittest.TestCase):
         pairs = json.loads(mapping.read_text())
         conflict = Path(pairs[-1]["original_path"])
         conflict.write_bytes(b"other data")
-        with patch.object(takedown.shutil, "move") as move:
+        with patch.object(takedown, "_move_exclusive") as move:
             self.assertIn(conflict.name, self.restore(target, 409)["detail"])
             move.assert_not_called()
         self.assertEqual(conflict.read_bytes(), b"other data")
         conflict.unlink()
-        real_move = takedown.shutil.move
+        real_move = takedown._move_exclusive
 
-        def fail_second(src, dest):
+        def fail_second(src, dest, sha):
             if dest == conflict:
                 raise OSError("move failed")
-            return real_move(src, dest)
+            return real_move(src, dest, sha)
 
-        with patch.object(takedown.shutil, "move", side_effect=fail_second):
+        with patch.object(takedown, "_move_exclusive", side_effect=fail_second):
             self.restore(target, 400)
         self.assertFalse(any(p.exists() for p in photos))
         self.assertTrue(all(Path(pair["quarantined_path"]).is_file() for pair in pairs))
@@ -396,7 +478,7 @@ class TakedownTests(unittest.TestCase):
         dest = str(self.album / "second.png")
         another = target / "second.png"
         another.write_bytes(picture(2))
-        with patch.object(takedown.shutil, "move") as move:
+        with patch.object(takedown, "_move_exclusive") as move:
             for invalid in ({}, dict(original_path=dest, quarantined_path=str(outside)),
                             dict(original_path=dest, quarantined_path=str(link)),
                             dict(original_path=dest, quarantined_path=str(target)),
@@ -414,6 +496,17 @@ class TakedownTests(unittest.TestCase):
             self.restore(target, 400)
             move.assert_not_called()
         self.assertTrue(source.is_file() and outside.is_file())
+
+    def test_reference_limits_precede_face_detection(self):
+        from web import intake_translator
+        files = [("files", ("image.png", picture(1)))]
+        for module, limit, expected in ((manager, "MAX_FILES", 413), (manager, "MAX_UPLOAD_BYTES", 413),
+                                        (intake_translator, "MAX_PIXELS", 400)):
+            with patch.object(module, limit, 0), patch.object(takedown, "_detect") as detect:
+                response = self.client.post(self.url + "/references", files=files)
+                self.assertEqual(response.status_code, expected, response.text)
+                detect.assert_not_called()
+        self.assertEqual(list((self.root / "refs").iterdir()), [])
 
     def test_upload_select_largest_toggle_and_delete(self):
         response = self.client.post("/api/takedown/sessions", json={"person_label": "Volunteer"})
@@ -447,6 +540,7 @@ class TakedownTests(unittest.TestCase):
         detector = SimpleNamespace(det_thresh=.5)
 
         def get_faces(image):
+            self.assertEqual(image.shape, (80, 120, 3))
             self.assertEqual(detector.det_thresh, .35)
             return [SimpleNamespace(det_score=.39, bbox=[12, 10, 40, 60], normed_embedding=vector)
                     for vector in (REFERENCE, OTHER)]
@@ -476,12 +570,12 @@ class TakedownTests(unittest.TestCase):
         self.assertEqual(self.start(album_dir=" ").status_code, 400)
         self.assertEqual(self.start(run_id="../missing").status_code, 400)
         self.photo("test.png", 1)
-        with patch.object(server, "_active_run_id", return_value="running") as active:
+        with patch.object(manager, "_active_run_id", return_value="running") as active:
             self.assertEqual(self.start().status_code, 409)
             active.assert_called_with(require_inspection=True)
-        with patch.object(server, "_extracting", True):
+        with patch.object(manager, "_extracting", True):
             self.assertEqual(self.start().status_code, 409)
-        with patch.object(server, "_pipeline_processes", return_value=None):
+        with patch.object(manager, "_pipeline_processes", return_value=None):
             self.assertEqual(self.start().status_code, 503)
         gate = threading.Event()
         detect = FakeEmbedder._embed_pil
@@ -575,10 +669,10 @@ class TakedownTests(unittest.TestCase):
         self.upload()
         original = self.photo("original.jpg", 1, "JPEG")
         second = self.photo("other.png", 3)
-        manifest = self.runs / "demo" / server.MANIFEST
+        manifest = self.runs / "demo" / manager.MANIFEST
         manifest.parent.mkdir()
         legacy_root = Path("/legacy/kestrel-repo")
-        self.enterContext(patch.object(server, "LEGACY_ROOT", legacy_root))
+        self.enterContext(patch.object(manager, "LEGACY_ROOT", legacy_root))
         legacy = legacy_root / original.relative_to(self.temp)
         manifest.write_text(json.dumps(dict(auto_attributed=[dict(id="one", file=str(legacy))],
                                             needs_review=[dict(id="two", file=str(second))])))
@@ -592,7 +686,7 @@ class TakedownTests(unittest.TestCase):
         self.decide(item)
         result = self.apply("exclude_from_run")
         self.assertEqual((result["affected_count"], result["run_id"]), (1, "demo"))
-        saved = json.loads(manifest.with_name(server.OVERRIDES).read_text())["overrides"]
+        saved = json.loads(manifest.with_name(manager.OVERRIDES).read_text())["overrides"]
         self.assertEqual(saved["one"]["decision"], "rejected")
         self.assertEqual(saved["one"]["note"], "Photo release takedown")
         self.assertEqual(saved["two"]["decision"], "approved")
@@ -606,11 +700,11 @@ class TakedownTests(unittest.TestCase):
         link.symlink_to(original)
         legacy_root = Path("/legacy/kestrel-repo")
         legacy = legacy_root / link.relative_to(self.temp)
-        manifest = self.runs / "demo" / server.MANIFEST
+        manifest = self.runs / "demo" / manager.MANIFEST
         manifest.parent.mkdir()
         manifest.write_text(json.dumps(dict(auto_attributed=[dict(id="one", file=str(legacy)),
                                                               dict(id="two", file=str(link))])))
-        with patch.object(server, "LEGACY_ROOT", legacy_root):
+        with patch.object(manager, "LEGACY_ROOT", legacy_root):
             self.assertEqual(self.start(run_id="demo").status_code, 400)
 
     def test_export_flagged_and_clean_preserves_unmatched_and_duplicates(self):
@@ -650,19 +744,19 @@ class TakedownTests(unittest.TestCase):
         for item in self.scan()["matches"]:
             self.decide(item)
         target = self.temp / "quarantine"
-        move = takedown.shutil.move
+        move = takedown._move_exclusive
 
-        def fail_second(src, dest):
+        def fail_second(src, dest, sha):
             if src == photos[1]:
                 raise OSError("move failed")
-            return move(src, dest)
+            return move(src, dest, sha)
 
-        with patch.object(takedown.shutil, "move", side_effect=fail_second):
+        with patch.object(takedown, "_move_exclusive", side_effect=fail_second):
             self.apply("quarantine_move", target, status=400)
         self.assertEqual([p.read_bytes() for p in photos], contents)
         self.assertFalse(target.exists())
         self.assertEqual(self.apply("quarantine_move", target)["affected_count"], 2)
-        self.apply("quarantine_move", target, status=400)
+        self.apply("quarantine_move", target, status=404)
         self.assertTrue(keep.exists())
         self.assertFalse(any(p.exists() for p in photos))
         pairs = json.loads((target / "restore-map.json").read_text())
@@ -702,7 +796,8 @@ class TakedownTests(unittest.TestCase):
     def test_failed_scan_releases_slot_and_corrupt_cache_rebuilds(self):
         self.upload()
         file = self.photo("a.png", 1)
-        with patch.object(FakeEmbedder, "_embed_pil", side_effect=RuntimeError("model failed")):
+        with (patch.object(FakeEmbedder, "_embed_pil", side_effect=RuntimeError("model failed")),
+              self.assertLogs(server.logger, level="ERROR")):
             self.assertEqual(self.start().status_code, 200)
             failed = self.wait()
             self.assertEqual(failed["status"], "failed")
@@ -715,3 +810,44 @@ class TakedownTests(unittest.TestCase):
         file.write_bytes(picture(3))
         self.apply("quarantine_move", self.temp / "out", status=404)
         self.assertEqual(self.scan()["counts"]["flagged"], 0)
+
+    def test_confidence_labels_at_similarity_boundaries(self):
+        for similarity, expected in ((0.349, "Low"), (0.35, "Medium"), (0.499, "Medium"), (0.5, "High")):
+            with self.subTest(similarity=similarity):
+                self.assertEqual(takedown.confidence_level(similarity), expected)
+
+    def test_annotated_flagged_export_draws_box_and_keeps_originals_intact(self):
+        self.upload()
+        photo = self.photo("target.png", 1)
+        original_bytes = photo.read_bytes()
+        item = self.scan()["matches"][0]
+        self.decide(item)
+
+        plain_dir = self.temp / "flagged-plain"
+        self.apply("export_flagged_list", plain_dir, link_mode="symlink", annotate_flagged=False)
+        self.assertFalse((plain_dir / "annotated").exists())
+
+        ann_dir = self.temp / "flagged-annotated"
+        self.apply("export_flagged_list", ann_dir, link_mode="symlink", annotate_flagged=True)
+        self.assertEqual((ann_dir / "target.png").resolve(), photo)
+        self.assertEqual(photo.read_bytes(), original_bytes)
+        annotated = ann_dir / "annotated" / "target.jpg"
+        self.assertTrue(annotated.is_file())
+        with Image.open(photo) as orig_img, Image.open(annotated) as ann_img:
+            self.assertEqual(orig_img.size, ann_img.size)
+            # Sample the top edge, above the caption. Allow for JPEG compression.
+            x0, y0, x1, _ = item["face_bbox"]
+            edge = ann_img.getpixel((round((x0 + x1) * ann_img.width / 2), round(y0 * ann_img.height)))
+            np.testing.assert_allclose(edge, (239, 68, 68), atol=30)
+
+    def test_batch_annotated_export_handles_shared_photo_and_collisions(self):
+        # The original names differ only by extension. Both previews use JPEG.
+        collision = self.photo("first.jpg", 1, "JPEG")
+        ids, paths = self.two_people()
+        out = self.temp / "batch-annotated"
+        result = self.batch(ids, "export_flagged_list", out, link_mode="symlink", annotate_flagged=True)
+        self.assertEqual(result["affected_count"], 4)
+        self.assertEqual({p.name for p in (out / "annotated").iterdir()},
+                         {"both.jpg", "first.jpg", "first__2.jpg", "second.jpg"})
+        self.assertTrue(paths["both"].is_file())
+        self.assertTrue(collision.is_file())

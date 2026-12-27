@@ -21,6 +21,7 @@ export function App() {
     () => document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
   );
   const [tab, setTab] = useState<WorkspaceTab>('setup');
+  const [takedownMounted, setTakedownMounted] = useState(false);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [chosenId, setChosenId] = useState<string | null>(null);
@@ -112,6 +113,7 @@ export function App() {
   function changeTab(next: WorkspaceTab) {
     if (next === tab) return;
     if (next === 'review') setReviewId(chosen?.has_manifest ? chosen.run_id : null);
+    if (next === 'takedown') setTakedownMounted(true);
     setTab(next);
   }
 
@@ -170,16 +172,15 @@ export function App() {
       {tab === 'review' && (
         <ReviewStudio
           runId={runId ?? null}
-          onSelectRun={selectRun}
           onJumpToSetup={() => setTab('setup')}
         />
       )}
       <div className="setup-scroll" hidden={tab !== 'takedown'}>
-        <TakedownMode
+        {takedownMounted && <TakedownMode
           runs={runs}
           activeRunId={runId ?? null}
           onRunUpdated={() => setRevision((n) => n + 1)}
-        />
+        />}
       </div>
     </div>
   );

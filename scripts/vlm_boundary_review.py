@@ -14,9 +14,10 @@ def rerank_boundary(protected, tail_order, review_budget, band, context, outputs
         raise ValueError('Protected and tail IDs must be unique and disjoint')
     if type(review_budget) is not int or not len(protected) <= review_budget <= len(all_ids):
         raise ValueError('Review budget must preserve the protected core')
-    if len(set(band)) != len(band) or not set(band) <= set(tail_order):
+    band_ids = set(band)
+    if len(band_ids) != len(band) or not band_ids <= set(tail_order):
         raise ValueError('Boundary must contain unique non-core photo IDs')
-    if [i for i in tail_order if i in set(band)] != band:
+    if [i for i in tail_order if i in band_ids] != band:
         raise ValueError('Boundary must preserve original tail order')
     baseline = protected + tail_order[:review_budget-len(protected)]
     before = set(baseline)
@@ -30,16 +31,18 @@ def rerank_boundary(protected, tail_order, review_budget, band, context, outputs
         if not isinstance(parsed, dict) or not isinstance(parsed.get('evidence'), str) or not parsed['evidence'].strip():
             continue
         hints[image_id] = [entry['name'] for entry in entries if matches(parsed['evidence'], entry)]
-    invalid = set(band)-set(hints)
+    invalid = band_ids-set(hints)
     ordered_valid = sorted([i for i in band if i in hints], key=lambda i: not bool(hints[i]))
-    slots = len(before & set(band))-len(before & invalid)
-    selected = (before-set(band)) | (before & invalid) | set(ordered_valid[:slots])
+    # Only valid decisions in the original review set free a slot for reranking.
+    swappable = before.intersection(hints)
+    selected = (before - swappable) | set(ordered_valid[:len(swappable)])
     # Preserve protected and baseline ordering; promoted outsiders follow it.
     review = [i for i in baseline if i in selected] + [i for i in ordered_valid if i in selected and i not in before]
+    promoted, displaced = selected - before, before - selected
     return {'review_order': review, 'deferred_order': [i for i in tail_order if i not in selected],
             'evidence_name_hints': hints, 'invalid_or_missing': [i for i in band if i in invalid],
-            'promoted': [i for i in band if i in selected-before],
-            'displaced': [i for i in band if i in before-selected],
+            'promoted': [i for i in band if i in promoted],
+            'displaced': [i for i in band if i in displaced],
             'limits': ['Name hints are not company assignments.',
                        'Shared merchandise remains unresolved.',
                        'Exposed development; no calibrated confidence claim.']}

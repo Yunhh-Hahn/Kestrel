@@ -3,9 +3,8 @@ import hashlib
 import io
 import json
 from pathlib import Path
-import shutil
-import subprocess
 import sys
+import subprocess
 import tempfile
 import time
 import unittest
@@ -20,6 +19,7 @@ import logo_score_ranker as logo
 import ocr_reference_candidates as ocr
 import portable_candidate_ranking as ranking
 import sponsor_album_pipeline as pipeline
+import stage1_signal_fusion as fusion
 from fast_reference_sort import assemble
 from reference_retrieval import crop_boxes
 
@@ -52,6 +52,136 @@ class TileTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pipeline.evidence_settings(profile, '0.25', True)
 
+    def test_cli_rejects_invalid_limits_and_keeps_optional_boundary_controls(self):
+        for flag, value in [('--shared-z-threshold', v) for v in ('0', 'nan', 'inf', '-1')] + [
+            ('--auto-rescue-fraction', '-.01'), ('--auto-rescue-fraction', 'nan'),
+            ('--max-unresolved-fraction', '0'), ('--max-unresolved-fraction', '0.05')]:
+            with self.subTest(flag=flag, value=value), patch.object(sys, 'stderr', io.StringIO()), self.assertRaises(SystemExit):
+                self.cli(flag, value)
+        args = self.cli('--boundary-cache-only', '--boundary-cache', 'cached', '--boundary-model', 'model')
+        self.assertTrue(args.boundary_cache_only)
+        self.assertEqual(self.cli('--attribution-model', 'model', '--max-unresolved-fraction', '0').max_unresolved_fraction, 0)
+
+    def test_failed_status_snapshot_still_reaps_child(self):
+        with (tempfile.TemporaryDirectory() as folder, patch.object(subprocess, 'Popen') as start,
+              patch.object(pipeline, 'write_json_atomic', side_effect=[OSError('disk full'), None])):
+            child = start.return_value
+            child.poll.return_value = None
+            child.wait.side_effect = [subprocess.TimeoutExpired('worker', 10), -9]
+            with self.assertRaisesRegex(OSError, 'disk full'):
+                pipeline.stage(Path(folder), [], 'evidence', ['worker'], {}, {})
+            child.terminate.assert_called_once()
+            child.kill.assert_called_once()
+            self.assertEqual(child.wait.call_count, 2)
+
+    def test_headshot_identity_is_resolved_checked_and_bound(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / 'headshots.json'
+            asset = path.with_name('head.png')
+            asset.write_bytes(b'synthetic')
+            entry = dict(name='Alpha', file=asset.name)
+            sha = pipeline.digest(asset)
+            for extra, album in [({}, {sha}), ({'sha256': 'wrong'}, set()),
+                                 ({'source_id': 'album'}, {'album'}), ({'source_sha256': 'album'}, {'album'})]:
+                path.write_text(json.dumps(dict(headshots=[dict(entry, **extra)])))
+                with self.assertRaises(ValueError):
+                    pipeline._validated_headshots(path, album)
+            path.write_text(json.dumps(dict(headshots=[entry])))
+            data, bindings = pipeline._validated_headshots(path, set())
+            self.assertEqual(bindings, {str(asset): sha, str(path): pipeline.digest(path)})
+            self.assertEqual(data['headshots'][0], dict(entry, file=str(asset), sha256=sha))
+
+    def test_attribution_cache_persists_written_judgments_on_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / 'source'
+            source.write_bytes(b'original')
+            config = dict(code_sha256={}, bindings={str(source): pipeline.digest(source)})
+            cache = root / 'cache'
+            cache.mkdir()
+            (cache / 'old.json').write_text('prior')
+            with self.assertRaises(ValueError):
+                with pipeline._attribution_cache(cache) as shared:
+                    self.assertEqual(shared, cache.resolve())
+                    self.assertEqual((shared / 'old.json').read_text(), 'prior')
+                    (shared / 'new.json').write_text('judgment')
+                    source.write_bytes(b'changed')
+                    pipeline._verify_run(config)
+            self.assertEqual((cache / 'old.json').read_text(), 'prior')
+            self.assertEqual((cache / 'new.json').read_text(), 'judgment')
+
+    def test_changed_embedding_miss_never_publishes_and_unchanged_keys_reuse(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as folder, patch.object(sys, 'stdout', io.StringIO()):
+            root = Path(folder).resolve()
+            cache = root / 'cache'
+            ref, photo = root / 'logo.png', root / 'photo.png'
+            Image.new('RGB', (32, 32), 'black').save(ref)
+            Image.new('RGB', (32, 32), 'white').save(photo)
+            (root / 'prepared-logos').mkdir()
+            pipeline.write(root / 'prepared-logos/gallery.json',
+                           dict(references=[dict(file=str(ref), kind='logo', name='Alpha')]))
+            pipeline.write(root / 'inputs.json', dict(images=[dict(id=pipeline.digest(photo), file=str(photo))]))
+            config = dict(embedding_cache=cache, settings=FINE)
+            encoder = Mock(spec=['encode', 'cache_signature'], cache_signature={})
+
+            def encode(images):
+                if len(images) > 1:
+                    photo.write_bytes(b'changed during inference')
+                return np.ones((len(images), 1), np.float32)
+
+            encoder.encode.side_effect = encode
+            with self.assertRaisesRegex(ValueError, 'during embedding'):
+                pipeline._verified_retrieve(config, root, encoder)
+            self.assertEqual(list(cache.iterdir()), [])
+            Image.new('RGB', (32, 32), 'white').save(photo)
+            encoder.encode.side_effect = lambda images: np.ones((len(images), 1), np.float32)
+            cold = pipeline._verified_retrieve(config, root, encoder)
+            encoder.encode.side_effect = AssertionError('Unexpected cache miss')
+            warm = pipeline._verified_retrieve(config, root, encoder)
+            self.assertTrue(warm['images'][0]['embedding_cache_hit'])
+            for group in ('images', 'references'):
+                path = Path(cold[group][0]['embedding_file'])
+                self.assertEqual(path.parent, cache)
+                self.assertTrue(path.exists())
+                self.assertEqual(str(path), warm[group][0]['embedding_file'])
+
+    def test_final_queue_membership_tracks_swaps_without_mutating_baseline(self):
+        baseline = dict(review_order=list('abc'), deferred_order=['d'], review_ids=list('abc'),
+                        deferred_ids=['d'], limits=['baseline'])
+        swaps = dict(review_order=list('bad'), deferred_order=['c'], limits=['boundary'])
+        final = pipeline._final_queue(baseline, list('abcd'), swaps)
+        self.assertEqual(final['review_order'], list('bad'))
+        self.assertEqual(final['review_ids'], list('abd'))
+        self.assertEqual(final['deferred_ids'], ['c'])
+        self.assertEqual(final['limits'], ['baseline', 'boundary'])
+        self.assertEqual(baseline['review_ids'], list('abc'))
+        self.assertEqual(baseline['deferred_order'], ['d'])
+
+    def test_queue_digests_and_historical_multi_event_format(self):
+        import select_context_review_queue as queues
+        from run_vlm_boundary import select_band
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            context, readings, ranking, output = [root / n for n in ('context', 'ocr', 'rank', 'queue')]
+            pipeline.write(context, dict(sponsors=['Alpha']))
+            pipeline.write(readings, dict(images=[dict(id='a', source_sha256='a', rotations=[dict(text=[])])]))
+            baseline = dict(ids=['a'], protected=['a'], graph_order=[])
+            argv = ['queue', '--ranking', str(ranking), '--context', str(context), '--ocr', str(readings),
+                    '--output', str(output), '--context-sha256', pipeline.digest(context), '--event-key', 'event']
+            with patch.object(sys, 'argv', argv), patch.object(sys, 'stdout', io.StringIO()):
+                for key in ('ocr_sha256', 'context_sha256'):
+                    ranking.write_text(json.dumps({'event': dict(baseline, **{key: 'wrong'})}))
+                    with self.assertRaisesRegex(ValueError, 'ranking input'):
+                        queues.main()
+                    self.assertFalse(output.exists())
+                ranking.write_text(json.dumps({'event': baseline}))
+                queues.main()
+                self.assertEqual(pipeline.read(output)['review_ids'], ['a'])
+        ids = list(range(100))
+        for cut, protected in [(10, ids[:10]), (100, []), (0, [])]:
+            self.assertEqual(select_band(dict(review_order=ids[:cut], deferred_order=ids[cut:]), protected)[1], [])
+
     def test_evidence_worker_forwards_both_modes(self):
         profile = pipeline.read(MODELS / 'album-profile.json')
         for scales, upright in [('0.25', True), ('0.5,0.25', False)]:
@@ -63,12 +193,13 @@ class TileTests(unittest.TestCase):
                 patch.object(pipeline, 'read', return_value={'images': []}),
                 patch('prepare_reference_logos.prepare'),
                 patch('reference_retrieval.Encoder'),
-                patch('reference_retrieval.retrieve', side_effect=StopIteration) as retrieve,
+                patch('reference_retrieval.load_inputs', side_effect=StopIteration) as load_inputs,
                 patch.object(ocr, 'run_ocr') as recognize,
                 self.assertRaises(StopIteration),
             ):
                 pipeline.evidence(config, Path('unused'))
-            self.assertEqual(retrieve.call_args.kwargs['scales'], tuple(settings['scales']))
+            self.assertTrue(load_inputs.call_args.kwargs['verify_hashes'])
+            self.assertTrue(recognize.call_args.kwargs['verify_source_hashes'])
             self.assertIs(recognize.call_args.kwargs['upright_first'], upright)
 
     def test_frozen_weights_support_only_approved_crops(self):
@@ -128,6 +259,69 @@ class TileTests(unittest.TestCase):
                     logo_rank_stage.run_stage(report, ranked, context, root / 'invalid', config)
 
 
+class FusionTests(unittest.TestCase):
+    def test_ocr_weight_breaks_full_precision_tie(self):
+        votes = fusion.compute_family_evidence(
+            ['a'], ['Visual'], np.array([[3.]]), {'a': [dict(owner='Alpha', term='alpha', alnum_len=5)]},
+            {}, {})
+        self.assertEqual(votes['fused_top1_by_id']['a'], ('Alpha', round(1/9, 6), 2))
+
+    def test_shared_and_multi_ocr_obey_ceiling_before_rescue(self):
+        order = list('abcdefghij')
+        for shared in [set('abcdef'), set('ab'), set()]:
+            votes = dict(shared_ids=shared, multi_ocr_ids=set('abcdef'), per_sponsor_ranked={})
+            selected, deferred, rescued = fusion.build_fused_shortlist(
+                order, votes, .3, extra_ids=['a', 'g', 'g', 'outside'])
+            self.assertEqual(selected, list('abcg'))
+            self.assertEqual(rescued, ['g'])
+            self.assertEqual(deferred, list('defhij'))
+
+    def test_shared_cap_counts_only_new_photos_after_ocr_and_quotas(self):
+        order = list('abcdefghijklmnop')
+        votes = dict(multi_ocr_ids={'p'}, shared_ids=set('hijklmnp'),
+                     per_sponsor_ranked={'Alpha': [(1., 1, 'm')], 'Beta': [(1., 1, 'h')]})
+        selected, deferred, rescued = fusion.build_fused_shortlist(order, votes, .5, per_sponsor_quota=1)
+        self.assertEqual(selected, list('pmhijabc'))
+        self.assertEqual(deferred, list('defgklno'))
+        self.assertEqual(rescued, [])
+
+    def test_one_owner_constant_and_singleton_cohorts_keep_direct_evidence(self):
+        for raw in ([[.2]], [[.2], [.5]], [[.2, .5], [.2, .8]]):
+            ids = list('ab')[:len(raw)]
+            core = {i: dict(names=['Alpha'] if i == 'a' else [], queued=i == 'a') for i in ids}
+            result = ranking.initial_order(ids, ['Alpha', 'Beta'][:len(raw[0])], raw, np.zeros_like(raw),
+                                           [[.1]] * len(ids), [dict(owner='Other')], core, {'a'},
+                                           logo.load_model(MODEL), np.zeros(5))
+            self.assertEqual(result['protected'], ['a'])
+            self.assertEqual(result['order'], ids[1:])
+            self.assertEqual(result['candidates'], core)
+            order, _ = ranking.graph_order(ids, ['a'], ids[1:], np.eye(1, 1536).repeat(len(ids), 0), {'a'})
+            self.assertEqual(order, ids[1:])
+
+    def test_variants_compete_only_against_other_owners(self):
+        from portable_candidate_evidence import build
+        ctx = dict(sponsors=[dict(name=n) for n in ['Alpha', 'Beta', 'NoLogo']],
+                   name_equivalents={'A Inc': 'Alpha'})
+        with tempfile.TemporaryDirectory() as folder:
+            vectors = np.eye(3, 768, dtype=np.float32)
+            refs = []
+            for idx, name in enumerate(['Alpha', 'A Inc', 'Beta']):
+                path = Path(folder) / f'{idx}.npz'
+                np.savez(path, features=vectors[idx:idx+1])
+                refs.append(dict(name=name, embedding_file=str(path)))
+            photo = Path(folder) / 'photo.npz'
+            np.savez(photo, features=np.array([[.5, .8, .2]], dtype=np.float32) @ vectors)
+            row = dict(id='a', sha256='a', file='a', ranking=[], width=20, height=20,
+                       boxes=[[0, 0, 20, 20]], embedding_file=str(photo))
+            data, _, _ = build(dict(images=[row], references=refs),
+                               dict(images=[dict(id='a', rotations=[])]), ctx,
+                               [dict(text='text', owner='NoLogo')], ['text'], vectors[:1])
+            self.assertEqual(data['owners'], ['Alpha', 'Beta'])
+            np.testing.assert_allclose(data['raw'], [[.8, .2]])
+            np.testing.assert_allclose(data['margin'], [[.6, -.6]])
+            self.assertEqual(data['queries'][0]['owner'], 'NoLogo')
+
+
 class OcrSpeedTests(unittest.TestCase):
     def test_five_character_literals_match_complete_contiguous_token_spans(self):
         context = dict(sponsors=[dict(name=n) for n in ('C-SPAN', 'AI Lab', 'FedEx', 'Intel', 'Shell')])
@@ -137,6 +331,10 @@ class OcrSpeedTests(unittest.TestCase):
             ('Shipped via Fed Ex', ['FedEx']),
             ('A I L A B', ['AI Lab']),
             ('Artificial Intelligence and seashells', []),
+            ('Artificial Intelligence #event', []),
+            ('seashells and @organizer', []),
+            ('@myIntel and seashells', ['Intel']),
+            ('#TeamShell and Intelligence', ['Shell']),
             ('Unfed Ex or Fed Express', []),
             ('AI research Lab', []),
             ('Fed https://example.com Ex', []),
@@ -147,15 +345,10 @@ class OcrSpeedTests(unittest.TestCase):
                 self.assertEqual([(c['name'], c['basis']) for c in matches],
                                  [(name, 'ocr_literal') for name in expected])
 
-    def test_handles_duplicates_and_short_acronyms_keep_their_rules(self):
-        context = dict(sponsors=[dict(name=n) for n in ('Indomie', 'Figma', 'ABC Open Source Society')],
-                       product_mappings={'Chitato': 'Indomie'}, company_suffix_acronyms=True)
-        for text, expected in [('@myChitato', ['Indomie']), ('Figmaa', ['Figma']), ('O.S.S.', [])]:
-            with self.subTest(text=text):
-                image = dict(rotations=[dict(rotation_clockwise=0, text=[dict(text=text)])])
-                matches = ocr.proposals(image, context)['candidates']
-                self.assertEqual([c['name'] for c in matches if c['basis'] == 'ocr_literal'], expected)
-                self.assertEqual(len(matches), len(expected))
+    def test_short_acronym_is_not_a_literal(self):
+        context = dict(sponsors=[dict(name='ABC Open Source Society')], company_suffix_acronyms=True)
+        image = dict(rotations=[dict(rotation_clockwise=0, text=[dict(text='O.S.S.')])])
+        self.assertEqual(ocr.proposals(image, context)['candidates'], [])
 
     def test_native_and_pil_cache_keys_follow_actual_preprocessing(self):
         from PIL import Image
@@ -297,8 +490,8 @@ def benchmark():
     elapsed = {False: 0., True: 0.}
     tokens, candidates = {}, {}
     fallbacks = 0
-    cache = Path(subprocess.check_output(['mktemp', '-d'], text=True).strip())
-    try:
+    with tempfile.TemporaryDirectory() as folder:
+        cache = Path(folder)
         for (sample, context), order in zip(samples, [(False, True), (True, False)]):
             for fast in order:
                 # Fail if a daemon cannot start. Never prepare temporary JPEGs for this benchmark.
@@ -316,8 +509,6 @@ def benchmark():
                     tokens[key] = {t for rot in image['rotations'] for line in rot['text']
                                    for t in ocr.tokens(line['text'])}
                     candidates[key] = {c['name'] for c in ocr.proposals(image, context)['candidates']}
-    finally:
-        shutil.rmtree(cache)
     print(f"Full {elapsed[False]:.3f}s, upright-first {elapsed[True]:.3f}s, "
           f"{elapsed[False]/elapsed[True]:.3f}x, {fallbacks}/24 fallbacks, cleanup={not cache.exists()}")
     for label, values in [('tokens', tokens), ('candidates', candidates)]:

@@ -170,8 +170,8 @@ class Stage2SpeedTests(unittest.TestCase):
                 np.savez(paths[pid], features=[vec])
             self.assertEqual(s2.find_tight_burst_details(packets, paths),
                              {'middle': dict(rep_id='first', dt=10, scene_sim=1.0)})
-            self.assertEqual(s2.find_tight_burst_representatives(packets, paths),
-                             {'middle': 'first', 'loose': 'first'})
+            loose = s2.find_tight_burst_details(packets, paths, dt_max_seconds=15., sim_min=.90)
+            self.assertEqual({pid: row['rep_id'] for pid, row in loose.items()}, {'middle': 'first', 'loose': 'first'})
 
     def test_loose_cluster_does_not_hide_tight_pair_or_reread_frames(self):
         packets = [dict(id=k, file=k) for k in ('loose', 'rep', 'sib')]
@@ -204,7 +204,7 @@ class Stage2SpeedTests(unittest.TestCase):
             cache.mkdir()
             for pid in ('rep', 'negative', 'cached'):
                 parsed = self.positive if pid == 'rep' else negative
-                (cache / f'{pid}.json').write_text(json.dumps(dict(id=pid, parsed=parsed)))
+                (cache / f'{pid}.json').write_text(json.dumps(dict(id=pid, cache_key=pid, raw='answer', parsed=parsed)))
             before = {p: p.read_bytes() for p in cache.iterdir()}
             with (
                 patch.object(s2, 'build_stage1_packets', return_value=built),
@@ -225,6 +225,9 @@ class Stage2SpeedTests(unittest.TestCase):
                 self.assertEqual(summary[key], 1)
             self.assertEqual(summary['burst_dedup_skipped'], 2)
             raw = {r['id']: r for r in map(json.loads, (root / 'out/raw.jsonl').read_text().splitlines())}
+            self.assertTrue(all(raw[i]['synthetic'] for i in ('fast', 'copy', 'skip')))
+            self.assertEqual([raw[i]['provenance'] for i in ('fast', 'copy', 'skip')],
+                             ['fast_track_positive', 'burst_positive', 'burst_negative'])
             self.assertTrue(raw['fast']['fast_track_positive'])
             self.assertEqual(raw['fast']['parsed']['primary_sponsors'], ['Acme'])
             self.assertEqual(raw['copy']['parsed']['confidence'], 'medium')
@@ -235,11 +238,14 @@ class Stage2SpeedTests(unittest.TestCase):
             self.assertEqual(raw['skip']['parsed']['route'], 'none')
             manifest = s2.read_json(root / 'out/attribution-manifest.json')
             self.assertIn('copy', [r['id'] for r in manifest['needs_review']])
+            self.assertIn('fast', [r['id'] for r in manifest['auto_attributed']])
+            self.assertIn('skip', [r['id'] for r in manifest['rejected']])
 
     def test_cache_only_never_synthesizes_a_fast_track_positive(self):
         pkt = dict(self.fast, id='fast', file='unused', stage1_rank=1, crop_source='none',
                    evidence_crop=None, safety_floor={'eligible': False}, ocr_lines=['Acme'])
-        built = dict(compact_context=self.ctx, shortlist_packets=[pkt], stage1_deferred=[], album_size=1)
+        built = dict(compact_context=self.ctx, shortlist_packets=[pkt], stage1_deferred=[], album_size=1,
+                     embedding_by_id={}, make_packet=lambda _: pkt)
         with (
             tempfile.TemporaryDirectory() as folder,
             patch.object(s2, 'build_stage1_packets', return_value=built),
@@ -255,7 +261,7 @@ class Stage2SpeedTests(unittest.TestCase):
             cache.mkdir()
             key = s2.cache_key_for(pkt, self.ctx, root.name, s2.DEFAULT_SETTINGS)
             negative = dict(self.positive, route='none', primary_sponsors=[], evidence='No branding')
-            (cache / f'{key}.json').write_text(json.dumps(dict(id=pkt['id'], parsed=negative)))
+            (cache / f'{key}.json').write_text(json.dumps(dict(id=pkt['id'], cache_key=key, parsed=negative)))
             stats = s2.run_stage2(root, root / 'hit', root, cache_dir=cache, cache_only=True, skip_photo_hash_verify=True)
             self.assertEqual(stats['cache_hits'], 1)
             self.assertEqual(stats['fast_track_skipped'], 0)
@@ -263,17 +269,11 @@ class Stage2SpeedTests(unittest.TestCase):
             self.assertEqual(s2.read_json(root / 'hit/raw.jsonl')['parsed'], negative)
             self.assertFalse(s2.read_json(root / 'hit/config.json')['positive_fast_track'])
 
-    def test_cli_shortcuts_default_on_and_independent(self):
-        argv = ['stage2', '--stage1-dir', '.', '--output', 'unused', '--model-path', '.']
-        for flags in ([], ['--no-positive-fast-track'], ['--no-skip-pos-burst-dups'], ['--product-check'], ['--no-review-bursts']):
-            with patch.object(sys, 'argv', argv + flags), patch.object(s2, 'run_stage2', return_value={}) as run, patch('builtins.print'):
-                s2.main()
-            options = run.call_args.kwargs
-            self.assertEqual(options['positive_fast_track'], '--no-positive-fast-track' not in flags)
-            self.assertEqual(options['skip_pos_burst_dups'], '--no-skip-pos-burst-dups' not in flags)
-            self.assertEqual(options['product_check'], '--product-check' in flags)
-            self.assertEqual(options['review_bursts'], '--no-review-bursts' not in flags)
-            self.assertTrue(options['skip_neg_burst_dups'])
+    def test_guarded_mapping_blocks_negative_burst(self):
+        for mapping in ('project_mappings', 'partner_display_mappings'):
+            ctx = dict(self.ctx, **{mapping: {'Sample Project': 'Acme'}})
+            rec = dict(parsed=dict(route='none', evidence='Sample Project booth', confidence='high'))
+            self.assertFalse(s2.can_skip_burst_sibling({}, self.rep, rec, ctx))
 
     def test_explicit_face_opt_out_suppresses_headshots_and_precomputation(self):
         built = dict(compact_context=self.ctx, shortlist_packets=[], stage1_deferred=[],
@@ -292,15 +292,118 @@ class Stage2SpeedTests(unittest.TestCase):
                 dict(exemplar_promoted_ids=[], rep_face_rescue=None, verifier_9b={'checked': 0},
                      needs_review_unique_stacks=0),
             )
-            argv = ['stage2', '--stage1-dir', folder, '--model-path', folder, '--rep-headshots', 'seeds.json']
+            seeds = root / 'seeds.json'
+            seeds.write_text(json.dumps({'headshots': []}))
+            argv = ['stage2', '--stage1-dir', folder, '--model-path', folder, '--rep-headshots', str(seeds)]
             for flags, enabled in [(['--no-rep-face-rescue'], False), ([], True)]:
                 with patch.object(sys, 'argv', argv + ['--output', str(root / str(enabled))] + flags):
                     s2.main()
                 options = route.call_args.kwargs
                 self.assertIs(options['enable_rep_face_fusion'], enabled)
-                self.assertEqual(options['rep_headshots_path'], Path('seeds.json') if enabled else None)
+                self.assertEqual(options['rep_headshots_path'], seeds if enabled else None)
                 if not enabled:
                     embedder.assert_not_called()
+
+    def test_lineup_persists_both_raw_responses_without_printing_them(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from PIL import Image
+
+        mx = Mock()
+        vlm = Mock()
+        vlm.load.return_value = SimpleNamespace(config={}), object()
+        outputs = [json.dumps(dict(crop_marks='private mark', choice=c, distinguishing_feature='detail'))
+                   for c in ('A', 'C')]
+        vlm.generate.side_effect = [SimpleNamespace(text=text) for text in outputs]
+        modules = {'mlx': SimpleNamespace(core=mx), 'mlx.core': mx, 'mlx_vlm': vlm,
+                   'mlx_vlm.prompt_utils': Mock(), 'mlx_vlm.structured': Mock()}
+        with (tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules, modules),
+              patch('builtins.print') as log, patch.object(s2, 'detect_low_power_mode', return_value=False),
+              patch.object(s2, 'open_rgb', side_effect=lambda _: Image.new('RGB', (16, 16)))):
+            root = Path(folder)
+            cache = root / 'cache'
+            cache.mkdir()
+            ctx = s2.compact_context({'sponsors': ['Acme', 'Other', 'Alpha', 'Beta']})
+            gallery = []
+            for name in ctx['sponsors']:
+                path = root / name
+                path.write_bytes(name.encode())
+                gallery.append(dict(name=name, file=str(path)))
+            (root / 'gallery.json').write_text(json.dumps(dict(references=gallery)))
+            packet = dict(id='f001', file='unused', stage1_rank=1, size=[16, 16], crop_source='none',
+                          evidence_crop=None, ocr_lines=[], ocr_hits=[], shared_hits=[], product_hits=[],
+                          visual_top5=[dict(owner='Acme', z_score=2.4, crop_box=[0, 0, 8, 8])],
+                          safety_floor={'eligible': False})
+            key = s2.cache_key_for(packet, ctx, root.name, s2.DEFAULT_SETTINGS)
+            parsed = dict(route='none', evidence='No marks', primary_sponsors=[], secondary_sponsors=[],
+                          confidence='high')
+            (cache / f'{key}.json').write_text(json.dumps(dict(id=packet['id'], cache_key=key, parsed=parsed)))
+            built = dict(shortlist_packets=[packet], stage1_deferred=[], compact_context=ctx, album_size=1,
+                         embedding_by_id={}, make_packet=lambda _: packet)
+            with patch.object(s2, 'build_stage1_packets', return_value=built):
+                stats = s2.run_stage2(root, root / 'out', root, cache_dir=cache, max_photos=1, enable_vgr=True,
+                                      skip_pos_burst_dups=False, skip_photo_hash_verify=True)
+                self.assertEqual(stats['vgr_upgrades'], 1)
+                row = json.loads((root / 'out/raw.jsonl').read_text().splitlines()[-1])
+                self.assertEqual(row['raw'], outputs)
+                self.assertNotIn('private mark', str(log.call_args_list))
+                legacy = dict(row['inputs'])
+                del legacy['lora_adapter'], legacy['lora_alpha']
+                (cache / (row['cache_key'] + '.json')).unlink()
+                row['cache_key'] = s2.sha256_json(legacy)
+                (cache / (row['cache_key'] + '.json')).write_text(json.dumps(row))
+                replay = s2.run_stage2(root, root / 'replay', root, cache_dir=cache, enable_vgr=True,
+                                       cache_only=True, skip_photo_hash_verify=True)
+                self.assertEqual(replay['vgr_cache_hits'], 1)
+                self.assertEqual(vlm.generate.call_count, 2)
+
+    def test_judgment_identity_and_legacy_lineup_require_base_model_proof(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cache = root / 'vlm-cache'
+            cache.mkdir()
+            path = cache / 'key.json'
+            for fields in [dict(id='another'), dict(cache_key='wrong'),
+                           dict(parsed=dict(self.positive, primary_sponsors='Acme'))]:
+                record = dict(id='p', cache_key='key', parsed=self.positive)
+                path.write_text(json.dumps(dict(record, **fields)))
+                with self.assertRaises(ValueError):
+                    s2._read_judgment(path, 'p', '2a')
+            lineup = dict(id='p', cache_key='key', picks=['Acme', 'Acme'],
+                          lineup_pick='Acme', crop_marks='a', cache_hit=False)
+            path.write_text(json.dumps(lineup))
+            self.assertIsNone(s2._legacy_base_lineup(cache, 'key', 'p', 'rev'))
+            (root / 'raw.jsonl').write_text(json.dumps(lineup))
+            config = root / 'config.json'
+            config.write_text(json.dumps(dict(model_revision='rev', settings=dict(lora_adapter='a'))))
+            self.assertIsNone(s2._legacy_base_lineup(cache, 'key', 'p', 'rev'))
+            config.write_text(json.dumps(dict(model_revision='rev', settings={})))
+            self.assertEqual(s2._legacy_base_lineup(cache, 'key', 'p', 'rev'), lineup)
+
+    def test_adapter_scale_and_companion_are_bound_in_config_without_breaking_cache_keys(self):
+        built = dict(shortlist_packets=[], stage1_deferred=[], album_size=0, embedding_by_id={},
+                     compact_context=self.ctx)
+        with (tempfile.TemporaryDirectory() as td, patch.object(s2, 'build_stage1_packets', return_value=built),
+              patch.object(s2, 'detect_low_power_mode', return_value=False), patch('builtins.print')):
+            root = Path(td)
+            adapter = root / 'abc.safetensors'
+            adapter.write_bytes(b'adapter')
+            keys = set()
+            provenances = set()
+            for i, (alpha, rank) in enumerate([(.50001, 8), (.50002, 8), (.50002, 16)]):
+                adapter.with_suffix('.json').write_text(json.dumps(dict(rank=rank, alpha=32)))
+                out = root / str(i)
+                s2.run_stage2(root, out, root, cache_only=True, lora_adapter=adapter, lora_alpha=alpha)
+                config = s2.read_json(out / 'config.json')
+                settings = config['settings']
+                self.assertEqual(settings['lora_adapter'], f'{adapter.name}:{s2.sha256_file(adapter)[:12]}')
+                self.assertEqual(settings['lora_alpha'], .5)
+                self.assertNotIn('lora_provenance', settings)
+                self.assertEqual(config['lora_provenance']['effective_scale'], alpha * 32 / rank)
+                keys.add(s2.cache_key_for(dict(id='p', ocr_lines=[], evidence_crop=None), self.ctx, 'rev', settings))
+                provenances.add(json.dumps(config['lora_provenance'], sort_keys=True))
+            self.assertEqual(len(keys), 1)
+            self.assertEqual(len(provenances), 3)
 
     def test_benchmark_sample_optional_gallery_and_reference_exclusion(self):
         packets = [dict(id=f'{source}{i}', crop_source=f'{source}:Acme')

@@ -572,7 +572,6 @@ dialog::backdrop {
 .studio-disclosure > :is(summary, button) svg { transition: transform var(--motion); }
 .studio-disclosure[open] summary svg,
 .setup-preview button[aria-expanded="true"] svg { transform: rotate(90deg); }
-.studio-disclosure .setup-field { margin-top: 12px; }
 
 .setup-advanced { padding-block: 20px 32px; }
 .setup-advanced > summary {
@@ -662,6 +661,7 @@ dialog::backdrop {
 }
 
 .matrix-images img { object-fit: contain; }
+.matrix-kind-label { display: block; font-size: 0.625rem; line-height: 1.1; }
 .matrix-images button svg {
   position: absolute;
   top: -4px;
@@ -1031,10 +1031,6 @@ dialog::backdrop {
   .studio-tabs span { display: none; }
   .album-picker button { padding-inline: 8px; gap: 6px; }
   .preset-title { flex-direction: column; }
-}
-
-@media (width < 420px) {
-  .studio-wordmark span { display: none; }
 }
 
 @media (width < 370px) {

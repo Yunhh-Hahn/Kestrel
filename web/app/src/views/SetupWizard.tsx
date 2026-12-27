@@ -4,9 +4,10 @@ import {
   CheckCircle2, ChevronRight, Circle, CircleAlert, FolderOpen, Info, Plus, Trash2, TriangleAlert, Upload, X,
 } from 'lucide-react';
 import {
-  ApiError, createDraft, createRun, extractWithQwen, getModelSetupStatus, lintIntake,
+  ApiError, createDraft, createRun, extractWithQwen, getModelSetupStatus, isRecord, lintIntake,
   parseSponsorText, pickFolder, startModelSetup, uploadLogos,
 } from '../api';
+import { errorMessage } from '../format';
 import type {
   DraftResponse, EventContextDraft, HealthResponse, LintResponse, ModelSetupStatus, ParseTextResponse, QwenExtractResponse,
   ReferenceAsset, ReferenceKind, RunDetail, RunPreset,
@@ -14,7 +15,7 @@ import type {
 
 interface SetupWizardProps {
   health: HealthResponse | null;
-  onRefreshHealth?: () => void;
+  onRefreshHealth: () => void;
   activeRunId?: string;
   externalPipelineRunning: boolean;
   onShowRun: (id: string) => void;
@@ -67,10 +68,6 @@ function newSponsor(name = ''): SponsorRow {
 }
 
 type VendorImport = Omit<QwenExtractResponse, 'raw_warnings'>;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function parseVendorJson(source: string): VendorImport {
   const fenced = source.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
@@ -190,11 +187,7 @@ function serialize(fields: Fields, draftId: string): EventContextDraft {
   };
 }
 
-function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : 'The local sorter did not respond.';
-}
-
-function useIntake(fields: Fields, preset: RunPreset) {
+function useIntake(fields: Fields, preset?: RunPreset) {
   const request = useRef<Promise<DraftResponse> | null>(null);
   const [draftId, setDraftId] = useState('');
   const [check, setCheck] = useState<{ draft: EventContextDraft; preset: RunPreset; result: LintResponse }>();
@@ -219,7 +212,7 @@ function useIntake(fields: Fields, preset: RunPreset) {
   }, [attempt, draftId]);
 
   useEffect(() => {
-    if (!draft.draft_id) return;
+    if (!draft.draft_id || !preset) return;
     let current = true;
     setError('');
     const timer = window.setTimeout(async () => {
@@ -581,21 +574,20 @@ function SponsorTable({ rows, kind, upload, uploadDisabled, onChange }: SponsorT
                 <td className="matrix-assets">
                   <div className="matrix-images">
                     {row.assets.map((asset) => (
-                      <button
-                        key={asset.kind + asset.sha256}
-                        type="button"
-                        title={assetKindLabels[asset.kind] + ': Remove ' + asset.original_filename}
-                        aria-label={'Remove ' + assetKindLabels[asset.kind] + ' ' + asset.original_filename + ' from ' + name}
-                        onClick={() => patch(row, { assets: row.assets.filter((a) => a !== asset) })}
-                      >
-                        <img src={asset.preview_url} alt={assetKindLabels[asset.kind] + ' ' + asset.original_filename} width={32} height={32} />
+                      <div key={asset.kind + asset.sha256} style={{ textAlign: 'center' }}>
+                        <button
+                          type="button"
+                          title={assetKindLabels[asset.kind] + ': Remove ' + asset.original_filename}
+                          aria-label={'Remove ' + assetKindLabels[asset.kind] + ' ' + asset.original_filename + ' from ' + name}
+                          onClick={() => patch(row, { assets: row.assets.filter((a) => a !== asset) })}
+                        >
+                          <img src={asset.preview_url} alt={assetKindLabels[asset.kind] + ' ' + asset.original_filename} width={32} height={32} />
+                          <X size={14} />
+                        </button>
                         {asset.kind === 'headshot' && (
-                          <span className="matrix-kind-label" style={{ display: 'block', fontSize: '0.625rem', lineHeight: 1.1 }}>
-                            Headshot · Review only
-                          </span>
+                          <span className="matrix-kind-label">{assetKindLabels.headshot}</span>
                         )}
-                        <X size={14} />
-                      </button>
+                      </div>
                     ))}
                     <label className="matrix-add" htmlFor={row.id + 'files'} title={uploadLabel} aria-disabled={uploadDisabled}>
                       <Plus size={16} aria-hidden="true" />
@@ -653,28 +645,12 @@ function SponsorTable({ rows, kind, upload, uploadDisabled, onChange }: SponsorT
   );
 }
 
-const presets = [
-  {
-    id: 'fast_named',
-    title: 'Fast',
-    description: 'Checks the top 17%, then strong sponsor signals up to 35%. Keeps up to 30 top skipped photos for quick skimming.',
-  },
-  {
-    id: 'balanced',
-    title: 'Balanced (Recommended)',
-    description: 'Checks the top 25%, then strong sponsor signals up to 52%. Company unresolved holds only genuine uncertain photos.',
-  },
-  {
-    id: 'high_recall',
-    title: 'High Recall (Overnight)',
-    description: 'Checks the full 52% shortlist with no early stopping for maximum sponsor recovery.',
-  },
-] as const;
-
 function Presets({
-  value, onChange, lint, enableRepFaceRescue, onRepFaceRescueChange, namedOnly, onNamedOnlyChange,
+  presets, hasHeadshots, value, onChange, lint, enableRepFaceRescue, onRepFaceRescueChange, namedOnly, onNamedOnlyChange,
 }: {
-  value: RunPreset;
+  presets: HealthResponse['presets'];
+  hasHeadshots: boolean;
+  value?: RunPreset;
   onChange: (value: RunPreset) => void;
   lint?: LintResponse;
   enableRepFaceRescue: boolean;
@@ -683,24 +659,18 @@ function Presets({
   onNamedOnlyChange: (enabled: boolean) => void;
 }) {
   const rates = lint?.preset_rates_hours_per_1k;
-  const hours = {
-    fast_named: (rates?.fast_named ?? 0.7).toFixed(1),
-    balanced: (rates?.balanced ?? 0.9).toFixed(1),
-    high_recall: (rates?.high_recall ?? 1.5).toFixed(1),
-  };
-
   return (
     <section>
       <h2>Sorting mode</h2>
       <fieldset className="setup-presets">
         <legend className="studio-sr">Sorting mode</legend>
-        {presets.map(({ id, title, description }) => (
+        {presets.map(({ id, label, description, hours_per_1k }) => (
           <label key={id} htmlFor={id}>
             <input type="radio" id={id} name="preset" value={id} checked={value === id} onChange={() => onChange(id)} />
             <span className="preset-copy">
               <span className="preset-title">
-                {title}
-                <span className="preset-rate">{hours[id]} h / 1k photos</span>
+                {label}
+                <span className="preset-rate">{(rates?.[id] ?? hours_per_1k).toFixed(1)} h / 1k photos</span>
               </span>
               <span className="studio-hint">{description}</span>
             </span>
@@ -711,13 +681,16 @@ function Presets({
         <input
           id="rep-face-rescue"
           type="checkbox"
-          checked={enableRepFaceRescue}
+          checked={enableRepFaceRescue || hasHeadshots}
+          disabled={hasHeadshots}
           onChange={(e) => onRepFaceRescueChange(e.target.checked)}
         />
         <span>
           Match sponsor reps in talks &amp; workshops
           <span className="studio-hint">
-            Finds repeat sponsor appearances in stage and workshop shots. Face-only matches stay in Review.
+            {hasHeadshots ? 'Uploaded headshots require face matching. Remove them to turn it off.'
+              : 'Finds repeat sponsor appearances in stage and workshop shots.'}
+            {' '}Use only with signed consent. Face-only matches stay in Review.
           </span>
         </span>
       </label>
@@ -886,7 +859,7 @@ const tools = [
   ['SigLIP2', 'siglip_available', false],
   ['Qwen3.5-4B', 'qwen4b_available', false],
   ['OCR binary', 'ocr_binary_available', false],
-  ['Fine-tune adapter', 'orpo_v2_available', true],
+  ['ORPO v2 adapter', 'orpo_v2_available', false],
   ['Qwen3.5-9B', 'qwen9b_available', true],
 ] as const;
 
@@ -926,7 +899,7 @@ function ModelDownload({ onRefreshHealth }: Pick<SetupWizardProps, 'onRefreshHea
 
   useEffect(() => {
     // A failed setup can still have installed some of the required tools.
-    if (status === 'complete' || status === 'failed') onRefreshHealth?.();
+    if (status === 'complete' || status === 'failed') onRefreshHealth();
   }, [status, onRefreshHealth]);
 
   async function start() {
@@ -984,7 +957,7 @@ function LocalTools({ health, onRefreshHealth, needsSetup }: Pick<SetupWizardPro
         <>
           {toolList}
           <p className="studio-hint">
-            {health.siglip_available && health.qwen4b_available
+            {health.siglip_available && health.qwen4b_available && health.orpo_v2_available
               ? 'Setup builds the OCR tool on this Mac.'
               : 'Required model downloads can take several GB. Setup also builds OCR if needed.'}
           </p>
@@ -1004,7 +977,8 @@ export function SetupWizard({
   health, onRefreshHealth, activeRunId, externalPipelineRunning, onShowRun, onLaunch,
 }: SetupWizardProps) {
   const [fields, setFields] = useState(initialFields);
-  const [preset, setPreset] = useState<RunPreset>('balanced');
+  const [selectedPreset, setPreset] = useState<RunPreset>();
+  const preset = selectedPreset ?? health?.default_preset;
   const [enableRepFaceRescue, setEnableRepFaceRescue] = useState(true);
   const [namedOnly, setNamedOnly] = useState(false);
   const [busy, setBusy] = useState<ImportAction | null>(null);
@@ -1014,8 +988,9 @@ export function SetupWizard({
   const [launchError, setLaunchError] = useState('');
   const [showContextPreview, setShowContextPreview] = useState(false);
   const { draft, lint, checking, error, retry } = useIntake(fields, preset);
+  const hasHeadshots = draft.references.some(asset => asset.kind === 'headshot');
   const needsSetup = !!health && tools.some(([, field, optional]) => !optional && !health[field]);
-  const canLaunch = lint?.ready && !checking && !error && !busy && !launching && !pickingFolder
+  const canLaunch = !!health && !!preset && lint?.ready && !checking && !error && !busy && !launching && !pickingFolder
     && !activeRunId && !externalPipelineRunning && !needsSetup;
 
   function update(changes: Partial<Fields>) {
@@ -1046,7 +1021,7 @@ export function SetupWizard({
       onLaunch(await createRun({
         draft,
         preset,
-        enable_rep_face_rescue: enableRepFaceRescue,
+        enable_rep_face_rescue: enableRepFaceRescue || hasHeadshots,
         named_only: namedOnly,
       }));
     } catch (reason) {
@@ -1102,6 +1077,8 @@ export function SetupWizard({
             busy={busy} setBusy={setBusy}
           />
           <Presets
+            presets={health?.presets ?? []}
+            hasHeadshots={hasHeadshots}
             value={preset}
             onChange={setPreset}
             lint={lint}

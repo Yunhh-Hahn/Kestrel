@@ -1,35 +1,38 @@
 """Nominate skipped photos for independent inspection and keep the trigger for Review."""
-import hashlib
-import json
 from pathlib import Path
 
 import numpy as np
 
+from attribution_policy import allowed_sponsors, canon_key, has_guard_flags, make_resolver
+from stage2_inference import read_json, sha256_file
+
 
 def verified_products(stage1_dir, embeddings, context):
-    """Return the verified reference vectors and owners shared by both Review checks."""
+    """Return aligned verified reference vectors, owners and variant labels shared by both Review checks."""
     path = Path(stage1_dir) / 'product-candidates.json'
     if not path.is_file():
-        return [], []
+        return [], [], []
     from stage25_exemplar_rescue import load_crop_features
 
     mappings = context.get('product_mappings') or {}
-    allowed = set(context['sponsors']) - set(context.get('opt_out_sponsors', []))
-    refs, owners = [], []
-    for ref in json.loads(path.read_text()).get('references', []):
+    resolve = make_resolver(context)
+    refs, owners, variants = [], [], []
+    for ref in read_json(path).get('references', []):
         brand = ref.get('product_brand')
+        owner = resolve(ref.get('name'))
         if (ref.get('kind') != 'product' or not ref.get('visually_verified')
-                or ref.get('name') not in allowed
-                or (brand and mappings.get(brand) != ref['name'])):
+                or not owner
+                or (brand and resolve(mappings.get(brand)) != owner)):
             continue
         if any(ref.get(key) in embeddings for key in ('sha256', 'source_id', 'source_sha256')):
             raise ValueError('Product reference overlaps album')
         source = Path(ref['embedding_file'])
-        if hashlib.sha256(source.read_bytes()).hexdigest() != ref['embedding_sha256']:
+        if sha256_file(source) != ref['embedding_sha256']:
             raise ValueError('Changed product reference embedding')
         refs.append(load_crop_features(source)[0])
-        owners.append(ref['name'])
-    return refs, owners
+        owners.append(owner)
+        variants.append(ref.get('variant') or '')
+    return refs, owners, variants
 
 
 def product_matches(stage1_dir, embeddings, deferred_ids, context, *, with_support=False):
@@ -38,7 +41,7 @@ def product_matches(stage1_dir, embeddings, deferred_ids, context, *, with_suppo
         return {}
     from stage25_exemplar_rescue import load_crop_features
 
-    refs, owners = verified_products(stage1_dir, embeddings, context)
+    refs, owners, _ = verified_products(stage1_dir, embeddings, context)
     if not refs:
         return {}
     gallery = np.stack(refs).T
@@ -64,50 +67,41 @@ def product_matches(stage1_dir, embeddings, deferred_ids, context, *, with_suppo
     return matches
 
 
-def _repeat_matches(eligible, packets, raw, faces, thresholds, context, guard):
+def _repeat_matches(eligible, packets, raw, faces, thresholds, context, guard, embeddings=None):
     """Find repeat appearances for rechecks and low-confidence Review suggestions.
 
     This temporary index can include high-confidence Review photos. It must never
     enter Stage 3, which builds its own stricter bank from automatic anchors.
     """
-    from rep_face_rescue import build_rep_face_bank, flatten_rep_bank, score_face_against_rep_bank
+    from rep_face_rescue import build_scoped_bank, capture_metadata, flatten_rep_bank, score_face_against_rep_bank
 
-    anchors, others, negatives = [], [], []
-    auto, review = [], []
-    excluded = {n for k in ('host_names', 'organizer_names', 'opt_out_sponsors')
-                for n in context.get(k, [])}
+    anchors, others, auto, review = [], [], [], []
+    allowed = allowed_sponsors(context)
     for p in packets:
         pid = p['id']
         rec = raw[pid]
         parsed = rec.get('parsed') or {}
-        if parsed.get('route') == 'none':
-            negatives.append(pid)
-            continue
         dec = guard(parsed, p, context)
         if dec['route'] != 'sponsor' or not dec.get('primary_sponsors'):
             continue
-        row = dict(dec, id=pid)
+        row = dict(dec, id=pid, file=p.get('file'))
+        if has_guard_flags(dec, 'burst_only'):
+            others.append(row)
+            review.append(row)
+            continue
         (auto if dec['tier'] == 'auto_attributed' else review).append(row)
         if ('raw' in rec and parsed.get('route') == 'sponsor' and parsed.get('confidence') == 'high'
                 and len(dec['primary_sponsors']) == 1 and not dec.get('collision')
-                and dec['primary_sponsors'][0] not in excluded):
+                and canon_key(dec['primary_sponsors'][0]) in allowed and dec['confidence'] == 'high'):
             anchors.append(row)
         else:
             others.append(row)
-    bank = build_rep_face_bank(
-        anchors, faces, min_anchor_appearances=2,
-        rep_cluster_sim=max(.55, thresholds['rep_cluster_sim']),
-        cross_sponsor_reject_sim=thresholds['cross_sponsor_reject_sim'],
-        extra_cross_sponsor_rows=others, negative_face_ids=negatives,
-    )
+    metadata = capture_metadata(auto + review, embeddings) if embeddings is not None else None
+    bank = build_scoped_bank(anchors, others, faces, thresholds, raw, metadata, 2, nomination=True)
     if not bank:
         return {}
     # Don't spend the VLM budget on faces the regular three-anchor pass can already route.
-    regular = build_rep_face_bank(
-        auto, faces, min_anchor_appearances=3, rep_cluster_sim=thresholds['rep_cluster_sim'],
-        cross_sponsor_reject_sim=thresholds['cross_sponsor_reject_sim'],
-        extra_cross_sponsor_rows=review, negative_face_ids=negatives,
-    )
+    regular = build_scoped_bank(auto, review, faces, thresholds, raw, metadata, 3)
     verified = flatten_rep_bank(regular) if regular else None
     flat = flatten_rep_bank(bank)
     scores = {}
@@ -135,7 +129,7 @@ def select_rechecks(stage1_dir, built, packets, deferred, raw, guard, faces=None
         return {}, {'budget': budget, 'product': 0, 'repeat': 0}
     ctx = built['compact_context']
     products = product_matches(stage1_dir, built['embedding_by_id'], deferred_ids, ctx, with_support=True)
-    repeats = (_repeat_matches(eligible, packets, raw, faces, thresholds, ctx, guard)
+    repeats = (_repeat_matches(eligible, packets, raw, faces, thresholds, ctx, guard, built['embedding_by_id'])
                if faces else {})
     # Support only matters after an unsuccessful recheck. Preserve the original order and budget.
     ids = sorted((i for i in eligible if i in products or i in repeats),

@@ -1,5 +1,4 @@
 import type {
-  BatchOverrideRequest,
   CreateRunRequest,
   DraftResponse,
   EventContextDraft,
@@ -10,6 +9,7 @@ import type {
   LintResponse,
   ManifestResponse,
   ModelSetupStatus,
+  OverridePatch,
   OverrideRequest,
   ParseTextResponse,
   PickFolderResponse,
@@ -20,6 +20,8 @@ import type {
   RunPreset,
   RunStreamEvent,
   RunSummary,
+  StageState,
+  TakedownActionPlan,
   TakedownApplyRequest,
   TakedownApplyResponse,
   TakedownBatchApplyRequest,
@@ -32,14 +34,12 @@ import type {
 } from './types';
 
 export class ApiError extends Error {
-  status: number;
-  detail: string;
+  readonly status: number;
 
   constructor(status: number, detail: string) {
     super(detail);
     this.name = 'ApiError';
     this.status = status;
-    this.detail = detail;
   }
 }
 
@@ -66,11 +66,9 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
           if (parts.length > 0) detail = parts.join('; ');
         } else if (typeof payload.message === 'string') {
           detail = payload.message;
-        } else {
-          detail = raw.slice(0, 300);
         }
       } catch {
-        detail = raw.slice(0, 300);
+        // Keep the safe status message for unstructured server errors.
       }
     }
     throw new ApiError(response.status, detail);
@@ -78,20 +76,39 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+function sendJson<T>(method: 'POST' | 'PUT', url: string, data: unknown): Promise<T> {
+  return requestJson(url, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+}
+
+function uploadFiles<T>(url: string, files: File[], fields: Record<string, string> = {}): Promise<T> {
+  const form = new FormData();
+  for (const [name, value] of Object.entries(fields)) form.append(name, value);
+  for (const file of files) form.append('files', file);
+  return requestJson(url, { method: 'POST', body: form });
+}
+
+function runUrl(runId: string) {
+  return `/api/runs/${encodeURIComponent(runId)}`;
+}
+
+function sessionUrl(sessionId: string) {
+  return `/api/takedown/sessions/${encodeURIComponent(sessionId)}`;
+}
+
 export function getHealth(): Promise<HealthResponse> {
-  return requestJson<HealthResponse>('/api/health');
+  return requestJson('/api/health');
 }
 
 export function createDraft(): Promise<DraftResponse> {
-  return requestJson<DraftResponse>('/api/intake/draft', { method: 'POST' });
+  return requestJson('/api/intake/draft', { method: 'POST' });
 }
 
 export function parseSponsorText(rawText: string): Promise<ParseTextResponse> {
-  return requestJson<ParseTextResponse>('/api/intake/parse-text', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ raw_text: rawText }),
-  });
+  return sendJson('POST', '/api/intake/parse-text', { raw_text: rawText });
 }
 
 export function uploadLogos(
@@ -99,74 +116,88 @@ export function uploadLogos(
   kind: ReferenceKind,
   files: File[],
 ): Promise<UploadLogosResponse> {
-  const form = new FormData();
-  form.append('draft_id', draftId);
-  form.append('kind', kind);
-  for (const file of files) {
-    form.append('files', file);
-  }
-  return requestJson<UploadLogosResponse>('/api/intake/upload-logos', {
-    method: 'POST',
-    body: form,
-  });
+  return uploadFiles('/api/intake/upload-logos', files, { draft_id: draftId, kind });
 }
 
 export function lintIntake(draft: EventContextDraft, preset?: RunPreset): Promise<LintResponse> {
-  return requestJson<LintResponse>('/api/intake/lint', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(preset ? { draft, preset } : { draft }),
-  });
+  return sendJson('POST', '/api/intake/lint', preset ? { draft, preset } : { draft });
 }
 
 export function pickFolder(prompt?: string): Promise<PickFolderResponse> {
-  return requestJson<PickFolderResponse>('/api/system/pick-folder', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(prompt ? { prompt } : {}),
-  });
+  return sendJson('POST', '/api/system/pick-folder', prompt ? { prompt } : {});
 }
 
 export function getModelSetupStatus(): Promise<ModelSetupStatus> {
-  return requestJson<ModelSetupStatus>('/api/system/setup-models');
+  return requestJson('/api/system/setup-models');
 }
 
-export function startModelSetup(includeOptional9b = false): Promise<ModelSetupStatus> {
-  return requestJson<ModelSetupStatus>('/api/system/setup-models', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ include_9b: includeOptional9b }),
-  });
+export function startModelSetup(): Promise<ModelSetupStatus> {
+  return requestJson('/api/system/setup-models', { method: 'POST' });
 }
 
 export function extractWithQwen(req: QwenExtractRequest): Promise<QwenExtractResponse> {
-  return requestJson<QwenExtractResponse>('/api/intake/extract-qwen', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
-  });
+  return sendJson('POST', '/api/intake/extract-qwen', req);
 }
 
 export function listRuns(): Promise<RunSummary[]> {
-  return requestJson<RunSummary[]>('/api/runs');
+  return requestJson('/api/runs');
 }
 
 export function createRun(req: CreateRunRequest): Promise<RunDetail> {
-  return requestJson<RunDetail>('/api/runs', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
-  });
+  return sendJson('POST', '/api/runs', req);
 }
 
 export function getRun(runId: string): Promise<RunDetail> {
-  return requestJson<RunDetail>(`/api/runs/${encodeURIComponent(runId)}`);
+  return requestJson(runUrl(runId));
 }
 
 export function cancelRun(runId: string): Promise<RunDetail> {
-  return requestJson<RunDetail>(`/api/runs/${encodeURIComponent(runId)}/cancel`, {
-    method: 'POST',
-  });
+  return requestJson(`${runUrl(runId)}/cancel`, { method: 'POST' });
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function parseStage(value: unknown): StageState | null {
+  if (!isRecord(value) || typeof value.stage !== 'string' || typeof value.status !== 'string') return null;
+  const stage: StageState = { stage: value.stage, status: 'unknown' };
+  switch (value.status) {
+    case 'pending': case 'running': case 'complete': case 'failed_or_interrupted': case 'failed':
+      stage.status = value.status;
+  }
+  for (const key of ['pid', 'returncode', 'seconds'] as const) {
+    const n = value[key];
+    if (n === undefined) continue;
+    if (typeof n !== 'number' || !Number.isFinite(n)) return null;
+    stage[key] = n;
+  }
+  return stage;
+}
+
+function parseRunEvent(data: string): RunStreamEvent | null {
+  let event: unknown;
+  try {
+    event = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  if (!isRecord(event) || !Array.isArray(event.stages) || typeof event.log_tail !== 'string'
+    || typeof event.has_manifest !== 'boolean' || typeof event.updated_at !== 'string'
+    || (event.error !== null && typeof event.error !== 'string')) return null;
+  const stages: StageState[] = [];
+  for (const row of event.stages) {
+    const stage = parseStage(row);
+    if (!stage) return null;
+    stages.push(stage);
+  }
+  switch (event.status) {
+    case 'running': case 'complete': case 'failed': case 'cancelled': case 'idle':
+      return { status: event.status, log_tail: event.log_tail, has_manifest: event.has_manifest,
+        updated_at: event.updated_at, error: event.error, stages };
+    default:
+      return null;
+  }
 }
 
 export function subscribeRunStream(
@@ -174,23 +205,25 @@ export function subscribeRunStream(
   onEvent: (event: RunStreamEvent) => void,
   onError?: (err: Event) => void,
 ): EventSource {
-  const source = new EventSource(`/api/runs/${encodeURIComponent(runId)}/stream`);
+  const source = new EventSource(`${runUrl(runId)}/stream`);
   source.onmessage = (msg) => {
+    const event = parseRunEvent(msg.data);
+    if (!event) {
+      onError?.(new Event('invalid-message'));
+      return;
+    }
     try {
-      const parsed = JSON.parse(msg.data) as RunStreamEvent;
-      onEvent(parsed);
-    } catch {
-      // Ignore malformed SSE heartbeats.
+      onEvent(event);
+    } catch (error) {
+      console.error('Run update callback failed', error);
     }
   };
-  if (onError) {
-    source.onerror = onError;
-  }
+  if (onError) source.onerror = onError;
   return source;
 }
 
 export function getManifest(runId: string): Promise<ManifestResponse> {
-  return requestJson<ManifestResponse>(`/api/runs/${encodeURIComponent(runId)}/manifest`);
+  return requestJson(`${runUrl(runId)}/manifest`);
 }
 
 export function saveOverride(
@@ -198,67 +231,43 @@ export function saveOverride(
   photoId: string,
   req: OverrideRequest,
 ): Promise<{ photo_id: string; override: TriageOverride }> {
-  return requestJson<{ photo_id: string; override: TriageOverride }>(
-    `/api/runs/${encodeURIComponent(runId)}/overrides/${encodeURIComponent(photoId)}`,
-    {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(req),
-    },
+  return sendJson('PUT', `${runUrl(runId)}/overrides/${encodeURIComponent(photoId)}`, req);
+}
+
+export function saveTransaction(runId: string, patches: OverridePatch[]) {
+  return sendJson<{ overrides: Record<string, TriageOverride> }>(
+    'POST', `${runUrl(runId)}/overrides/transaction`, { patches },
   );
 }
 
-export function saveBatchOverrides(
-  runId: string,
-  req: BatchOverrideRequest,
-): Promise<{ updated: number }> {
-  return requestJson<{ updated: number }>(
-    `/api/runs/${encodeURIComponent(runId)}/overrides/batch`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(req),
-    },
-  );
+export function planTakedown(request: TakedownBatchApplyRequest) {
+  return sendJson<TakedownActionPlan>('POST', '/api/takedown/batch/plan', request);
 }
 
 export function getExportReadiness(runId: string): Promise<ExportReadiness> {
-  return requestJson<ExportReadiness>(`/api/runs/${encodeURIComponent(runId)}/export-readiness`);
+  return requestJson(`${runUrl(runId)}/export-readiness`);
 }
 
 export function coverageCsvUrl(runId: string): string {
-  return `/api/runs/${encodeURIComponent(runId)}/coverage.csv`;
+  return `${runUrl(runId)}/coverage.csv`;
 }
 
 export function exportRun(runId: string, req: ExportRequest): Promise<ExportResponse> {
-  return requestJson<ExportResponse>(`/api/runs/${encodeURIComponent(runId)}/export`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
-  });
+  return sendJson('POST', `${runUrl(runId)}/export`, req);
 }
 
 export function createTakedownSession(personLabel?: string): Promise<TakedownSession> {
-  return requestJson<TakedownSession>('/api/takedown/sessions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(personLabel ? { person_label: personLabel } : {}),
-  });
+  return sendJson(
+    'POST', '/api/takedown/sessions', personLabel ? { person_label: personLabel } : {},
+  );
 }
 
 export function getTakedownSession(sessionId: string): Promise<TakedownSession> {
-  return requestJson<TakedownSession>(`/api/takedown/sessions/${encodeURIComponent(sessionId)}`);
+  return requestJson(sessionUrl(sessionId));
 }
 
 export function uploadTakedownReferences(sessionId: string, files: File[]): Promise<TakedownSession> {
-  const form = new FormData();
-  for (const file of files) {
-    form.append('files', file);
-  }
-  return requestJson<TakedownSession>(
-    `/api/takedown/sessions/${encodeURIComponent(sessionId)}/references`,
-    { method: 'POST', body: form },
-  );
+  return uploadFiles(`${sessionUrl(sessionId)}/references`, files);
 }
 
 export function toggleTakedownFace(
@@ -266,19 +275,14 @@ export function toggleTakedownFace(
   faceId: string,
   selected: boolean,
 ): Promise<TakedownSession> {
-  return requestJson<TakedownSession>(
-    `/api/takedown/sessions/${encodeURIComponent(sessionId)}/references/${encodeURIComponent(faceId)}`,
-    {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ selected }),
-    },
+  return sendJson(
+    'PUT', `${sessionUrl(sessionId)}/references/${encodeURIComponent(faceId)}`, { selected },
   );
 }
 
 export function deleteTakedownReference(sessionId: string, refId: string): Promise<TakedownSession> {
-  return requestJson<TakedownSession>(
-    `/api/takedown/sessions/${encodeURIComponent(sessionId)}/references/${encodeURIComponent(refId)}`,
+  return requestJson(
+    `${sessionUrl(sessionId)}/references/${encodeURIComponent(refId)}`,
     { method: 'DELETE' },
   );
 }
@@ -287,14 +291,7 @@ export function startTakedownScan(
   sessionId: string,
   req: TakedownScanRequest,
 ): Promise<TakedownSession> {
-  return requestJson<TakedownSession>(
-    `/api/takedown/sessions/${encodeURIComponent(sessionId)}/scan`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(req),
-    },
-  );
+  return sendJson('POST', `${sessionUrl(sessionId)}/scan`, req);
 }
 
 export function saveTakedownDecision(
@@ -302,13 +299,8 @@ export function saveTakedownDecision(
   photoId: string,
   decision: TakedownDecision,
 ): Promise<TakedownSession> {
-  return requestJson<TakedownSession>(
-    `/api/takedown/sessions/${encodeURIComponent(sessionId)}/matches/${encodeURIComponent(photoId)}`,
-    {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision }),
-    },
+  return sendJson(
+    'PUT', `${sessionUrl(sessionId)}/matches/${encodeURIComponent(photoId)}`, { decision },
   );
 }
 
@@ -317,13 +309,8 @@ export function saveTakedownBatchDecisions(
   photoIds: string[],
   decision: TakedownDecision,
 ): Promise<TakedownSession> {
-  return requestJson<TakedownSession>(
-    `/api/takedown/sessions/${encodeURIComponent(sessionId)}/matches/batch`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ photo_ids: photoIds, decision }),
-    },
+  return sendJson(
+    'POST', `${sessionUrl(sessionId)}/matches/batch`, { photo_ids: photoIds, decision },
   );
 }
 
@@ -331,47 +318,31 @@ export function applyTakedownAction(
   sessionId: string,
   req: TakedownApplyRequest,
 ): Promise<TakedownApplyResponse> {
-  return requestJson<TakedownApplyResponse>(
-    `/api/takedown/sessions/${encodeURIComponent(sessionId)}/actions/apply`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(req),
-    },
-  );
+  return sendJson('POST', `${sessionUrl(sessionId)}/actions/apply`, req);
 }
 
 export function clearTakedownCache(): Promise<{ cleared: number }> {
-  return requestJson<{ cleared: number }>('/api/takedown/cache', { method: 'DELETE' });
+  return requestJson('/api/takedown/cache', { method: 'DELETE' });
 }
 
 export function listTakedownSessions(): Promise<TakedownSession[]> {
-  return requestJson<TakedownSession[]>('/api/takedown/sessions');
+  return requestJson('/api/takedown/sessions');
 }
 
 export function deleteTakedownSession(sessionId: string): Promise<{ deleted: boolean }> {
-  return requestJson<{ deleted: boolean }>(
-    `/api/takedown/sessions/${encodeURIComponent(sessionId)}`,
-    { method: 'DELETE' },
-  );
+  return requestJson(sessionUrl(sessionId), { method: 'DELETE' });
 }
 
 export function applyTakedownBatchAction(
   req: TakedownBatchApplyRequest,
 ): Promise<TakedownApplyResponse> {
-  return requestJson<TakedownApplyResponse>('/api/takedown/batch/apply', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
-  });
+  return sendJson('POST', '/api/takedown/batch/apply', req);
 }
 
 export function restoreTakedownQuarantine(
   quarantineDir: string,
 ): Promise<TakedownRestoreQuarantineResponse> {
-  return requestJson<TakedownRestoreQuarantineResponse>('/api/takedown/quarantine/restore', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ quarantine_dir: quarantineDir }),
-  });
+  return sendJson(
+    'POST', '/api/takedown/quarantine/restore', { quarantine_dir: quarantineDir },
+  );
 }

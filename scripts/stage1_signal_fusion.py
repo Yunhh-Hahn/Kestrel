@@ -42,9 +42,7 @@ def compute_family_evidence(
       - multi_ocr_ids: set of ids with >=2 distinct strong OCR sponsors
       - shared_ids: set of ids matching shared-merch references
     """
-    id_to_row = {i: idx for idx, i in enumerate(ids)}
-    o_idx = {o: j for j, o in enumerate(owners)}
-
+    stop_terms = frozenset(generic_ocr_stop) if generic_ocr_stop else frozenset()
     vis_lists = defaultdict(list)
     prod_lists = defaultdict(list)
     ocr_lists = defaultdict(list)
@@ -52,8 +50,7 @@ def compute_family_evidence(
     multi_ocr_ids = set()
     shared_ids = set()
 
-    for i in ids:
-        ri = id_to_row[i]
+    for ri, i in enumerate(ids):
         for j, o in enumerate(owners):
             z = float(M_z[ri, j])
             if z >= visual_z_floor:
@@ -68,7 +65,6 @@ def compute_family_evidence(
                 prod_lists[o].append((float(ph['similarity']), i))
                 family_counts[(i, o)] += 1
 
-        stop_terms = frozenset(generic_ocr_stop) if generic_ocr_stop else frozenset()
         distinct_strong_ocr = set()
         for oh in ocr_hits_by_id.get(i, []):
             term = oh['term']
@@ -109,42 +105,44 @@ def compute_family_evidence(
         for sc, fcnt, img_id in ranked:
             prev = best_for_id.get(img_id)
             if prev is None or (sc, fcnt) > (prev[1], prev[2]):
-                best_for_id[img_id] = (o, round(sc, 6), fcnt)
+                best_for_id[img_id] = (o, sc, fcnt)
 
     return {
         'family_counts': dict(family_counts),
         'per_sponsor_ranked': per_sponsor_ranked,
-        'fused_top1_by_id': best_for_id,
+        'fused_top1_by_id': {i: (owner, round(score, 6), count)
+                             for i, (owner, score, count) in best_for_id.items()},
         'multi_ocr_ids': multi_ocr_ids,
         'shared_ids': shared_ids,
     }
 
 
 def build_fused_shortlist(order, fusion, shortlist_fraction=0.45, per_sponsor_quota=8, extra_ids=None):
-    """Build shortlist keeping exact budget: shared/multi-OCR + evidence-backed per-sponsor quotas + Ridge fill.
+    """Prioritize multi-OCR and sponsor quotas, then capped shared matches and Ridge fill.
 
     Sponsors with zero evidence-backed candidates receive zero quota slots so they never crowd out
     real sponsors. Any explicit extra_ids are appended after the base shortlist.
     """
     N = len(order)
-    k_short = max(1, min(N, int(math.floor(N * shortlist_fraction)))) if shortlist_fraction < 1.0 else N
+    k_short = max(1, math.floor(N * shortlist_fraction)) if shortlist_fraction < 1.0 else N
     rank_of = {i: idx + 1 for idx, i in enumerate(order)}
 
     selected = []
     seen = set()
 
     def _add(img_id):
-        if img_id in rank_of and img_id not in seen:
+        if len(selected) < k_short and img_id in rank_of and img_id not in seen:
             seen.add(img_id)
             selected.append(img_id)
 
-    # 1. Shared-merch & multi-sponsor OCR photos first
-    for i in sorted(fusion['shared_ids'], key=lambda x: rank_of.get(x, N + 1)):
-        _add(i)
-    for i in sorted(fusion['multi_ocr_ids'], key=lambda x: rank_of.get(x, N + 1)):
-        _add(i)
+    def add_ranked(ids, limit):
+        for i in sorted(ids, key=lambda x: rank_of.get(x, N + 1)):
+            if len(selected) >= limit:
+                break
+            _add(i)
 
-    # 2. Evidence-backed per-sponsor quotas in round-robin order so late-alphabet sponsors are not starved
+    # 1. Multi-sponsor OCR photos and evidence-backed per-sponsor quotas first
+    add_ranked(fusion['multi_ocr_ids'], k_short)
     if per_sponsor_quota > 0:
         sorted_owners = sorted(fusion['per_sponsor_ranked'])
         for slot in range(per_sponsor_quota):
@@ -155,9 +153,11 @@ def build_fused_shortlist(order, fusion, shortlist_fraction=0.45, per_sponsor_qu
                     break
                 items = fusion['per_sponsor_ranked'][o]
                 if slot < len(items):
-                    _, fcnt, img_id = items[slot]
-                    if fcnt >= 1:
-                        _add(img_id)
+                    _add(items[slot][2])
+
+    # 2. Shared-merch photos fill up to 25% of the shortlist ceiling without starving sponsors
+    shared_cap = max(1, k_short // 4)
+    add_ranked(fusion['shared_ids'], min(k_short, len(selected) + shared_cap))
 
     # 3. Fill remaining budget up to k_short from Stage 1's calibrated Ridge order
     for i in order:
@@ -239,13 +239,13 @@ def find_same_camera_burst_links(
     cands_by_cam = defaultdict(list)
     for cid in candidate_ids:
         ts_c, cam_c = meta[cid]
-        if ts_c is not None and cam_c and cam_c != '||':
+        if ts_c is not None and cam_c:
             cands_by_cam[cam_c].append((ts_c, cid))
 
     links = {}
     for aid in anchor_ids:
         ts_a, cam_a = meta[aid]
-        if ts_a is None or not cam_a or cam_a == '||' or cam_a not in cands_by_cam:
+        if ts_a is None or not cam_a or cam_a not in cands_by_cam:
             continue
         va = vecs[aid]
         eff_dt = dt_max_seconds if not cam_a.endswith('|') else min(dt_max_seconds, 10.0)

@@ -7,7 +7,9 @@ import re
 import subprocess
 import time
 
-from stage2_sponsor_attribution import build_lexicon, build_stage1_packets, canon_key, sha256_file
+from attribution_policy import _evidence_text, build_lexicon, canon_key, direct_owners, has_guard_flags
+from stage2_inference import read_json, sha256_file
+from stage2_sponsor_attribution import DEFAULT_SHORTLIST_FRACTION, build_stage1_packets
 
 
 _PACKAGE = re.compile(r'\b(?:box(?:es)?|packaging|packages?|headsets?|headphones?|earbuds?|tablets?|keyboards?|mouse)\b', re.I)
@@ -15,7 +17,6 @@ _CODE = re.compile(r'\b[A-Z]{2,}[- ]?[0-9]{2,}[A-Z]*\b')
 _MARK = re.compile(r'[A-Z]{3,12}')
 _PRINTED = re.compile(
     r'\b([A-Z]{3,12})\s+(?:[A-Z]{2,}[- ]?\d{2,}[A-Z]*|headphones?|headsets?|earbuds?|tablets?|keyboards?|mouse)\b')
-_GUARDS = ('host_guard_triggered', 'off_list_rejected', 'override_used', 'burst_only', 'collision', 'rep_face_sim')
 
 
 def _protected_terms(context):
@@ -28,11 +29,12 @@ def _protected_terms(context):
 
 def _checkable(row):
     return (row.get('route') == 'sponsor' and row.get('meta_source') == 'vlm_4b'
-            and 1 <= len(row['primary_sponsors']) <= 2 and not any(row.get(k) for k in _GUARDS))
+            and 1 <= len(row['primary_sponsors']) <= 2
+            and not has_guard_flags(row, 'burst_only', 'collision', 'rep_face_sim'))
 
 
 def _targets(row, packet):
-    supported = {h['owner'] for key in ('ocr_hits', 'product_hits') for h in packet[key]}
+    supported = direct_owners(packet)
     if (row.get('review_evidence') or {}).get('reason') == 'verified_product':
         supported.add(row['folder'])
     return set(row['primary_sponsors']) - supported
@@ -116,12 +118,18 @@ def disputed_owner(row, packet, verified_product=None):
     owner = next(iter(targets))
     if any(v['owner'] == owner and v['z_score'] >= 2 for v in packet['visual_top5']):
         return None
+    names = {name: _evidence_text(name) for name in row['primary_sponsors']}
+    alternatives = '|'.join(re.escape(n) for n in sorted(names.values(), key=len, reverse=True) if n)
     for clause in re.split(r'[.!?;\n]', row.get('evidence') or ''):
-        if (_PACKAGE.search(clause) and canon_key(owner) in canon_key(clause)
-                and not any(canon_key(name) in canon_key(clause)
-                            for name in row['primary_sponsors'] if name != owner)):
-            return owner
+        if _PACKAGE.search(clause):
+            spans = re.findall(r'(?<!\w)(?:' + alternatives + r')(?!\w)', _evidence_text(clause))
+            if names[owner] and set(spans) == {names[owner]}:
+                return owner
     return None
+
+
+class OCRUnavailable(RuntimeError):
+    pass
 
 
 def _read_ocr(binary, rows, output):
@@ -135,17 +143,20 @@ def _read_ocr(binary, rows, output):
             raise ValueError('Photo changed since the album run')
         paths.append(str(path))
     requests = ''.join(json.dumps(dict(file=p, max_edge=4608)) + '\n' for p in paths)
-    proc = subprocess.run(command, input=requests, stdout=subprocess.PIPE, text=True,
-                          check=True, timeout=30 + 15 * len(rows))
-    lines = proc.stdout.splitlines()
-    if len(lines) != len(rows) + 1 or not json.loads(lines[0]).get('daemon_ready'):
-        raise RuntimeError('OCR unavailable')
-    readings = {}
-    for row, path, line in zip(rows, paths, lines[1:]):
-        result = json.loads(line)
-        if result.get('error') or result.get('file') != path or not result.get('rotations'):
-            raise RuntimeError('Invalid OCR response')
-        readings[row['id']] = result
+    try:
+        proc = subprocess.run(command, input=requests, stdout=subprocess.PIPE, text=True,
+                              check=True, timeout=30 + 15 * len(rows))
+        lines = proc.stdout.splitlines()
+        if len(lines) != len(rows) + 1 or not json.loads(lines[0]).get('daemon_ready'):
+            raise OCRUnavailable('OCR unavailable')
+        readings = {}
+        for row, path, line in zip(rows, paths, lines[1:]):
+            result = json.loads(line)
+            if result.get('error') or result.get('file') != path or not result.get('rotations'):
+                raise OCRUnavailable('Invalid OCR response')
+            readings[row['id']] = result
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, UnicodeError, AttributeError) as exc:
+        raise OCRUnavailable('OCR failed') from exc
     # Only the standalone diagnostic persists the full text of the selected originals.
     if output is not None:
         with (output / 'ocr.jsonl').open('x') as log:
@@ -198,7 +209,10 @@ def audit(manifest, built, binary, output=None, *, stage1_dir=None):
     checks = []
     products = None
     for row, packet in selected:
-        items = packages(readings[row['id']], protected)
+        try:
+            items = packages(readings[row['id']], protected)
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as exc:
+            raise OCRUnavailable('Invalid OCR readings') from exc
         # The default app doesn't run the experimental product reordering step.
         # Verify a competing product only when a repeated code needs disambiguation.
         verified = None
@@ -223,7 +237,7 @@ def annotate_product_warnings(stage1_dir, built, manifest, binary):
     start = time.monotonic()
     try:
         result = audit(manifest, built, binary, stage1_dir=stage1_dir)
-    except (OSError, subprocess.SubprocessError, RuntimeError, json.JSONDecodeError) as exc:
+    except OCRUnavailable as exc:
         # A failed optional OCR pass must not discard a completed attribution run.
         # Source and reference integrity failures (ValueError) still stop the run.
         return dict(status='unavailable', error=type(exc).__name__, seconds=time.monotonic()-start)
@@ -245,9 +259,14 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     start = time.monotonic()
-    cfg = json.loads(args.config.read_text())
-    manifest = json.loads(args.manifest.read_text())
-    built = build_stage1_packets(cfg['stage1_dir'], shortlist_fraction=cfg['shortlist_fraction'])
+    cfg = read_json(args.config)
+    manifest = read_json(args.manifest)
+    built = build_stage1_packets(
+        cfg['stage1_dir'], context_path=cfg.get('context_path'),
+        shortlist_fraction=cfg.get('shortlist_fraction', DEFAULT_SHORTLIST_FRACTION),
+        settings=cfg.get('settings'), shared_candidates_path=cfg.get('shared_candidates_path'),
+        extra_ids=cfg.get('rescued_ids'), rescue_crops=cfg.get('rescue_crops'),
+    )
     ids = [r['id'] for k in ('auto_attributed', 'needs_review', 'rejected', 'invalid') for r in manifest[k]]
     if len(ids) != len(set(ids)) or set(ids) != set(built['embedding_by_id']):
         raise ValueError('Mismatched source album')

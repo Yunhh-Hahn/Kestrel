@@ -1,8 +1,11 @@
 """Local face matching and file operations for photo release takedowns."""
 
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import csv
+import errno
+import hashlib
+import sys
 from dataclasses import dataclass, field
 from functools import lru_cache
 import json
@@ -18,27 +21,20 @@ from zipfile import BadZipFile
 
 import numpy as np
 from fastapi import HTTPException
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from scripts.rep_face_rescue import FaceEmbedder
-from scripts.stage2_sponsor_attribution import _zero_copy_link, safe_folder_name, sha256_file
+from scripts.attribution_policy import safe_folder_name
+from scripts.stage2_sponsor_attribution import _zero_copy_link, sha256_file
+from web import run_manager as manager
+from web.intake_translator import check_dimensions
 
 MAX_EDGE = 1280
 MIN_SIM = np.float32(0.22)
+CONFIDENCE_COLORS = {"High": (239, 68, 68), "Medium": (245, 158, 11), "Low": (56, 189, 248)}
 SESSION_ID = re.compile(r"[0-9a-f]{32}")
 SESSION_FIELDS = ("session_id", "person_label", "source_kind", "album_dir", "run_id", "status",
                   "scanned", "total", "cached_hits", "error", "references", "matches")
-
-
-@contextmanager
-def atomic_output(path):
-    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
-    try:
-        with tmp:
-            yield tmp
-        os.replace(tmp.name, path)
-    finally:
-        Path(tmp.name).unlink(missing_ok=True)
 
 
 def session_dir(runs, session_id):
@@ -49,6 +45,29 @@ def session_dir(runs, session_id):
     if any(p.is_symlink() for p in (root, root / "session.json", root / "refs", root / "crops")):
         raise HTTPException(404, "Invalid takedown session")
     return root
+
+
+def session_roots(runs):
+    base = runs / ".takedown"
+    if runs.is_symlink() or base.is_symlink() or (base.exists() and not base.is_dir()):
+        raise OSError("Invalid session storage")
+    if not base.exists():
+        return
+    for root in base.iterdir():
+        if SESSION_ID.fullmatch(root.name):
+            yield root
+
+
+def read_session(runs, session_id):
+    root = session_dir(runs, session_id)
+    file = root / "session.json"
+    session = manager._read_json(file) if file.is_file() else None
+    if (not isinstance(session, dict) or session.get("session_id") != session_id
+            or not all(k in session for k in SESSION_FIELDS)
+            or not isinstance(session.get("_photos"), dict)
+            or not isinstance(session["matches"], list) or not isinstance(session["references"], list)):
+        raise HTTPException(404, "Unknown takedown session")
+    return root, session
 
 
 def new_session(runs, person_label):
@@ -93,13 +112,15 @@ def _crop(image, box, path, size):
     radius = max(1, round(0.8 * max((x1 - x0) * w, (y1 - y0) * h)))
     # Keep the face centered. PIL pads the square when it crosses the image edge.
     with image.crop((round(cx) - radius, round(cy) - radius, round(cx) + radius, round(cy) + radius)) as cut:
-        with atomic_output(path) as out:
+        with manager.atomic_output(path) as out:
             cut.resize((size, size), Image.Resampling.LANCZOS).save(out, "JPEG", quality=90)
 
 
-def oriented_image(source):
+def oriented_image(source, *, reference=False):
     # web.server registers the HEIF opener once at startup.
     with Image.open(source) as raw:
+        if reference:
+            check_dimensions(raw)
         raw.draft("RGB", (MAX_EDGE, MAX_EDGE))
         image = ImageOps.exif_transpose(raw)
         image.thumbnail((MAX_EDGE, MAX_EDGE), Image.Resampling.LANCZOS)
@@ -137,7 +158,7 @@ def add_references(root, session, files):
     added = []
     for upload in files:
         try:
-            image = oriented_image(upload.file)
+            image = oriented_image(upload.file, reference=True)
         except (OSError, ValueError, Image.DecompressionBombError):
             continue
         with image:
@@ -151,7 +172,7 @@ def add_references(root, session, files):
             options = []
             for i, (vec, box) in enumerate(zip(vectors, boxes, strict=True)):
                 fid = uuid4().hex
-                with atomic_output(root / "refs" / f"{fid}.npy") as out:
+                with manager.atomic_output(root / "refs" / f"{fid}.npy") as out:
                     np.save(out, vec, allow_pickle=False)
                 _crop(image, box, root / "refs" / f"{fid}.jpg", 160)
                 options.append(dict(face_id=fid, bbox_norm=box.tolist(), selected=i == largest,
@@ -164,11 +185,39 @@ def add_references(root, session, files):
     session["references"].extend(added)
 
 
+def reference_path(root, face, suffix):
+    fid = face.get("face_id") if isinstance(face, dict) else None
+    if not isinstance(fid, str) or not SESSION_ID.fullmatch(fid):
+        raise HTTPException(409, "Invalid reference face ID.")
+    directory = root / "refs"
+    path = directory / (fid + suffix)
+    if directory.is_symlink() or path.is_symlink() or path.resolve().parent != root.resolve() / "refs":
+        raise HTTPException(409, "Invalid reference location.")
+    return path
+
+
+@contextmanager
+def reference_files(root, ref):
+    """Validate before committing deletion and pin the directory for each unlink."""
+    names = [reference_path(root, face, suffix).name
+             for face in ref["faces"] for suffix in (".jpg", ".npy")]
+    directory = os.open(root / "refs", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        def remove_files():
+            for name in names:
+                with suppress(FileNotFoundError):
+                    os.unlink(name, dir_fd=directory)
+
+        yield remove_files
+    finally:
+        os.close(directory)
+
+
 def selected_vectors(root, session):
     vectors = []
     for face in faces(session):
         if face["selected"]:
-            file = root / "refs" / (face["face_id"] + ".npy")
+            file = reference_path(root, face, ".npy")
             if file.is_symlink() or not file.is_file():
                 raise HTTPException(400, "Missing reference. Upload the photo again.")
             try:
@@ -184,7 +233,7 @@ def selected_vectors(root, session):
 
 
 @lru_cache(maxsize=32768)
-def _digest(path, identity):
+def _digest(path, _identity):
     # The stat tuple invalidates this shortcut on replacement or an in-place edit.
     return sha256_file(path)
 
@@ -236,7 +285,7 @@ def _indexed_photo(index, path, digest, model, backend):
             raise ValueError("The album and reference face models differ. Start a new session.")
         if photo_digest(path) != digest:
             raise ValueError(f"{path.name} changed during the scan.")
-        with atomic_output(file) as out:
+        with manager.atomic_output(file) as out:
             np.savez(out, embeddings=vectors, bboxes_norm=boxes, backend=backend)
         # Reuse the decoded source for the preview on a cold scan.
         yield vectors, boxes, image
@@ -327,12 +376,66 @@ def set_decisions(session, photo_ids, decision):
 @dataclass
 class FlaggedPhoto:
     path: Path
-    matches: list[dict] = field(default_factory=list)
     people: dict[int, str] = field(default_factory=dict)
+    match_labels: list[tuple[str, dict]] = field(default_factory=list)
+
+    @property
+    def matches(self):
+        return (match for _, match in self.match_labels)
 
     @property
     def labels(self):
         return ", ".join(self.people.values())
+
+
+def confidence_level(similarity):
+    """Map cosine similarity to a human-readable confidence label."""
+    if similarity >= 0.50:
+        return "High"
+    if similarity >= 0.35:
+        return "Medium"
+    return "Low"
+
+
+def _annotated_font(size):
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _render_annotated_preview(src_path, dest_path, annotations):
+    """Render an annotated JPEG preview copy without modifying the original photo."""
+    with oriented_image(src_path) as rgb:
+        width, height = rgb.size
+        draw = ImageDraw.Draw(rgb)
+        stroke = max(3, round(min(width, height) * 0.004))
+        font_size = max(14, round(min(width, height) * 0.022))
+        font = _annotated_font(font_size)
+        for bbox, person_label, sim in annotations:
+            if not bbox or len(bbox) != 4:
+                continue
+            x0 = max(0, min(width - 1, round(bbox[0] * width)))
+            y0 = max(0, min(height - 1, round(bbox[1] * height)))
+            x1 = max(x0 + 1, min(width - 1, round(bbox[2] * width)))
+            y1 = max(y0 + 1, min(height - 1, round(bbox[3] * height)))
+            level = confidence_level(sim)
+            color = CONFIDENCE_COLORS[level]
+            draw.rectangle((x0 - 1, y0 - 1, x1 + 1, y1 + 1), outline=(0, 0, 0), width=stroke + 2)
+            draw.rectangle((x0, y0, x1, y1), outline=color, width=stroke)
+            score_text = f"{round(sim * 100)}% {level}"
+            text = f"{person_label} · {score_text}" if person_label else score_text
+            text_box = draw.textbbox((0, 0), text, font=font)
+            tw, th = text_box[2] - text_box[0], text_box[3] - text_box[1]
+            pad_x, pad_y = 6, 4
+            pill_w, pill_h = tw + pad_x * 2, th + pad_y * 2
+            px = max(0, min(width - pill_w, x0))
+            py = y0 - pill_h - 2 if y0 >= pill_h + 4 else y0 + stroke + 2
+            draw.rectangle((px, py, px + pill_w, py + pill_h), fill=(15, 23, 42))
+            draw.rectangle((px, py, px + 4, py + pill_h), fill=color)
+            draw.text((px + pad_x + 2, py + pad_y - text_box[1]), text, fill=(255, 255, 255), font=font)
+        with manager.atomic_output(dest_path) as out:
+            rgb.save(out, format="JPEG", quality=90, subsampling=0)
 
 
 def flagged_photos(sessions):
@@ -347,7 +450,7 @@ def flagged_photos(sessions):
             path = checked_photo(photo)
             key = (path, photo["sha256"])
             item = flagged.setdefault(key, FlaggedPhoto(path))
-            item.matches.append(match)
+            item.match_labels.append((label, match))
             item.people[number] = label
     return flagged
 
@@ -363,23 +466,25 @@ def clean_photos(sessions, flagged):
     return photos
 
 
-def output_names(photos):
+def _unique_filename(path, used):
     """Flatten nested albums without overwriting duplicate names on macOS."""
-    names, used = {}, set()
-    for pid, path in photos.items():
-        name = path.name
-        i = 1
-        while name.casefold() in used:
-            i += 1
-            name = f"{path.stem}__{i}{path.suffix}"
-        names[pid] = name
-        used.add(name.casefold())
-    return names
+    name = path.name
+    i = 1
+    while name.casefold() in used:
+        i += 1
+        name = f"{path.stem}__{i}{path.suffix}"
+    used.add(name.casefold())
+    return name
+
+
+def output_names(photos):
+    used = set()
+    return {pid: _unique_filename(path, used) for pid, path in photos.items()}
 
 
 def _person_folders(staged, flagged):
     people = {i: name for item in flagged.values() for i, name in item.people.items()}
-    used = {"takedown-report.csv", "takedown-filenames.txt"}
+    used = {"takedown-report.csv", "takedown-filenames.txt", "annotated"}
     folders = {}
     for number, label in sorted(people.items()):
         base = safe_folder_name(label)
@@ -410,15 +515,26 @@ def _report(directory, flagged, names, batch, folders=None):
             writer.writerow(row + ([item.labels] if batch else []))
 
 
-def export_photos(staged, photos, flagged, clean, link_mode, *, batch):
+def export_photos(staged, photos, flagged, clean, link_mode, *, batch, annotate=False):
     names = output_names(photos)
     folders = _person_folders(staged, flagged) if batch and not clean else None
+    annotated_dir = staged / "annotated" if annotate and not clean else None
+    used_annotated = set()
+    if annotated_dir is not None:
+        annotated_dir.mkdir()
     for key, path in photos.items():
         if folders:
             for person in flagged[key].people:
                 _zero_copy_link(path, staged / folders[person] / names[key], mode=link_mode)
         else:
             _zero_copy_link(path, staged / names[key], mode=link_mode)
+        if annotated_dir is not None:
+            out_name = _unique_filename(Path(names[key]).with_suffix(".jpg"), used_annotated)
+            annotations = [
+                (match.get("face_bbox"), label if batch else "", match["similarity"])
+                for label, match in flagged[key].match_labels
+            ]
+            _render_annotated_preview(path, annotated_dir / out_name, annotations)
     listing = "takedown-removed.txt" if clean else "takedown-filenames.txt"
     with (staged / listing).open("x", encoding="utf-8") as out:
         for item in flagged.values():
@@ -428,95 +544,211 @@ def export_photos(staged, photos, flagged, clean, link_mode, *, batch):
         _report(staged, flagged, names, batch, folders)
 
 
-def _move_files(moves, *, cleanup=()):
-    """Undo completed moves in reverse order if moving or finalizing fails."""
+@dataclass
+class ActionPlan:
+    run_id: str | None
+    flagged: dict
+    photos: dict
+    revision: str
+
+
+def action_plan(sessions, mode, *, batch):
+    if not sessions or any(s["status"] != "complete" for s in sessions):
+        raise HTTPException(400, "Complete every selected scan first.")
+    active = [s for s in sessions if any(m["decision"] == "flagged" for m in s["matches"])]
+    clean = mode == "export_clean_album"
+    if not active:
+        if batch or not clean:
+            raise HTTPException(400, "Flag at least one photo.")
+        active = sessions
+    run_ids = {s["run_id"] for s in active}
+    run_id = next(iter(run_ids)) if len(run_ids) == 1 else None
+    if mode == "exclude_from_run" and not run_id:
+        raise HTTPException(400, "All flagged sessions must use the same run.")
+    if clean and not run_id:
+        if run_ids != {None} or len({Path(s["album_dir"]).resolve() for s in active}) != 1:
+            raise HTTPException(400, "All flagged sessions must use the same album or run.")
+    flagged = flagged_photos(sessions)
+    photos = clean_photos(active, flagged) if clean else {key: item.path for key, item in flagged.items()}
+    identity = [(str(path), digest) for path, digest in sorted(photos)]
+    flags = [(str(path), digest, [m["photo_id"] for m in item.matches])
+             for (path, digest), item in sorted(flagged.items())]
+    revision = hashlib.sha256(json.dumps([mode, run_id, identity, flags]).encode()).hexdigest()
+    return ActionPlan(run_id, flagged, photos, revision)
+
+
+def publish_exclusive(src, dest):
+    """Publish a staged file or directory without replacing even an empty destination."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        result = libc.renamex_np(os.fsencode(src), os.fsencode(dest), 4)  # RENAME_EXCL
+    elif sys.platform.startswith("linux"):
+        result = libc.renameat2(-100, os.fsencode(src), -100, os.fsencode(dest), 1)  # RENAME_NOREPLACE
+    else:
+        raise OSError("Exclusive rename unavailable")
+    if result:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), dest)
+
+
+def _sync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _copy_exclusive(src, dest, sha):
+    # Cross-volume copies stay private and incomplete files never occupy a final path.
+    tmp = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
+    path = Path(tmp.name)
+    try:
+        with tmp, src.open("rb") as original:
+            shutil.copyfileobj(original, tmp)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        if photo_digest(path) != sha:
+            raise OSError("Copy verification failed.")
+        shutil.copystat(src, path)
+        publish_exclusive(path, dest)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def _move_exclusive(src, dest, sha):
+    if dest.parent.resolve(strict=True) != dest.parent or photo_digest(src) != sha:
+        raise OSError("Photo changed during the move.")
+    try:
+        os.link(src, dest, follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno not in (errno.EXDEV, errno.ENOTSUP, errno.EPERM):
+            raise
+        _copy_exclusive(src, dest, sha)
+    _sync_directory(dest.parent)
+    if photo_digest(dest) != sha or photo_digest(src) != sha:
+        raise OSError("Photo changed during the move.")
+    src.unlink()
+    _sync_directory(src.parent)
+
+
+def _move_files(moves):
     moved = []
     try:
-        for src, dest in moves:
-            if (src.is_symlink() or not src.is_file() or src.resolve(strict=True) != src
-                    or os.path.lexists(dest)):
-                raise OSError(f"Unsafe move for {src.name}")
-            shutil.move(src, dest)
-            moved.append((src, dest))
-        for path in cleanup:
-            path.unlink()
+        for src, dest, sha in moves:
+            _move_exclusive(src, dest, sha)
+            moved.append((src, dest, sha))
     except OSError:
-        for src, dest in reversed(moved):
-            if os.path.lexists(src):
-                raise OSError(f"Cannot roll back {dest}. An entry now exists at {src}.")
-            shutil.move(dest, src)
+        for src, dest, sha in reversed(moved):
+            _move_exclusive(dest, src, sha)
         raise
 
 
-def quarantine(target, photos, write_json, *, report=None):
-    names = output_names(photos)
-    moves = [(path, target / names[key]) for key, path in photos.items()]
-    target.mkdir(mode=0o700)
-    # Record the entire plan before touching any original, even if the process is interrupted.
-    restore = target / "restore-map.json"
+def _journal_path(runs, target):
+    base = runs / ".takedown"
+    folder = base / "journals"
+    if any(path.is_symlink() for path in (runs, base, folder)):
+        raise ValueError("Invalid journal storage.")
+    folder.mkdir(mode=0o700, exist_ok=True)
+    return folder / (hashlib.sha256(os.fsencode(target)).hexdigest() + ".json")
+
+
+def _write_journal(path, entries):
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
     try:
-        write_json(restore, [dict(original_path=str(src), quarantined_path=str(dest)) for src, dest in moves])
+        with tmp:
+            tmp.write(json.dumps(entries).encode())
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        publish_exclusive(tmp.name, path)
+        _sync_directory(path.parent)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def _public_map(entries):
+    return [dict(original_path=e["original_path"], quarantined_path=e["quarantined_path"]) for e in entries]
+
+
+def quarantine(runs, target, photos, *, report=None):
+    names = output_names(photos)
+    moves = [(src, target / names[key], key[1]) for key, src in photos.items()]
+    entries = [dict(original_path=str(src), quarantined_path=str(dest), sha256=sha)
+               for src, dest, sha in moves]
+    journal = _journal_path(runs, target)
+    target.mkdir(mode=0o700)
+    restore = target / "restore-map.json"
+    recorded = False
+    try:
+        _write_journal(journal, entries)
+        recorded = True
+        manager._write_json(restore, _public_map(entries))
         if report:
             _report(target, report, names, batch=True)
+        _sync_directory(target)
         _move_files(moves)
     except OSError:
-        # Keep the recovery files if any photo is still in quarantine.
-        if not any(os.path.lexists(dest) for _, dest in moves):
-            (target / "takedown-report.csv").unlink(missing_ok=True)
-            restore.unlink(missing_ok=True)
+        if not any(os.path.lexists(dest) for _, dest, _ in moves):
+            if recorded:
+                (target / "takedown-report.csv").unlink(missing_ok=True)
+                restore.unlink(missing_ok=True)
+                journal.unlink()
             target.rmdir()
         raise
 
 
-def _restore_plan(target, restore):
-    if restore.is_symlink() or not restore.is_file():
-        raise ValueError("Missing or invalid restore-map.json.")
-    entries = json.loads(restore.read_text(encoding="utf-8"))
-    if not isinstance(entries, list) or not entries:
-        raise ValueError("Expected a non-empty restore map.")
-    moves, conflicts = [], []
-    sources, destinations = set(), set()
-    metadata = {restore, target / "takedown-report.csv"}
+def _restore_plan(target, journal):
+    if journal.is_symlink() or not journal.is_file():
+        raise ValueError("This quarantine has no local journal.")
+    entries = json.loads(journal.read_text())
+    restore = target / "restore-map.json"
+    if (not entries or restore.is_symlink() or not restore.is_file()
+            or json.loads(restore.read_text()) != _public_map(entries)):
+        raise ValueError("The restore map does not match the local journal.")
+    moves, duplicates = [], []
     for entry in entries:
-        if not isinstance(entry, dict) or not all(isinstance(entry.get(key), str) and entry[key].strip()
-                                                  and "\0" not in entry[key]
-                                                  for key in ("quarantined_path", "original_path")):
-            raise ValueError("Invalid restore-map entry.")
-        src, dest = Path(entry["quarantined_path"]), Path(entry["original_path"])
-        if not src.is_absolute() or src.is_symlink() or not src.is_file():
-            raise ValueError(f"Invalid quarantined file {src.name}.")
-        src = src.resolve(strict=True)
-        if not src.is_relative_to(target) or src in metadata:
-            raise ValueError(f"Invalid quarantined path for {src.name}.")
-        if not dest.is_absolute() or not dest.name or not dest.parent.is_dir() or dest.parent.is_symlink():
-            raise ValueError(f"Missing or invalid original folder for {dest.name}.")
-        dest = dest.parent.resolve(strict=True) / dest.name
-        if dest in metadata:
-            raise ValueError("Cannot restore a photo over quarantine metadata.")
-        if src in sources or dest in destinations:
-            raise ValueError("Duplicate path in restore map.")
-        sources.add(src)
-        destinations.add(dest)
-        if os.path.lexists(dest):
-            conflicts.append(dest.name)
-        moves.append((src, dest))
-    if conflicts:
-        raise HTTPException(409, "Original files already exist: " + ", ".join(conflicts))
-    return moves
+        src = Path(entry["quarantined_path"])
+        dest = Path(entry["original_path"])
+        sha = entry["sha256"]
+        if (src.parent != target or dest.parent.resolve(strict=True) != dest.parent
+                or not dest.parent.is_dir() or src.is_symlink() or dest.is_symlink()):
+            raise ValueError("Invalid journal paths.")
+        if src.exists() and photo_digest(src) != sha:
+            raise ValueError("Quarantined photo changed.")
+        if dest.exists():
+            if not dest.is_file() or photo_digest(dest) != sha:
+                raise HTTPException(409, f"Original file already exists: {dest.name}")
+            # Interrupted before moving, after restoration, or between link and unlink.
+            if src.exists():
+                duplicates.append((src, dest, sha))
+        elif src.is_file():
+            moves.append((src, dest, sha))
+        else:
+            raise ValueError("Both copies of a journaled photo are missing.")
+    return moves, duplicates
 
 
-def restore_quarantine(directory):
+def restore_quarantine(runs, directory):
     if not directory.strip():
         raise ValueError("Choose a quarantine directory.")
     target = Path(directory).expanduser()
     if target.is_symlink() or not target.is_dir():
         raise ValueError("Invalid quarantine directory.")
     target = target.resolve(strict=True)
-    restore = target / "restore-map.json"
+    journal = _journal_path(runs, target)
+    moves, duplicates = _restore_plan(target, journal)
+    _move_files(moves)
+    for src, dest, sha in duplicates:
+        if photo_digest(src) != sha or photo_digest(dest) != sha:
+            raise OSError("Photo changed during recovery.")
+        src.unlink()
     report = target / "takedown-report.csv"
-    moves = _restore_plan(target, restore)
-    cleanup = [report, restore] if report.is_file() and not report.is_symlink() else [restore]
-    _move_files(moves, cleanup=cleanup)
+    if report.is_file() and not report.is_symlink():
+        report.unlink()
+    (target / "restore-map.json").unlink()
+    journal.unlink()
     if not any(target.iterdir()):
         target.rmdir()
     return target, len(moves)

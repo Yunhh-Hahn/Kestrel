@@ -2,12 +2,13 @@ import {
   memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties,
 } from 'react';
 import { Check, CircleAlert, Images, Info, Layers, X } from 'lucide-react';
-import { ApiError, getManifest, saveBatchOverrides, saveOverride } from '../api';
+import { ApiError, getManifest, saveTransaction, saveOverride } from '../api';
 import { ExportDialog } from '../components/ExportDialog';
 import { LoupeDialog } from '../components/LoupeDialog';
+import { errorMessage, formatPhotoCount } from '../format';
 import { useTriageKeyboard, type TriageActions } from '../hooks/useTriageKeyboard';
 import type {
-  ManifestResponse, PhotoItem, ReviewStudioProps, TriageDecision, TriageOverride,
+  ManifestResponse, PhotoItem, TriageDecision, TriageOverride,
 } from '../types';
 import '../styles/review.css';
 
@@ -90,27 +91,30 @@ function countPhotosByFolder(items: PhotoItem[]) {
 
 function filterPhotos(items: PhotoItem[], tier: Tier, folder: string | null, grouped: boolean) {
   const stacks = new Map<string, PhotoItem[]>();
-  const matches: PhotoItem[] = [];
+  const eligible = items.filter(photo => tierOf(photo) === tier);
+  const visible = (photo: PhotoItem) => folder === null || foldersOf(photo).includes(folder);
+  if (!grouped) {
+    const matches = eligible.filter(visible);
+    return { stacks, matches, tiles: matches };
+  }
+  for (const photo of eligible) {
+    if (!photo.review_stack_id) continue;
+    const stack = stacks.get(photo.review_stack_id);
+    if (stack) stack.push(photo);
+    else stacks.set(photo.review_stack_id, [photo]);
+  }
 
-  for (const photo of items) {
-    if (folder !== null && !foldersOf(photo).includes(folder)) continue;
-    if (tier !== tierOf(photo)) continue;
-    matches.push(photo);
-    if (grouped && photo.review_stack_id) {
-      const stack = stacks.get(photo.review_stack_id);
-      if (stack) stack.push(photo);
-      else stacks.set(photo.review_stack_id, [photo]);
+  // The vendor chooses the visible representative, never the scope of the edit.
+  const representatives = new Map<string, PhotoItem>();
+  for (const [id, stack] of stacks) {
+    const candidates = stack.filter(visible);
+    if (candidates.length) {
+      representatives.set(id, candidates.find(frame => frame.review_stack_representative) ?? candidates[0]);
     }
   }
-
-  // Pick a replacement when the original representative no longer matches.
-  const representatives = new Set<PhotoItem>();
-  for (const stack of stacks.values()) {
-    representatives.add(stack.find(frame => frame.review_stack_representative) ?? stack[0]);
-  }
-  const tiles = grouped
-    ? matches.filter(photo => !photo.review_stack_id || representatives.has(photo))
-    : matches;
+  const matches = eligible.filter(photo => photo.review_stack_id
+    ? representatives.has(photo.review_stack_id) : visible(photo));
+  const tiles = matches.filter(photo => !photo.review_stack_id || representatives.get(photo.review_stack_id) === photo);
   return { stacks, matches, tiles };
 }
 
@@ -169,23 +173,25 @@ function useReviewPhotos(manifest: ManifestResponse) {
     if (photos.some(photo => pending.has(photo.id))) return;
     const before = new Map(photos.map(photo => [photo.id, photo]));
     const ids = [...before.keys()];
-    const request = {
-      decision,
-      folder: folder ?? photos[0].override?.folder ?? null,
-      note: photos[0].override?.note ?? null,
-    };
-    const optimistic = { ...request, updated_at: new Date().toISOString() };
+    const patches = photos.map(photo => ({
+      photo_id: photo.id, decision,
+      folder: folder ?? photo.override?.folder ?? null,
+      note: photo.override?.note ?? null,
+    }));
+    const updated_at = new Date().toISOString();
+    const optimistic = new Map(patches.map(patch => [patch.photo_id, { ...patch, updated_at }]));
     setPending(previous => new Set([...previous, ...ids]));
-    setItems(previous => previous.map(photo =>
-      before.has(photo.id) ? withOverride(photo, optimistic) : photo));
+    setItems(previous => previous.map(photo => {
+      const edit = optimistic.get(photo.id);
+      return edit ? withOverride(photo, edit) : photo;
+    }));
     try {
-      if (batch) {
-        await saveBatchOverrides(manifest.run_id, { photo_ids: ids, ...request });
-      } else {
-        const { override } = await saveOverride(manifest.run_id, photos[0].id, request);
-        setItems(previous => previous.map(photo =>
-          before.has(photo.id) ? withOverride(photo, override) : photo));
-      }
+      const overrides = batch
+        ? (await saveTransaction(manifest.run_id, patches)).overrides
+        : { [ids[0]]: (await saveOverride(manifest.run_id, ids[0], patches[0])).override };
+      if (ids.some(id => !Object.hasOwn(overrides, id))) throw new Error('Incomplete transaction response.');
+      setItems(previous => previous.map(photo =>
+        before.has(photo.id) ? withOverride(photo, overrides[photo.id]) : photo));
     } catch (reason) {
       const subject = photos.length > 1 ? photos.length + ' burst frames' : photos[0].filename;
       if (!(reason instanceof ApiError && reason.status >= 400 && reason.status < 600)) {
@@ -202,25 +208,18 @@ function useReviewPhotos(manifest: ManifestResponse) {
   }, [save]);
 
   function saveStack(frames: PhotoItem[], decision: TriageDecision, folder?: string) {
-    if (folder !== undefined) {
-      void save(frames, decision, true, folder);
-      return;
-    }
-    // The batch API accepts only one folder and note. Preserve per-frame corrections.
-    const groups = new Map<string, PhotoItem[]>();
-    for (const frame of frames) {
-      const key = JSON.stringify([frame.override?.folder, frame.override?.note]);
-      const group = groups.get(key);
-      if (group) group.push(frame);
-      else groups.set(key, [frame]);
-    }
-    for (const group of groups.values()) void save(group, decision, true);
+    void save(frames, decision, true, folder);
   }
 
   return {
     items, pending, savePhoto, saveStack, error, clearError: () => setError(''),
     unverifiedCount: unverified.length, retryReconciliation,
   };
+}
+
+interface ReviewStudioProps {
+  runId: string | null;
+  onJumpToSetup: () => void;
 }
 
 export function ReviewStudio({ runId, onJumpToSetup }: ReviewStudioProps) {
@@ -247,7 +246,7 @@ function RunReview({ runId }: { runId: string }) {
     getManifest(runId).then(data => {
       if (current) setManifest(data);
     }).catch(reason => {
-      if (current) setError(reason instanceof Error ? reason.message : 'Try again in a moment.');
+      if (current) setError(errorMessage(reason, 'Try again in a moment.'));
     });
     return () => { current = false; };
   }, [runId, attempt]);
@@ -280,7 +279,6 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
     items, pending, savePhoto, saveStack, error, clearError, unverifiedCount, retryReconciliation,
   } = useReviewPhotos(manifest);
   const folderCounts = useMemo(() => countPhotosByFolder(items), [items]);
-  const runCounts = folderCounts.get(null) ?? emptyCounts;
   const { names, vendors } = useMemo(() => {
     const roster = new Set([...manifest.sponsors, ...manifest.items.flatMap(foldersOf)]);
     for (const name of folderCounts.keys()) {
@@ -290,8 +288,8 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
       name, counts: folderCounts.get(name) ?? emptyCounts,
     }));
     // Shared merchandise is always assignable, even before a run contains any.
-    roster.add('Every sponsor');
-    return { names: [...roster].sort(byName.compare), vendors };
+    const assignable = new Set([...manifest.sponsors, 'Every sponsor']);
+    return { names: [...assignable].sort(byName.compare), vendors };
   }, [manifest, folderCounts]);
 
   // Pick the starting queue once. Finishing a queue should never start editing a new vendor.
@@ -427,6 +425,7 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
   }
 
   const busy = !!active && pending.has(active.id);
+  const stackBusy = busy || frames.some(frame => pending.has(frame.id));
   const notice = unverifiedCount > 0 ? (
     <div className="review-alert" role="alert">
       <CircleAlert size={17} aria-hidden="true" />
@@ -452,19 +451,22 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
     </button>
   );
   const vendorPicker = active && (
-    <VendorPicker names={names} folders={foldersOf(active)} busy={busy} onAssign={assign} />
+    <VendorPicker names={names} folders={foldersOf(active)} count={frames.length || 1} busy={stackBusy} onAssign={assign} />
   );
   const strip = frames.length > 1 && (
     <BurstStrip frames={frames} active={active} onSelect={select} />
   );
   const drawer = infoOpen && active && (
     <InfoDrawer photo={active} busy={busy} vendorPicker={vendorPicker} strip={strip}
-      stackBusy={frames.some(frame => pending.has(frame.id))}
+      stackBusy={stackBusy}
       onClose={toggleInfo} onTriage={actions.onTriage}
       onBatch={decision => saveStack(frames, decision)} />
   );
   const otherTier = tierKeys.find(key => key !== tier && tierCounts[key] > 0);
   const heading = folder ?? 'All vendors';
+  const preview = modal?.kind === 'loupe' && !infoOpen ? active : null;
+  const warning = preview && productWarning(preview);
+  const alsoCheck = preview && !warning ? alsoCheckItems(preview) : [];
 
   return (
     <div className="review-studio">
@@ -477,7 +479,7 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
             <div className="review-sheet-title">
               <h1 className="review-truncate" title={heading}>{heading}</h1>
               <span role="status">
-                {matches.length} {matches.length === 1 ? 'photo' : 'photos'}
+                {formatPhotoCount(matches.length)}
                 {hiddenCount > 0 && (
                   <> ({hiddenCount} burst {hiddenCount === 1 ? 'duplicate' : 'duplicates'} tucked)</>
                 )}
@@ -551,16 +553,16 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
           infoButton={infoButton} strip={strip}
           notice={<>
             {notice}
-            {!infoOpen && productWarning(active) && (
+            {warning && (
               <div className="review-alert review-product-warning" role="status">
                 <CircleAlert size={17} aria-hidden="true" />
-                <span>{productWarning(active)}</span>
+                <span>{warning}</span>
               </div>
             )}
-            {!infoOpen && !productWarning(active) && alsoCheckItems(active).length > 0 && (
+            {alsoCheck.length > 0 && (
               <div className="review-alert review-also-check" role="status">
                 <Info size={17} aria-hidden="true" />
-                <span>Also check: {alsoCheckItems(active).map(item => `${item.sponsor} (z=${item.z.toFixed(1)})`).join(', ')}</span>
+                <span>Also check: {alsoCheck.map(item => `${item.sponsor} (z=${item.z.toFixed(1)})`).join(', ')}</span>
               </div>
             )}
           </>}
@@ -569,8 +571,7 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
         </LoupeDialog>
       )}
       {modal?.kind === 'export' && (
-        <ExportDialog runId={manifest.run_id} readyCount={runCounts.ready}
-          reviewCount={runCounts.needs_review} onDismiss={dismiss} />
+        <ExportDialog runId={manifest.run_id} onDismiss={dismiss} />
       )}
     </div>
   );
@@ -777,19 +778,21 @@ function BurstStrip({ frames, active, onSelect }: {
   );
 }
 
-function VendorPicker({ names, folders, busy, onAssign }: {
+function VendorPicker({ names, folders, count, busy, onAssign }: {
+  count: number;
   names: string[];
   folders: string[];
   busy: boolean;
   onAssign: (name: string) => void;
 }) {
   const id = useId();
+  const assigned = folders.length === 1 && names.includes(folders[0]) && count === 1;
   return (
     <div className="review-field review-vendor-picker">
-      <label htmlFor={id}>Vendor</label>
-      <select id={id} value={folders.length > 1 ? '' : folders[0]} disabled={busy}
+      <label htmlFor={id}>Vendor{count > 1 && ' · all ' + count + ' frames'}</label>
+      <select id={id} value={assigned ? folders[0] : ''} disabled={busy}
         onChange={event => onAssign(event.target.value)}>
-        {folders.length > 1 && <option value="" disabled>{folders.join(' + ')}</option>}
+        {!assigned && <option value="" disabled>{folders.join(' + ')}</option>}
         {names.map(name => <option key={name} value={name}>{name}</option>)}
       </select>
     </div>
@@ -810,6 +813,8 @@ interface InfoDrawerProps {
 function InfoDrawer({ photo, busy, stackBusy, vendorPicker, strip, onClose, onTriage, onBatch }: InfoDrawerProps) {
   const drawer = useRef<HTMLElement>(null);
   const warning = productWarning(photo);
+  const alsoCheck = alsoCheckItems(photo);
+  const folders = foldersOf(photo);
   useLayoutEffect(() => {
     drawer.current?.focus({ preventScroll: true });
   }, []);
@@ -841,11 +846,11 @@ function InfoDrawer({ photo, busy, stackBusy, vendorPicker, strip, onClose, onTr
             <p>{warning} Verify the sponsor before keeping this photo.</p>
           </section>
         )}
-        {alsoCheckItems(photo).length > 0 && (
+        {alsoCheck.length > 0 && (
           <section className="review-also-check" role="status">
             <h3><Info size={16} aria-hidden="true" /> Also check</h3>
             <div className="review-also-check-chips">
-              {alsoCheckItems(photo).map(item => (
+              {alsoCheck.map(item => (
                 <span key={item.sponsor} className="review-also-check-chip">
                   {item.sponsor} · z = {item.z.toFixed(2)}{item.cos != null ? ` · cos ${item.cos.toFixed(2)}` : ''}
                 </span>
@@ -858,18 +863,20 @@ function InfoDrawer({ photo, busy, stackBusy, vendorPicker, strip, onClose, onTr
           <h3>Why it matched</h3>
           <p>{photo.evidence?.trim() || 'No match explanation was recorded for this photo.'}</p>
         </section>
+        {photo.product_match_z != null && (
+          <p>Product match z = {photo.product_match_z.toFixed(2)}
+            {photo.meta_source === 'recheck_review' && ' · deferred recheck'}</p>
+        )}
         {vendorPicker}
-        {foldersOf(photo).length > 1 && (
+        {folders.length > 1 && (
           <section>
             <h3>Assigned vendors</h3>
             <p>Keep includes this photo in each listed folder on export. Select one vendor above to narrow it.</p>
-            {foldersOf(photo).map(name => {
+            {folders.map(name => {
               const score = photo.primary_scores?.[name];
               return (
                 <div key={name}>
                   {name}{score != null && ' · routing score ' + score.toFixed(4)}
-                  {name === photo.folder && photo.product_match_z != null &&
-                    ' · product match z = ' + photo.product_match_z.toFixed(2)}
                 </div>
               );
             })}

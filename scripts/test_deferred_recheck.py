@@ -12,6 +12,7 @@ import deferred_recheck as recheck
 import rep_face_rescue
 import stage2_sponsor_attribution as stage2
 import stage3_meta_fusion as meta
+import stage3_unified_router as router
 
 
 class DeferredRecheckTests(unittest.TestCase):
@@ -35,7 +36,7 @@ class DeferredRecheckTests(unittest.TestCase):
             self.assertEqual(recheck.product_matches(*args, with_support=True)['candidate'][2], 0)
             np.savez(files['candidate'], features=[[.6, .8], [.6, .8], [0, 1], [.6, .8]])
             self.assertEqual(recheck.product_matches(*args, with_support=True)['candidate'][2], 2)
-            ctx['opt_out_sponsors'] = ['Acme']
+            ctx['opt_out_sponsors'] = ['ACME']
             self.assertEqual(recheck.product_matches(*args), {})
             ctx['opt_out_sponsors'] = []
             source.write_bytes(b'changed')
@@ -58,8 +59,27 @@ class DeferredRecheckTests(unittest.TestCase):
         self.assertEqual(scores(dict(a=record, b=record)), {'x': ('Acme', 1., 2)})
         other = dict(record, parsed=dict(parsed, primary_sponsors=['Other']))
         self.assertEqual(scores(dict(a=record, b=record, c=other)), {})
-        ctx['opt_out_sponsors'] = ['Acme']
+        ctx['opt_out_sponsors'] = ['ACME']
         self.assertEqual(scores(dict(a=record, b=record)), {})
+
+    def test_burst_copies_are_neither_distinct_anchors_nor_judged_negatives(self):
+        t = rep_face_rescue.default_face_thresholds('insightface_buffalo_l')
+        ctx = dict(sponsors=['Acme'])
+        faces = {i: np.array([[1., 0.]]) for i in 'abcxyzq'}
+        record = dict(parsed=dict(route='sponsor', confidence='high', primary_sponsors=['Acme']), raw='answer')
+        negative = dict(parsed=dict(route='none'), raw='answer')
+        copied = dict(parsed=dict(route='none'), burst_dedup_skipped=True)
+        raw = dict(a=record, b=record, c=record, x=negative, y=copied, z=copied)
+        packets = [dict(id=i, file=i) for i in raw]
+        def scores(vectors):
+            with patch('stage1_signal_fusion._load_global_vec', side_effect=vectors.__getitem__):
+                return recheck._repeat_matches(['q'], packets, raw, faces, t, ctx, stage2.apply_guardrails,
+                                               embeddings={i: i for i in vectors})
+        a, b = np.eye(2)
+        self.assertEqual(scores(dict(a=a, b=a, c=a)), {})
+        self.assertEqual(scores(dict(a=a, b=b, c=a)), {'q': ('Acme', 1., 2)})
+        raw.update(y=negative, z=negative)
+        self.assertEqual(scores(dict(a=a, b=b, c=a)), {})
 
     def test_regular_rep_matches_do_not_consume_recheck_budget(self):
         t = rep_face_rescue.default_face_thresholds('insightface_buffalo_l')
@@ -67,7 +87,7 @@ class DeferredRecheckTests(unittest.TestCase):
         parsed = dict(route='sponsor', primary_sponsors=['Acme'], tier='auto_attributed', confidence='high')
         scores = recheck._repeat_matches(
             ['x'], [{'id': i} for i in 'abc'], {i: dict(raw='judgment', parsed=parsed) for i in 'abc'},
-            faces, t, {}, lambda parsed, *_: parsed,
+            faces, t, {'sponsors': ['Acme']}, lambda parsed, *_: parsed,
         )
         self.assertEqual(scores, {})
 
@@ -84,62 +104,76 @@ class DeferredRecheckTests(unittest.TestCase):
         self.assertEqual(selected['c'], dict(product=('Acme', 7, 1)))
         self.assertEqual(counts, dict(budget=2, product=2, repeat=0))
 
-    def test_recheck_preserves_original_packet_and_only_restores_buffered_misses(self):
+    def test_balanced_rechecks_use_support_independently_of_buffer_and_block_later_passes(self):
         ctx = stage2.compact_context(dict(event='Test', sponsors=['Acme']))
         packets = [dict(id=str(i), file=str(i), stage1_rank=i, crop_source='none', evidence_crop=None,
                         safety_floor={'eligible': False}, ocr_lines=[], ocr_hits=[], product_hits=[],
-                        visual_top5=[]) for i in range(68)]
-        built = dict(shortlist_packets=packets, stage1_deferred=[], album_size=68,
-                     compact_context=ctx, embedding_by_id={})
+                        shared_hits=[], visual_top5=[]) for i in range(68)]
+        built = dict(shortlist_packets=packets, stage1_deferred=[], album_size=68, compact_context=ctx,
+                     embedding_by_id={}, make_packet=lambda i: packets[int(i)])
         with (
             tempfile.TemporaryDirectory() as folder,
             patch.object(stage2, 'build_stage1_packets', return_value=built),
             patch.object(stage2, 'detect_low_power_mode', return_value=False),
             patch.object(stage2, 'cache_key_for', side_effect=lambda p, *a, **kw: p['id']),
-            patch.object(recheck, 'product_matches', return_value={'42': ('Acme', 8., 2)}) as products,
+            patch.object(recheck, 'product_matches') as products,
+            patch('stage3_unified_router.score_verified_product_z') as score,
+            patch('stage3_unified_router._burst_proposals', return_value=[]) as propose,
             patch.object(rep_face_rescue, 'FaceEmbedder') as embedder,
             patch('builtins.print'),
         ):
             root = Path(folder)
             for p in packets:
                 (root / (p['id'] + '.json')).write_text(json.dumps(
-                    dict(id=p['id'], raw='judgment', parsed=dict(
-                        route='none', primary_sponsors=[], secondary_sponsors=[], evidence='No branding'))))
-            summary = stage2.run_stage2(root, root / 'out', root, cache_dir=root, cache_only=True,
-                                       prioritize_ready=True, recheck_deferred=True,
-                                       enable_rep_face_rescue=False, skip_photo_hash_verify=True)
+                    dict(id=p['id'], cache_key=p['id'], raw='judgment', parsed=dict(route='none',
+                         primary_sponsors=[], secondary_sponsors=[], confidence='high', evidence='No branding'))))
+            # Index 13 is in the 25% buffer but outside the protected 17%. Index 42 is in neither.
+            for pid in ('13', '42'):
+                for support in (2, 3):
+                    products.return_value = {pid: ('Acme', 8., support)}
+                    hit = dict(sponsor='Acme', z=7., cos=.8, crop=[], variant='Snack')
+                    score.return_value = ({pid: [hit], '55': [hit]}, dict(refs=8, cap_per_ref=10, seconds=.25))
+                    out = root / f'{pid}-{support}'
+                    summary = stage2.run_stage2(
+                        root, out, root, cache_dir=root, cache_only=True, prioritize_ready=True,
+                        ready_head_percent=17, sponsor_yield=True, recheck_deferred=True,
+                        review_bursts=True, product_z_review=True, skip_photo_hash_verify=True)
+                    manifest = stage2.read_json(out / 'attribution-manifest.json')
+                    self.assertEqual(summary['cache_hits'], 12)
+                    self.assertEqual(summary['deferred_recheck']['restored_to_review'], int(support == 3))
+                    self.assertNotIn(pid, propose.call_args.args[2])
+                    self.assertEqual(summary['product_z_review']['refs'], 8)
+                    self.assertEqual(summary['product_z_review']['scoring_seconds'], .25)
+                    self.assertEqual(summary['product_z_review']['added'], 1)
+                    self.assertEqual(summary['needs_review_unique_stacks'], len(manifest['needs_review']))
+                    review = {r['id']: r for r in manifest['needs_review']}
+                    self.assertEqual(review['55']['meta_source'], 'product_z_review')
+                    if support == 3:
+                        self.assertEqual(review[pid]['meta_source'], 'recheck_review')
+                        self.assertEqual(review[pid]['review_reason'], 'rank' if pid == '13' else 'recheck')
+                    else:
+                        self.assertIn(pid, [r['id'] for r in manifest['rejected']])
+                    self.assertFalse(packets[int(pid)]['product_hits'])
             embedder.assert_not_called()
-            self.assertEqual(summary['cache_hits'], 18)
-            self.assertEqual(summary['deferred_recheck']['selected'], 1)
-            self.assertEqual(summary['deferred_recheck']['restored_to_review'], 0)
-            self.assertEqual(summary['active_count'], 0)
-            self.assertEqual(summary['stage1_filtered_count'], 50)
-            self.assertFalse(packets[42]['product_hits'])
 
-            # A 17% head protects 11 of 68. Index 13 is outside the head but in the 25% Review buffer.
-            products.return_value = {'13': ('Acme', 8., 3)}
-            summary = stage2.run_stage2(root, root / 'buffered', root, cache_dir=root, cache_only=True,
-                                        prioritize_ready=True, ready_head_percent=17, sponsor_yield=True,
-                                        recheck_deferred=True, enable_rep_face_rescue=False, skip_photo_hash_verify=True)
-            manifest = stage2.read_json(root / 'buffered/attribution-manifest.json')
-            self.assertEqual(summary['cache_hits'], 12)
-            self.assertEqual(summary['deferred_recheck']['restored_to_review'], 1)
-            self.assertEqual(summary['needs_review_unique_stacks'], 6)
-            self.assertEqual(summary['needs_review_count'], 6)
-            self.assertEqual(manifest['folder_counts']['needs_review'], {'Company unresolved': 5, 'Acme': 1})
-            self.assertEqual({r['id'] for r in manifest['needs_review']}, {str(i) for i in range(11, 17)})
-            self.assertEqual([r['id'] for r in manifest['needs_review'] if r.get('review_evidence')], ['13'])
-            self.assertEqual(len(manifest['rejected']), 62)
-
-            # Two supporting crops still buy the recheck but cannot undo a model miss.
-            products.return_value = {'13': ('Acme', 8., 2)}
-            summary = stage2.run_stage2(root, root / 'thin', root, cache_dir=root, cache_only=True,
-                                        prioritize_ready=True, ready_head_percent=17, sponsor_yield=True,
-                                        recheck_deferred=True, enable_rep_face_rescue=False, skip_photo_hash_verify=True)
-            self.assertEqual(summary['cache_hits'], 12)
-            self.assertEqual(summary['deferred_recheck']['selected'], 1)
-            self.assertEqual(summary['deferred_recheck']['restored_to_review'], 0)
-            self.assertEqual(summary['needs_review_count'], 5)
+    def test_product_review_finalizes_once_when_bursts_are_disabled(self):
+        pkt = dict(id='x', file='unused', stage1_rank=1, route='stage1_filtered')
+        built = dict(shortlist_packets=[], stage1_deferred=[pkt], album_size=1,
+                     compact_context={'sponsors': ['Acme']}, embedding_by_id={}, make_packet=lambda _: pkt)
+        hit = dict(sponsor='Acme', z=6., cos=.8, crop=[])
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.object(stage2, 'build_stage1_packets', return_value=built),
+              patch.object(stage2, 'detect_low_power_mode', return_value=False), patch('builtins.print'),
+              patch.object(router, 'score_verified_product_z', return_value=({'x': [hit]}, dict(refs=5))),
+              patch.object(router, '_assign_review_burst_stacks', wraps=router._assign_review_burst_stacks) as stacks):
+            root = Path(folder)
+            stats = stage2.run_stage2(root, root / 'out', root, cache_only=True, review_bursts=False,
+                                      auto_rescue_fraction=.03)
+            manifest = stage2.read_json(root / 'out/attribution-manifest.json')
+            stacks.assert_called_once()
+            self.assertEqual(manifest['folder_counts']['needs_review'], {'Acme': 1})
+            for result in (manifest, stats, stats['stage3_report']):
+                self.assertEqual(result['needs_review_unique_stacks'], 1)
 
     def test_face_assisted_ready_is_not_a_product_anchor(self):
         packets = [dict(id=i, file=i, stage1_rank=j, crop_source='none') for j, i in enumerate('ab')]

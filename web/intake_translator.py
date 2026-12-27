@@ -4,6 +4,8 @@ import csv
 import hashlib
 from io import BytesIO
 import json
+import os
+import tempfile
 from pathlib import Path
 import re
 import sys
@@ -13,6 +15,7 @@ import cairosvg
 from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict
 
+from scripts import presets
 from scripts.stage2_sponsor_attribution import detect_low_power_mode
 
 
@@ -35,7 +38,13 @@ _PRODUCT = re.compile(
     r"pizza|noodle|bull|drink|gaming|steelseries|indomie|domino|\bt1\b|merch|caf[eé]|ice cream|"
     r"coffee|burger|energy|snack|food|hardware|keyboard|headset|\b(?:amd|huion)\b", re.I,
 )
-PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".heic"}
+MAX_PIXELS = 120_000_000
+MAX_REFERENCE_EDGE = 4096
+
+
+def check_dimensions(image):
+    if image.width * image.height > MAX_PIXELS or max(image.size) > 24576:
+        raise ValueError("Reference image exceeds the decoded image limit.")
 
 
 def _name_and_alias(cell):
@@ -112,18 +121,30 @@ def process_logo_upload(file_bytes: bytes, filename: str, dest_dir: Path, kind: 
     """Normalize an upload below a draft. Preserve the source hash for album exclusion."""
     filename = Path(filename.replace("\\", "/")).name
     suffix = Path(filename).suffix.lower()
-    if kind not in {"logo", "product", "booth", "headshot"} or suffix not in {".png", ".jpg", ".jpeg", ".webp", ".svg"}:
-        raise ValueError("Use a PNG, JPEG, WebP or SVG logo, product, booth or headshot reference.")
+    if kind not in {"logo", "product", "booth", "headshot"} or suffix not in {".png", ".jpg", ".jpeg", ".webp", ".svg", ".heic", ".heif"}:
+        raise ValueError("Use a PNG, JPEG, WebP, HEIC or SVG logo, product, booth or headshot reference.")
     try:
-        data = _rasterize(file_bytes) if suffix == ".svg" else file_bytes
-        with Image.open(BytesIO(data), formats=["PNG", "JPEG", "WEBP"]) as image:
-            rgba = ImageOps.exif_transpose(image).convert("RGBA")
-            if rgba.getbbox() is None:
-                raise ValueError("Fully transparent image.")
-            buf = BytesIO()
-            rgba.save(buf, format="PNG")
+        if suffix in {".heic", ".heif"}:
+            from scripts.image_decode import open_rgb
+            with tempfile.NamedTemporaryFile(suffix=suffix) as raw_tmp:
+                raw_tmp.write(file_bytes)
+                raw_tmp.flush()
+                with open_rgb(raw_tmp.name) as image:
+                    check_dimensions(image)
+                    rgba = image.convert("RGBA")
+        else:
+            data = _rasterize(file_bytes) if suffix == ".svg" else file_bytes
+            with Image.open(BytesIO(data), formats=["PNG", "JPEG", "WEBP"]) as image:
+                check_dimensions(image)
+                rgba = ImageOps.exif_transpose(image).convert("RGBA")
+        if max(rgba.size) > MAX_REFERENCE_EDGE:
+            rgba.thumbnail((MAX_REFERENCE_EDGE, MAX_REFERENCE_EDGE), Image.Resampling.LANCZOS)
+        if rgba.getbbox() is None:
+            raise ValueError("Fully transparent image.")
+        buf = BytesIO()
+        rgba.save(buf, format="PNG")
     except Exception as exc:
-        raise ValueError(f"Invalid image ({exc})") from exc
+        raise ValueError("Invalid or oversized image. Use at most 120 megapixels and 24,576 pixels per edge.") from exc
 
     name = infer_sponsor_from_filename(filename)
     source_hash = hashlib.sha256(file_bytes).hexdigest()
@@ -135,12 +156,20 @@ def process_logo_upload(file_bytes: bytes, filename: str, dest_dir: Path, kind: 
     if assets.is_symlink():
         raise ValueError("Invalid assets directory.")
     path = assets / f"{slug(name)}-{source_hash}.png"
+    out = tempfile.NamedTemporaryFile(dir=assets, delete=False)
     try:
-        with path.open("xb") as out:
+        with out:
+            os.fchmod(out.fileno(), 0o600)
             out.write(png)
-    except FileExistsError:
-        if path.is_symlink() or path.read_bytes() != png:
-            raise ValueError("Existing asset differs from the upload.")
+            out.flush()
+            os.fsync(out.fileno())
+        try:
+            os.link(out.name, path)
+        except FileExistsError:
+            if path.is_symlink() or not path.is_file() or path.read_bytes() != png:
+                raise ValueError("Existing asset differs from the upload.")
+    finally:
+        Path(out.name).unlink(missing_ok=True)
     return {"name": name, "kind": kind, "file": str(path), "sha256": digest,
             "original_filename": filename, "preview_url": f"/api/intake/logo/{draft.name}/{path.name}"}
 
@@ -175,7 +204,7 @@ def build_context_json(draft: dict) -> dict:
 
 
 def lint_intake(album_dir: str | Path, context: dict, references: list[dict],
-                preset: str = "balanced", qwen9b_available: bool = False) -> dict:
+                preset: str = presets.DEFAULT_PRESET_ID) -> dict:
     issues = []
 
     def report(severity, code, message, suggestion=None):
@@ -187,7 +216,7 @@ def lint_intake(album_dir: str | Path, context: dict, references: list[dict],
         if not str(album_dir).strip() or not album.is_dir():
             report("error", "album_missing", "Select an existing album directory.")
         else:
-            count = sum(p.suffix.lower() in PHOTO_SUFFIXES and p.is_file() for p in album.rglob("*"))
+            count = sum(p.suffix.lower() in presets.SUPPORTED_PHOTO_SUFFIXES and p.is_file() for p in album.rglob("*"))
             if not count:
                 report("error", "album_empty", "The album contains no supported photos.")
     except (ValueError, RuntimeError, OSError):
@@ -233,13 +262,22 @@ def lint_intake(album_dir: str | Path, context: dict, references: list[dict],
     for alias, owner in context.get("name_equivalents", {}).items():
         if alias.casefold() in covered:
             covered.add(owner.casefold())
+    faces = {r["name"].strip().casefold() for r in headshots}
+    faces.update(owner.casefold() for alias, owner in context.get("name_equivalents", {}).items()
+                 if alias.casefold() in faces)
+    headshot_only = faces - covered
+    face_only = [n for n in names if n.casefold() in headshot_only]
+    if face_only:
+        report("info", "headshot_only", "Only headshots uploaded for " + ", ".join(face_only),
+               "Add a logo, booth or product for visual brand matching.")
+    covered.update(faces)
     missing = [n for n in names if n.casefold() not in covered]
     if missing:
         report("info", "missing_logos", "No reference uploaded for " + ", ".join(missing),
                "Covered by OCR, VLM context, and e-means rescue only.")
     low_power = bool(detect_low_power_mode())
     # Rounded planning rates from cold 4-album benchmarks (Fast ~43, Balanced ~51–58, High Recall ~89 min/1k).
-    rates = dict(PRESET_RATES_HOURS_PER_1K)
+    rates = dict(presets.PRESET_RATES_HOURS_PER_1K)
     if low_power:
         rates = {name: rate * 2.5 for name, rate in rates.items()}
         report("warning", "low_power_mode", "Low Power Mode slows local inference.",
@@ -248,13 +286,6 @@ def lint_intake(album_dir: str | Path, context: dict, references: list[dict],
             "photo_count": count, "estimated_minutes": round(count * rates[preset] / 1000 * 60),
             "preset_rates_hours_per_1k": rates,
             "low_power_mode": low_power, "issues": issues}
-
-
-PRESET_RATES_HOURS_PER_1K = {
-    "fast_named": 0.7,
-    "balanced": 0.9,
-    "high_recall": 1.5,
-}
 
 
 class QwenExtraction(BaseModel):

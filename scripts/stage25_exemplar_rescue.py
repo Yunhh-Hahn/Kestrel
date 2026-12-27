@@ -8,23 +8,23 @@ download. Uses parallel .npz loading and vectorized batch matmuls for sub-second
 """
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-import json
 from pathlib import Path
 
 import numpy as np
 
+if __package__:
+    from .attribution_policy import can_promote_visible, has_guard_flags
+    from .stage2_inference import read_json
+else:
+    from attribution_policy import can_promote_visible, has_guard_flags
+    from stage2_inference import read_json
+
 SHARED_KEY = 'Every sponsor'
 
 
-def _read(path):
-    return json.loads(Path(path).read_text())
-
-
-def load_crop_features(embedding_file, max_crops=None):
+def load_crop_features(embedding_file):
     with np.load(embedding_file, allow_pickle=False) as archive:
         feats = archive['features'].astype(np.float32, copy=False)
-    if max_crops is not None:
-        feats = feats[:max_crops]
     norms = np.maximum(np.linalg.norm(feats, axis=1, keepdims=True), 1e-6)
     return feats / norms
 
@@ -93,7 +93,7 @@ def build_exemplar_bank(
     bank = {}
     for row in manifest['auto_attributed']:
         rid = row['id']
-        if rid not in features_by_id:
+        if rid not in features_by_id or has_guard_flags(row):
             continue
         if row['route'] == 'sponsor' and row['primary_sponsors']:
             name = row['primary_sponsors'][0]
@@ -144,7 +144,7 @@ def rank_deferred(
     else:
         mean_f32 = None
 
-    per_bank_ranked = {}
+    shared_ranked = []
     best_overall = {}
     for name, matrix in bank.items():
         m = matrix.astype(np.float32, copy=False)
@@ -160,7 +160,7 @@ def rank_deferred(
         sd = max(float(raw_vals.std()), 1e-4)
         z_vals = (raw_vals - mu) / sd
 
-        bank_rows = []
+        reserve = name == SHARED_KEY and budget is not None and shared_reserve_fraction > 0
         for k, image_id in enumerate(deferred_ids):
             crop_box = None
             if boxes_by_id and image_id in boxes_by_id:
@@ -176,12 +176,11 @@ def rank_deferred(
                 'bank': name,
                 'crop_box': crop_box,
             }
-            bank_rows.append(row)
+            if reserve:
+                shared_ranked.append(row)
             prev = best_overall.get(image_id)
             if prev is None or (row['score'], row['raw_cosine']) > (prev['score'], prev['raw_cosine']):
                 best_overall[image_id] = row
-        bank_rows.sort(key=lambda r: (-r['score'], -r['raw_cosine'], r['id']))
-        per_bank_ranked[name] = bank_rows
 
     overall = sorted(best_overall.values(), key=lambda r: (-r['score'], -r['raw_cosine'], r['id']))
     if budget is None:
@@ -191,9 +190,10 @@ def rank_deferred(
     selected = []
     seen = set()
     # Reserve a dedicated slice for Every sponsor when shared-merch exemplars exist
-    if SHARED_KEY in per_bank_ranked and shared_reserve_fraction > 0:
+    if shared_ranked:
+        shared_ranked.sort(key=lambda r: (-r['score'], -r['raw_cosine'], r['id']))
         shared_quota = max(1, int(round(limit * shared_reserve_fraction)))
-        for row in per_bank_ranked[SHARED_KEY]:
+        for row in shared_ranked:
             if len(selected) >= shared_quota:
                 break
             if row['id'] not in seen:
@@ -226,8 +226,8 @@ def select_rescue_candidates(
         manifest = stage2_manifest
     else:
         p = Path(stage2_manifest)
-        manifest = _read(p / 'attribution-manifest.json' if p.is_dir() else p)
-    rankings = _read(stage1_dir / 'rankings.json')
+        manifest = read_json(p / 'attribution-manifest.json' if p.is_dir() else p)
+    rankings = read_json(stage1_dir / 'rankings.json')
     embedding_by_id = {r['id']: r['embedding_file'] for r in rankings['images']}
     boxes_by_id = {r['id']: r.get('boxes', []) for r in rankings['images']}
     deferred_ids = [r['id'] for r in manifest['rejected'] if r['route'] == 'stage1_filtered']
@@ -280,7 +280,7 @@ def compute_exemplar_zscores(
     rankings_path = Path(stage1_dir) / 'rankings.json'
     if not rankings_path.exists():
         return {}
-    rankings = _read(rankings_path)
+    rankings = read_json(rankings_path)
     embedding_by_id = {r['id']: r['embedding_file'] for r in rankings['images']}
 
     valid_targets = [i for i in target_ids if i in embedding_by_id]
@@ -338,9 +338,10 @@ def compute_exemplar_zscores(
     z_by_id = defaultdict(dict)
     for sp, mat in bank.items():
         n_anchors, ranges_by_pid = anchor_ranges[sp]
-        # Background score: exclude self columns if a bg photo happens to be an anchor
+        # Use the full bank for background statistics. Only targets use leave-one-out.
         bg_sim = bg_all @ mat.T
         bg_vals = np.maximum.reduceat(bg_sim.max(axis=1), bg_offsets_arr).astype(np.float64)
+        del bg_sim
         mu, sd = float(bg_vals.mean()), max(float(bg_vals.std()), 1e-4)
 
         tgt_sim = tgt_all @ mat.T
@@ -355,11 +356,13 @@ def compute_exemplar_zscores(
                 for c0, c1 in ranges_by_pid[pid]:
                     sub[:, c0:c1] = -np.inf
                 v = float(sub.max())
+                del sub
                 if not np.isfinite(v):
                     continue
                 z_by_id[pid][sp] = (v - mu) / sd
             else:
                 z_by_id[pid][sp] = (float(vals[idx_t]) - mu) / sd
+        del tgt_sim
     return dict(z_by_id)
 
 
@@ -382,20 +385,7 @@ def compute_exemplar_promotion_ids(
 
     Returns sorted list of promoted photo IDs.
     """
-    from stage2_sponsor_attribution import INCIDENTAL_CUES
-
-    cand_rev = [
-        r for r in review_rows
-        if r.get('route') == 'sponsor'
-        and r.get('primary_sponsors')
-        and len(r['primary_sponsors']) == 1
-        and r.get('confidence') == 'high'
-        and not r.get('override_used')
-        and not r.get('vgr_used')
-        and not r.get('burst_only')
-        and not r.get('collision')
-        and not any(b in str(r.get('evidence') or '').lower() for b in INCIDENTAL_CUES)
-    ]
+    cand_rev = [r for r in review_rows if can_promote_visible(r)]
     if not cand_rev:
         return []
 
