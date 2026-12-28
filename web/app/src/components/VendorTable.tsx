@@ -32,7 +32,7 @@ export const referenceTypes = {
   },
   headshot: {
     title: 'Headshots',
-    description: 'Add clear photos of vendor representatives or speakers. Face-only matches stay in “To review”.',
+    description: 'Add clear photos of vendor representatives or speakers. Face-only matches stay in To review.',
   },
 } as const;
 
@@ -195,7 +195,7 @@ export function VendorTable({
                         onChange={products => patch(row, { products })}
                       />
                       <span className="studio-hint" id={row.id + 'products-help'}>
-                        Press Enter after each multi-word item description. Avoid single generic words like “VIP” because they also trigger OCR.
+                        Press Enter after each multi-word item description. Avoid single generic words like "VIP" because they also trigger OCR.
                       </span>
                     </div>
                   )}
@@ -211,10 +211,9 @@ export function VendorTable({
 
   return (
     <div className="sponsor-matrix">
-      <p className="studio-hint" id="reference-help">
-        {rows.some(isUnassigned) && 'Press Tab to name the next vendor. '}
-        Drop variants on the same row. Expand References for products, prizes, booths and headshots.
-      </p>
+      {rows.some(isUnassigned) && (
+        <p className="studio-hint">Press Tab to name the next vendor.</p>
+      )}
       <span className="studio-sr" role="status">{announcement}</span>
       <table aria-labelledby="vendors-heading">
         <thead>
@@ -234,7 +233,7 @@ export function VendorTable({
           const extra = row.assets.filter(asset => asset.kind !== 'logo').length;
           const hasProducts = row.products.length > 0;
           const photoCount = extra ? extra + (extra === 1 ? ' photo' : ' photos') : '';
-          const summary = photoCount && hasProducts ? `${photoCount}, items` : photoCount || (hasProducts ? 'Items' : 'Add');
+          const summary = photoCount && hasProducts ? `${photoCount}, items` : photoCount || (hasProducts ? 'Items' : 'None');
           return (
             <tbody key={row.id}>
               <tr className="matrix-row" data-vendor-id={row.id}
@@ -297,7 +296,7 @@ export function VendorTable({
                 <td className="matrix-folder">
                   <label htmlFor={row.id + 'folder'}>Folder</label>
                   <input type="checkbox" id={row.id + 'folder'} checked={row.wantFolder}
-                    aria-label={'Folder for ' + name} aria-describedby="folder-help"
+                    aria-label={'Folder for ' + name} aria-describedby="reference-help"
                     onChange={event => patch(row, { wantFolder: event.target.checked })} />
                 </td>
                 <td className="matrix-remove">
@@ -312,8 +311,8 @@ export function VendorTable({
           );
         })}
       </table>
-      <p className="studio-hint" id="folder-help">
-        Click any image to preview it. Hold and drag to move it. Uncheck Folder to skip a vendor’s export folder.
+      <p className="studio-hint" id="reference-help">
+        Drop logo variants on a row, click any thumbnail to preview, or uncheck Folder to skip export.
       </p>
       {preview && viewing && photo && (
         <LoupeDialog

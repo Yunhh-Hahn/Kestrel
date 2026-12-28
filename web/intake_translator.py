@@ -257,7 +257,7 @@ def _lint_vendor_terms(context: dict, names: list[str], references: list[dict], 
     if generic_products:
         report("warning", "generic_product_terms",
                "Generic or short product terms can trigger false OCR matches: " + ", ".join(generic_products),
-               "Use specific multi-word item descriptions (for example, “kraft poke bowl” instead of “bowl” or “VIP”).")
+               "Use specific multi-word item descriptions (for example, 'kraft poke bowl' instead of 'bowl' or 'VIP').")
 
     sponsor_names = {normalized(n) for n in names}
     host_name_set = {normalized(h) for h in context.get("host_names", []) if h.strip()}
@@ -344,7 +344,7 @@ def lint_intake(album_dir: str | Path, context: dict, references: list[dict],
     if headshots:
         unit = "image" if len(headshots) == 1 else "images"
         report("info", "headshot_references",
-               f"Headshot matching is enabled for {len(headshots)} {unit}. Face-only matches stay in “To review”.")
+               f"Headshot matching is enabled for {len(headshots)} {unit}. Face-only matches stay in To review.")
 
     def tokens(name):
         return set(re.findall(r"[^\W_]{3,}", name.casefold()))

@@ -72,7 +72,7 @@ function parseVendorJson(source: string): VendorImport {
     return Object.fromEntries(Object.entries(value).map(([label, owner]) => {
       if (!label.trim()) throw new Error(`Remove the empty label in ${field}.`);
       if (typeof owner !== 'string' || !names.has(key(owner))) {
-        throw new Error(`In ${field}, map “${label}” to a vendor listed in sponsors.`);
+        throw new Error(`In ${field}, map "${label}" to a vendor listed in sponsors.`);
       }
       return [label.trim(), owner.trim()] as const;
     }));
@@ -292,6 +292,10 @@ function Vendors({ draftId, fields, mergedRows, setFields, busy, setBusy }: Impo
       }
       const { rows, added, duplicates } = addReferences(sponsorsRef.current, assets, rowId);
       if (added) setFields(prev => ({ ...prev, sponsors: rows }));
+      if (!rowId && errors.length === 0 && skipped === 0 && duplicates === 0 && added > 0) {
+        setFeedback(undefined);
+        return;
+      }
       const count = formatNumber(added);
       setFeedback({
         message: [
@@ -535,7 +539,7 @@ function Vendors({ draftId, fields, mergedRows, setFields, busy, setBusy }: Impo
       {removedRows.length > 0 && (
         <div className="setup-row duplicate-vendors" role="status">
           <p>
-            Removed “{removedRows[removedRows.length - 1].row.name.trim() || 'unnamed row'}”.
+            Removed "{removedRows[removedRows.length - 1].row.name.trim() || 'unnamed row'}".
             {removedRows.length > 1 && ` (${formatNumber(removedRows.length)} removed)`}
           </p>
           <div className="import-actions">
@@ -582,7 +586,7 @@ function Presets({
             <span className="preset-copy">
               <span className="preset-title">
                 {label}
-                <span className="preset-rate">Est. ~{runtime(Math.round((rates?.[id] ?? hours_per_1k) * 60))} / 1,000 photos</span>
+                <span className="preset-rate">~{runtime(Math.round((rates?.[id] ?? hours_per_1k) * 60))} / 1,000 photos</span>
               </span>
               <span className="studio-hint">{description}</span>
             </span>
@@ -601,7 +605,7 @@ function Presets({
           Match sponsor reps in talks &amp; workshops
           <span className="studio-hint">
             {hasHeadshots && 'Uploaded headshots require face matching. Remove them to turn it off. '}
-            Use face matching only with signed consent. Face-only matches stay in “To review”.
+            Use face matching only with signed consent. Face-only matches stay in <em>To review</em>.
           </span>
         </span>
       </label>
@@ -720,7 +724,9 @@ function AdvancedRules({ fields, update }: { fields: Fields; update: (changes: P
 function runtime(minutes: number) {
   if (minutes < 1) return '<1 min';
   if (minutes < 60) return minutes + ' min';
-  return Math.floor(minutes / 60) + ' h ' + (minutes % 60) + ' min';
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours}h ${rest}m` : `${hours}h`;
 }
 
 const severityIcons = { error: CircleAlert, warning: TriangleAlert, info: Info };
@@ -747,7 +753,7 @@ function Checklist({ lint, checking, hasAlbumPath, hasUnassigned }: {
         {checking ? (
           <li><Info size={17} /><span>Checking setup…</span></li>
         ) : lint.ready && (
-          <li><CheckCircle2 className="check-ready" size={17} /><span>Pre-flight checks passed</span></li>
+          <li><CheckCircle2 className="check-ready" size={17} /><span>Checks passed</span></li>
         )}
         {issues.map(({ severity, code, message, suggestion }, index) => {
           let prompt = code === 'album_missing' && hasAlbumPath ? undefined : setupPrompts[code];
@@ -771,19 +777,6 @@ function Checklist({ lint, checking, hasAlbumPath, hasUnassigned }: {
           );
         })}
       </ul>
-      {hasAlbumPath && (
-        <>
-          <dl className="setup-stats">
-            <div><dt>Photos</dt><dd>{formatNumber(lint.photo_count)}</dd></div>
-            <div>
-              <dt>Estimated runtime</dt>
-              <dd>{checking ? 'Updating…' : lint.photo_count ? runtime(lint.estimated_minutes) : 'Unknown'}</dd>
-            </div>
-          </dl>
-          <p className="studio-hint runtime-note">Based on Apple M2 (16 GB). Newer chips and reruns are faster.</p>
-        </>
-      )}
-      {lint.low_power_mode && <p className="studio-hint power-note">Low Power Mode can make runs take about 2.5 times as long.</p>}
     </>
   );
 }
@@ -999,7 +992,7 @@ export function SetupWizard({
                     onChange={(e) => update({ album: e.target.value })}
                   />
                   <button type="button" disabled={pickingFolder} onClick={chooseFolder}>
-                    <FolderOpen size={16} />{pickingFolder ? 'Choosing…' : 'Choose folder…'}
+                    <FolderOpen size={16} />{pickingFolder ? 'Choosing…' : 'Choose folder'}
                   </button>
                 </div>
                 {folderError && <p className="studio-error" role="alert">{folderError}</p>}
@@ -1044,14 +1037,29 @@ export function SetupWizard({
                 aria-controls="context-preview"
                 onClick={() => setShowContextPreview((open) => !open)}
               >
-                <ChevronRight size={16} />Preview context.json
+                <ChevronRight size={16} />Run configuration
               </button>
               <pre id="context-preview" tabIndex={0} hidden={!showContextPreview}>
-                {lint && !checking ? JSON.stringify(lint.context_preview, null, 2) : 'Waiting for pre-flight checks…'}
+                {lint && !checking ? JSON.stringify(lint.context_preview, null, 2) : 'Waiting for checks…'}
               </pre>
             </div>
           </div>
           <div className="setup-actions">
+            {lint && !error && !!draft.album_dir && (
+              <div className="setup-summary">
+                <dl className="setup-stats">
+                  <div><dt>Photos</dt><dd>{formatNumber(lint.photo_count)}</dd></div>
+                  <div>
+                    <dt>Estimated runtime</dt>
+                    <dd>{checking ? 'Updating…' : lint.photo_count ? runtime(lint.estimated_minutes) : 'Unknown'}</dd>
+                  </div>
+                </dl>
+                <p className="studio-hint runtime-note">Based on Apple M2 (16 GB). Newer chips and reruns are faster.</p>
+                {lint.low_power_mode && (
+                  <p className="studio-hint power-note">Low Power Mode can make runs take about 2.5 times as long.</p>
+                )}
+              </div>
+            )}
             {externalPipelineRunning ? (
               <p className="studio-hint" role="status">
                 Another process is sorting photos. You can start a new run when it finishes.

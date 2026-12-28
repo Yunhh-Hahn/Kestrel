@@ -243,7 +243,7 @@ export function ExportDialog({
                 onInvalid={() => setInvalid(true)} />
               <button type="button" onClick={chooseFolder} disabled={busy} aria-disabled={picking || undefined}
                 aria-describedby={pickerError ? id + '-picker-error' : id + '-hint'}>
-                {picking ? 'Choosing…' : 'Choose folder…'}
+                {picking ? 'Choosing…' : 'Choose folder'}
               </button>
             </div>
             {pickerError && <p id={id + '-picker-error'} role="alert">{pickerError}</p>}

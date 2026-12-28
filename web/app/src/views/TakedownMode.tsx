@@ -260,7 +260,7 @@ export function TakedownMode({ runs, activeRunId, onRunUpdated }: TakedownModePr
         <section className="td-people">
           <div className="td-line">
             <h2>People</h2>
-            <button type="button" className="td-quiet-button" disabled={locked} onClick={addPerson}>
+            <button type="button" className="td-add-person" disabled={locked} onClick={addPerson}>
               + Add person
             </button>
           </div>
@@ -283,11 +283,11 @@ export function TakedownMode({ runs, activeRunId, onRunUpdated }: TakedownModePr
         <footer>
           <div className="td-utilities">
             <button type="button" className="td-quiet-button" disabled={locked || scanning} onClick={clearCache}>
-              {job === 'cache' ? 'Clearing…' : 'Clear face cache'}
+              {job === 'cache' ? 'Clearing…' : 'Clear cache'}
             </button>
             <button type="button" className="td-quiet-button" disabled={!!job || scanning} aria-haspopup="dialog"
               onClick={event => { event.currentTarget.focus(); setRestoring(true); }}>
-              Restore quarantine…
+              Restore photos
             </button>
           </div>
           {cacheNote && <p className="td-quiet" role="status">{cacheNote}</p>}
@@ -385,9 +385,10 @@ interface FolderFieldProps {
   disabled: boolean;
   childName?: string;
   onPicking?: (picking: boolean) => void;
+  compact?: boolean;
 }
 
-function FolderField({ label, prompt, value, onChange, disabled, childName, onPicking }: FolderFieldProps) {
+function FolderField({ label, prompt, value, onChange, disabled, childName, onPicking, compact = false }: FolderFieldProps) {
   const id = useId();
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState('');
@@ -412,14 +413,20 @@ function FolderField({ label, prompt, value, onChange, disabled, childName, onPi
   return (
     <div className="td-field">
       <label htmlFor={id}>{label}</label>
-      <div className="td-folder">
-        <input id={id} value={value} required disabled={disabled || picking} placeholder="/path/to/folder"
+      <div className={compact ? 'td-folder td-folder-compact' : 'td-folder'}>
+        <input id={id} className="studio-path" value={value} required disabled={disabled || picking} placeholder="~/Pictures/Album"
           data-initial-focus
           autoComplete="off" spellCheck={false}
           onChange={event => { setError(''); onChange(event.target.value); }} />
-        <button type="button" disabled={disabled || picking} onClick={choose}>
+        <button
+          type="button"
+          disabled={disabled || picking}
+          aria-label={compact ? (picking ? 'Choosing folder' : 'Choose folder') : undefined}
+          title={compact ? 'Choose folder' : undefined}
+          onClick={choose}
+        >
           <FolderOpen size={16} aria-hidden="true" />
-          {picking ? 'Choosing…' : 'Choose folder…'}
+          {!compact && (picking ? 'Choosing…' : 'Choose folder')}
         </button>
       </div>
       {error && <p role="alert">{error}</p>}
@@ -521,8 +528,8 @@ function SearchFields({
       <section>
         <h2>Person to find</h2>
         <label className="td-field">
-          <span>Person label <span className="td-quiet">(optional)</span></span>
-          <input placeholder="Opt-out attendee" value={label} disabled={busy} autoComplete="off"
+          <span>Person name <span className="td-quiet">(optional)</span></span>
+          <input placeholder="Attendee name" value={label} disabled={busy} autoComplete="off"
             onChange={event => changeDraft({ label: event.target.value })} />
         </label>
         <label className="td-drop" data-over={dragOver} aria-disabled={busy || references.length >= 5}
@@ -534,7 +541,7 @@ function SearchFields({
             upload(Array.from(event.dataTransfer.files));
           }}>
           <Upload size={21} aria-hidden="true" />
-          <span>{job === 'upload' ? 'Finding faces…' : 'Drop 1 to 5 photos of the person'}</span>
+          <span>{job === 'upload' ? 'Finding faces…' : <>Drop 1 to 5 photos or <span className="td-drop-action">choose files</span></>}</span>
           <span className="td-quiet">PNG, JPEG, WebP or HEIC</span>
           <input type="file" className="studio-sr" multiple disabled={busy || references.length >= 5}
             accept="image/png,image/jpeg,image/webp,image/heic,.heic"
@@ -578,7 +585,7 @@ function SearchFields({
             onClick={() => changeDraft({ source: 'run' })}>Existing run</button>
         </div>
         {source === 'album' ? (
-          <FolderField label="Album path" prompt="Select photo album folder" value={album}
+          <FolderField label="Album folder" prompt="Select photo album folder" value={album} compact
             onChange={value => changeDraft({ album: value })} disabled={busy} onPicking={setPicking} />
         ) : (
           <label className="td-field">
@@ -690,6 +697,8 @@ function Results({
     </label>
   );
 
+  const showFilters = (session?.matches.length ?? 0) > 0 || session?.status === 'complete';
+
   return (
     <section className="td-results" aria-label="Photo takedown results">
       <header className="td-toolbar">
@@ -702,31 +711,35 @@ function Results({
             <button type="button" disabled={busy} title={'Flag ' + formatNumber(high.length) + ' visible matches'}
               onClick={() => onBatch(high.map(photo => photo.photo_id))}>Flag ≥ {formatSimilarity(highSimilarity)}</button>
           )}
-          <button className={hasActionableFlags ? 'td-primary' : undefined} type="button" disabled={busy || !hasActionableFlags}
-            aria-haspopup="dialog"
-            onClick={event => { event.currentTarget.focus(); setApplying(session); }}>
-            Apply takedown
-          </button>
+          {(showFilters || hasActionableFlags) && (
+            <button className={hasActionableFlags ? 'td-primary' : undefined} type="button" disabled={busy || !hasActionableFlags}
+              aria-haspopup="dialog"
+              onClick={event => { event.currentTarget.focus(); setApplying(session); }}>
+              Apply takedown
+            </button>
+          )}
         </div>
-        <div className="td-filter-row">
-          <div className="td-tabs" role="group" aria-label="Photo decisions">
-            {queueKeys.map(key => (
-              <button type="button" key={key} aria-pressed={tab === key} onClick={() => changeDraft({ tab: key })}>
-                {queues[key]} <span>{formatNumber(lists[key].length)}</span>
-              </button>
-            ))}
+        {showFilters && (
+          <div className="td-filter-row">
+            <div className="td-tabs" role="group" aria-label="Photo decisions">
+              {queueKeys.map(key => (
+                <button type="button" key={key} aria-pressed={tab === key} onClick={() => changeDraft({ tab: key })}>
+                  {queues[key]} <span>{formatNumber(lists[key].length)}</span>
+                </button>
+              ))}
+            </div>
+            <div className="td-controls">
+              <label className="td-sensitivity">
+                Minimum match
+                <input type="range" min="22" max="55" step="1" value={threshold}
+                  aria-label="Minimum match" aria-valuetext={threshold + '% minimum similarity'}
+                  onChange={event => changeDraft({ threshold: event.target.valueAsNumber })} />
+                <span>{threshold}%</span>
+              </label>
+              {boxToggle}
+            </div>
           </div>
-          <div className="td-controls">
-            <label className="td-sensitivity">
-              Minimum match
-              <input type="range" min="22" max="55" step="1" value={threshold}
-                aria-label="Minimum match" aria-valuetext={threshold + '% minimum similarity'}
-                onChange={event => changeDraft({ threshold: event.target.valueAsNumber })} />
-              <span>{threshold}%</span>
-            </label>
-            {boxToggle}
-          </div>
-        </div>
+        )}
         {!current && notice}
       </header>
       <div className="td-sheet" ref={sheet} tabIndex={-1}>
