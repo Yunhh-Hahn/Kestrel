@@ -1,9 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { X } from 'lucide-react';
+import { Check, Copy, X } from 'lucide-react';
 import { ApiError, coverageCsvUrl, exportRun, getExportReadiness, pickFolder } from '../api';
-import { errorMessage, formatPhotoCount } from '../format';
+import { copyText, errorMessage, formatNumber, formatPhotoCount } from '../format';
 import type { ExportLinkMode, ExportReadiness, ExportResponse } from '../types';
 import { useReviewDialog } from '../hooks/useReviewDialog';
+import { LinkModeField } from './LinkModeField';
 
 interface ExportDialogProps {
   runId: string;
@@ -26,7 +27,8 @@ function SponsorCoverage({ run_id: runId, coverage, missing_count: missingCount 
       </div>
       <details>
         <summary>
-          {coverage.length} sponsors{missingCount > 0 ? ` · ${missingCount} missing coverage` : ' ready'}
+          {formatNumber(coverage.length)} {coverage.length === 1 ? 'sponsor' : 'sponsors'}
+          {missingCount > 0 ? `, ${formatNumber(missingCount)} missing coverage` : ' covered'}
         </summary>
         <div className="review-coverage-table">
           <table aria-label="Sponsor coverage">
@@ -42,8 +44,8 @@ function SponsorCoverage({ run_id: runId, coverage, missing_count: missingCount 
               {coverage.map(row => (
                 <tr key={row.sponsor}>
                   <th scope="row">{row.sponsor}</th>
-                  <td>{row.approved}</td>
-                  <td>{row.pending}</td>
+                  <td>{formatNumber(row.approved)}</td>
+                  <td>{formatNumber(row.pending)}</td>
                   <td>{row.missing ? <strong>Missing</strong> : 'Covered'}</td>
                 </tr>
               ))}
@@ -94,9 +96,16 @@ export function ExportDialog({
     setReadiness(undefined);
     getExportReadiness(runId).then(data => {
       if (ignore) return;
-      if (data.run_id !== runId || !Array.isArray(data.privacy?.applied_excluded_photo_ids)
+      if (data?.run_id !== runId || !Array.isArray(data.coverage)
+        || !Array.isArray(data.privacy?.applied_excluded_photo_ids)
         || !Array.isArray(data.privacy.flagged_unapplied_photo_ids)
-        || !Number.isInteger(data.privacy.unreadable_sessions)) throw new Error('Incomplete readiness response.');
+        || ![data.ready_count, data.review_count, data.held_ready, data.held_review, data.missing_count,
+          data.privacy.sessions, data.privacy.confirmed_excluded, data.privacy.unreadable_sessions,
+          data.privacy.unresolved_candidates, data.privacy.unprocessed_people].every(Number.isInteger)) {
+        setCheckError('The sorter returned incomplete export checks. Export is blocked.');
+        setReadiness(null);
+        return;
+      }
       setHoldUnresolved(true);
       setReadiness(data);
     }).catch(reason => {
@@ -165,10 +174,10 @@ export function ExportDialog({
 
   async function copyPath() {
     if (!result) return;
-    try {
-      await navigator.clipboard.writeText(result.export_dir);
-      setCopyStatus('Path copied.');
-    } catch {
+    const ok = await copyText(result.export_dir);
+    if (ok) {
+      setCopyStatus('Copied.');
+    } else {
       path.current?.focus();
       path.current?.select();
       setCopyStatus('Copy the selected path with your keyboard.');
@@ -186,9 +195,9 @@ export function ExportDialog({
       {result ? (
         <div className="review-export-body">
           <div role="status">
-            <p>Created {result.links_created} {result.links_created === 1 ? 'link' : 'links'}.</p>
-            {(result.held_unresolved ?? 0) > 0 && (
-              <p>Held back {result.held_unresolved} unresolved opt-out {result.held_unresolved === 1 ? 'photo' : 'photos'}.</p>
+            <p>Created {formatNumber(result.links_created)} {result.links_created === 1 ? 'link' : 'links'}.</p>
+            {result.held_unresolved != null && result.held_unresolved > 0 && (
+              <p>Held back {formatNumber(result.held_unresolved)} unresolved opt-out {result.held_unresolved === 1 ? 'photo' : 'photos'}.</p>
             )}
           </div>
           <div className="review-field">
@@ -198,7 +207,10 @@ export function ExportDialog({
           </div>
           {copyStatus && <p role="status">{copyStatus}</p>}
           <footer>
-            <button type="button" onClick={copyPath} autoFocus>Copy path</button>
+            <button type="button" onClick={copyPath} autoFocus>
+              {copyStatus === 'Copied.' ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+              {copyStatus === 'Copied.' ? 'Copied' : 'Copy path'}
+            </button>
             <button type="button" className="review-primary" onClick={close}>Done</button>
           </footer>
         </div>
@@ -231,72 +243,67 @@ export function ExportDialog({
                 onInvalid={() => setInvalid(true)} />
               <button type="button" onClick={chooseFolder} disabled={busy} aria-disabled={picking || undefined}
                 aria-describedby={pickerError ? id + '-picker-error' : id + '-hint'}>
-                {picking ? 'Choosing...' : 'Choose folder...'}
+                {picking ? 'Choosing…' : 'Choose folder…'}
               </button>
             </div>
             {pickerError && <p id={id + '-picker-error'} role="alert">{pickerError}</p>}
             {invalid && <p id={id + '-invalid'} role="alert">Enter a folder path.</p>}
           </div>
-          <fieldset disabled={busy}>
-            <legend>Link mode</legend>
-            <label>
-              <input type="radio" name="link_mode" value="clone" checked={mode === 'clone'}
-                onChange={() => setMode('clone')} />
-              APFS Clone
-            </label>
-            <label>
-              <input type="radio" name="link_mode" value="symlink" checked={mode === 'symlink'}
-                onChange={() => setMode('symlink')} />
-              Symlink
-            </label>
-          </fieldset>
+          <LinkModeField value={mode} disabled={busy} onChange={setMode} />
           <label>
             <input type="checkbox" checked={includeReview} disabled={busy}
               onChange={event => setIncludeReview(event.target.checked)} />
-            Include photos still to review ({reviewCount})
+            Include photos still to review{readiness != null && ` (${formatNumber(reviewCount)})`}
           </label>
-          {!checking && blocked && (
-            <div role="alert">
-              <p>{checkError || 'Privacy coverage is incomplete. Resolve unreadable takedown sessions or override below.'}</p>
-              {hasUnreadable && (
+          <div className="review-export-checks">
+            {checking && <p role="status">Checking export readiness…</p>}
+            {!checking && blocked && (
+              <div role="alert">
+                <p>{checkError || 'Privacy coverage is incomplete. Resolve unreadable takedown sessions or override below.'}</p>
+                {hasUnreadable && (
+                  <label>
+                    <input type="checkbox" checked={ignoreUnreadable} disabled={busy}
+                      onChange={event => setIgnoreUnreadable(event.target.checked)} />
+                    Ignore unreadable takedown sessions and export anyway
+                  </label>
+                )}
+                <button type="button" onClick={() => setAttempt(n => n + 1)}>Retry checks</button>
+              </div>
+            )}
+            {readiness && <SponsorCoverage {...readiness} />}
+            {showPrivacy && (
+              <section className="review-export-privacy">
+                <h3>Privacy check</h3>
+                <dl>
+                  <dt>Applied exclusions</dt><dd>{formatNumber(privacy.applied_excluded_photo_ids.length)}</dd>
+                  <dt>Flagged and held automatically</dt><dd>{formatNumber(privacy.flagged_unapplied_photo_ids.length)}</dd>
+                  <dt>Unreadable sessions</dt><dd>{formatNumber(privacy.unreadable_sessions)}</dd>
+                  <dt>Unresolved candidates</dt><dd>{formatNumber(privacy.unresolved_candidates)}</dd>
+                  <dt>Unprocessed people</dt><dd>{formatNumber(privacy.unprocessed_people)}</dd>
+                </dl>
                 <label>
-                  <input type="checkbox" checked={ignoreUnreadable} disabled={busy}
-                    onChange={event => setIgnoreUnreadable(event.target.checked)} />
-                  Ignore unreadable takedown sessions and export anyway
+                  <input type="checkbox" checked={holdUnresolved} disabled={busy}
+                    onChange={event => setHoldUnresolved(event.target.checked)} />
+                  Hold unresolved opt-out matches
                 </label>
+              </section>
+            )}
+            <div className="review-export-actions">
+              {readiness && (
+                <div className="review-export-summary" role="status" aria-atomic="true">
+                  <strong>{formatPhotoCount(total)} from the entire run</strong>
+                  <p>{formatNumber(readyCount)} ready{includeReview && `, ${formatNumber(reviewCount)} to review`}</p>
+                </div>
               )}
-              <button type="button" onClick={() => setAttempt(n => n + 1)}>Retry checks</button>
+              {error && <p role="alert">Export failed. {error}</p>}
+              <footer>
+                <button type="button" onClick={close}>{busy ? 'Close' : 'Cancel'}</button>
+                <button type="submit" className="review-primary" disabled={busy || picking || blocked || !total}>
+                  {busy ? 'Exporting…' : 'Export folders'}
+                </button>
+              </footer>
             </div>
-          )}
-          {readiness && <SponsorCoverage {...readiness} />}
-          {showPrivacy && (
-            <section className="review-export-privacy">
-              <h3>Privacy check</h3>
-              <dl>
-                <dt>Applied exclusions</dt><dd>{privacy.applied_excluded_photo_ids.length}</dd>
-                <dt>Flagged and held automatically</dt><dd>{privacy.flagged_unapplied_photo_ids.length}</dd>
-                <dt>Unreadable sessions</dt><dd>{privacy.unreadable_sessions}</dd>
-                <dt>Unresolved candidates</dt><dd>{privacy.unresolved_candidates}</dd>
-                <dt>Unprocessed people</dt><dd>{privacy.unprocessed_people}</dd>
-              </dl>
-              <label>
-                <input type="checkbox" checked={holdUnresolved} disabled={busy}
-                  onChange={event => setHoldUnresolved(event.target.checked)} />
-                Hold unresolved opt-out matches
-              </label>
-            </section>
-          )}
-          {readiness && <div className="review-export-summary" role="status" aria-atomic="true">
-            <strong>{formatPhotoCount(total)} from the entire run</strong>
-            <p>{readyCount} ready{includeReview && ` · ${reviewCount} to review`}</p>
-          </div>}
-          {error && <p role="alert">Export failed. {error}</p>}
-          <footer>
-            <button type="button" onClick={close}>{busy ? 'Close' : 'Cancel'}</button>
-            <button type="submit" className="review-primary" disabled={busy || picking || blocked || !total}>
-              {busy ? 'Exporting…' : checking ? 'Checking…' : 'Export folders'}
-            </button>
-          </footer>
+          </div>
         </form>
       )}
     </dialog>

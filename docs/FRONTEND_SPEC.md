@@ -36,7 +36,7 @@ Accepts plain newline lists, CSV/TSV, Markdown bullet lists or tables, and Devpo
 
 ### 3.2 `infer_sponsor_from_filename(filename: str)`
 
-Derives a clean display name from uploaded logo filenames:
+Cleans filenames for storage only. Uploaded assets have an empty `name`. The organizer assigns a vendor, or clear logo OCR matches a unique existing vendor name or alias.
 
 - Removes extension and common boilerplate suffixes: `_logo`, `-logo`, `_blk`, `_black`, `_white`, `_wht`, `_clr`, `_color`, `_rgb`, `_cmyk`, `_horizontal`, `_stacked`, `_dark`, `_light`, `_highres`, `_version`, `_transparent`, `_icon`, `_mark`, `_full`.
 - Normalizes `_`, `-`, and `.` separators to spaces.
@@ -49,8 +49,8 @@ Matches `scripts/prepare_reference_logos.py` (`gallery.json` schema: `{"referenc
 - Accepts `.png`, `.jpg`, `.jpeg`, `.webp`, `.svg`.
 - Rasterizes `.svg` to PNG (max edge 1024px) via `cairosvg.svg2png`.
 - Validates raster images via `PIL.Image`, saving a normalized asset file under the intake draft directory (`assets/<safe_slug>.png`).
-- Computes `sha256` hex digest.
-- Returns `ReferenceAsset`: `{name, kind: "logo" | "booth", file, sha256, original_filename, preview_url}`.
+- Computes `sha256` for the normalized PNG and `source_sha256` for the original file.
+- Returns `ReferenceAsset` with `name` set to an empty string, `kind`, `file`, both hashes, `original_filename` and `preview_url`.
 
 ### 3.4 `build_context_json(draft: EventContextDraft)`
 
@@ -111,12 +111,12 @@ All JSON shapes are frozen in `web/app/src/types.ts`.
 | `GET /api/health` | Returns repo root, Python version, active run status, local Qwen4B availability, Low Power Mode state. |
 | `POST /api/intake/draft` | Creates or initializes a temporary intake draft directory (`draft_id`). |
 | `POST /api/intake/parse-text` | Deterministic sponsor text parser -> sponsors, aliases, skipped lines. |
-| `POST /api/intake/upload-logos` | Multipart logo/booth upload (`draft_id`, `kind`, `files[]`) -> normalized PNG assets + `sha256`. |
+| `POST /api/intake/upload-logos` | Multipart references (`draft_id`, `kind`, `files[]`, optional `read_logo_text`) return unassigned PNG assets with both hashes. Each request supports up to 2,048 files and 512 MiB. The UI batches folders without a total file limit. |
 | `GET /api/intake/logo/{draft_id}/{asset_name}` | Serves preview PNG for an uploaded logo within `draft_id` (filename sanitized, no traversal). |
 | `POST /api/intake/lint` | Deterministic pre-flight check + `context.json` preview. |
 | `POST /api/intake/extract-qwen` | Opt-in Qwen3.5-4B subprocess extraction from messy notes (`409` if run active, `503` if model missing). |
 | `GET /api/runs` | Discovers both `web/runs/*` and existing `Results/**/attribution-manifest.json` runs (including 2024, 2025, 2026 ORPO v2 runs). |
-| `POST /api/runs` | Materializes `context.json` + `gallery.json`, validates readiness, starts pipeline subprocess with preset (`balanced`, `high_recall`, `fast_named`). |
+| `POST /api/runs` | Materializes `context.json` + `gallery.json`, validates readiness, starts pipeline subprocess with preset (`balanced`, `high_recall`). |
 | `GET /api/runs/{run_id}` | Returns run metadata, `stages.json` states, summary counts, and recent log tail. |
 | `GET /api/runs/{run_id}/stream` | Server-Sent Events (`text/event-stream`) streaming status, `stages.json`, and log tail updates until completion. |
 | `POST /api/runs/{run_id}/cancel` | Gracefully terminates active run subprocess (`SIGTERM`, then `SIGKILL` after timeout). |
@@ -129,9 +129,8 @@ All JSON shapes are frozen in `web/app/src/types.ts`.
 
 ### 4.3 Engine Presets (`POST /api/runs`)
 
-- `balanced` (default): Uses `Sponsors/models/album-profile.json`, `scripts/ocr`, `fusion-mode=meta`, `enum-escape`, and local ORPO v2 adapter if present (`Results/distill-astra-v1/lora-orpo-v2-r8-top8.safetensors`, `lora-alpha=0.5`).
-- `high_recall`: Same as `balanced` plus wider review fraction and `--enable-rep-face-rescue` when booth references are supplied.
-- `fast_named`: Same as `balanced` plus `--named-only` (skips shared-merchandise outputs).
+- `balanced` (default): Protects the top 25%, judges strong evidence up to 52%, and uses sponsor yield, exemplar rescue, and deferred rechecks with the local ORPO v2 adapter.
+- `high_recall`: Judges the full 52% shortlist without early stopping.
 
 ---
 

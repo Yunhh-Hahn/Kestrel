@@ -2,14 +2,15 @@ import {
   memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
   type FormEvent, type KeyboardEvent, type PointerEvent,
 } from 'react';
-import { Check, ChevronLeft, ChevronRight, Upload, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Copy, FolderOpen, Upload, X } from 'lucide-react';
 import {
   ApiError, applyTakedownAction, applyTakedownBatchAction, clearTakedownCache, createTakedownSession,
   deleteTakedownReference, deleteTakedownSession, getTakedownSession, listTakedownSessions,
   pickFolder, planTakedown, restoreTakedownQuarantine, saveTakedownBatchDecisions,
   saveTakedownDecision, startTakedownScan, toggleTakedownFace, uploadTakedownReferences,
 } from '../api';
-import { errorMessage, formatPercent, formatPhotoCount } from '../format';
+import { LinkModeField } from '../components/LinkModeField';
+import { copyText, errorMessage, formatNumber, formatPhotoCount, formatRunLabel, formatSimilarity } from '../format';
 import { usePhotoGestures, wheelZoomFactor } from '../hooks/usePhotoGestures';
 import { useReviewDialog } from '../hooks/useReviewDialog';
 import type {
@@ -20,24 +21,31 @@ import '../styles/takedown.css';
 
 const queues = { pending: 'To check', flagged: 'Flagged', dismissed: 'Not them' };
 const queueKeys = Object.keys(queues) as TakedownDecision[];
-const number = new Intl.NumberFormat('en-US');
 const highSimilarity = 0.5;
 const confidenceLabels = { high: 'High', medium: 'Medium', low: 'Low' };
 
 function matchConfidence(similarity: number) {
   const level = similarity >= highSimilarity ? 'high' : similarity >= 0.35 ? 'medium' : 'low';
   const label = confidenceLabels[level];
-  const percent = formatPercent(similarity);
-  return { level, label, percent, summary: percent + ' · ' + label };
+  const percent = formatSimilarity(similarity);
+  return { level, label, percent, summary: percent + ' ' + label };
 }
 
 type Decision = Exclude<TakedownDecision, 'pending'>;
-type Job = 'upload' | 'edit' | 'scan' | 'save' | 'cache' | 'reload' | 'add' | 'remove';
+const updateErrors = {
+  upload: 'Could not upload the reference photos.',
+  edit: 'Could not update the reference faces.',
+  scan: 'Could not start the photo scan.',
+  save: 'Could not save the decision. Check the local server and try again.',
+};
+type UpdateJob = keyof typeof updateErrors;
+type Job = UpdateJob | 'cache' | 'reload' | 'add' | 'remove';
 type Operation = (id: string) => Promise<TakedownSession>;
 type Decide = (photo: TakedownMatch, decision: Decision) => void;
 
-function message(reason: unknown) {
-  return errorMessage(reason, 'Something went wrong. Please try again.');
+function message(reason: unknown, fallback: string) {
+  // Fetch reports network failures as TypeErrors with no action-specific detail.
+  return reason instanceof TypeError ? fallback : errorMessage(reason, fallback) || fallback;
 }
 
 function selectedFaces(session: TakedownSession | null) {
@@ -94,6 +102,8 @@ export function TakedownMode({ runs, activeRunId, onRunUpdated }: TakedownModePr
   const busy = locked || session?.status === 'scanning';
 
   const peopleWithFlags = useMemo(() => sessions.filter(s => s.counts.flagged > 0), [sessions]);
+  const hasActionableFlags = peopleWithFlags.length > 0 &&
+    (session?.status === 'complete' || peopleWithFlags.some(s => s.session_id !== session?.session_id));
   const reload = useCallback(async (signal?: AbortSignal) => {
     setJob('reload');
     try {
@@ -118,7 +128,7 @@ export function TakedownMode({ runs, activeRunId, onRunUpdated }: TakedownModePr
       setUnverified(false);
     } catch (reason) {
       if (signal?.aborted) return;
-      setError('Could not refresh the people queue. ' + message(reason));
+      setError('Could not refresh the people queue. ' + errorMessage(reason));
       setUnverified(true);
     } finally {
       if (!signal?.aborted) setJob(null);
@@ -158,10 +168,10 @@ export function TakedownMode({ runs, activeRunId, onRunUpdated }: TakedownModePr
     setJob('add');
     setError('');
     try {
-      const person = await createTakedownSession('Person ' + (sessions.length + 1));
+      const person = await createTakedownSession('Person ' + formatNumber(sessions.length + 1));
       append(person, { ...initialDraft(person), source: draft.source, album: draft.album, runId });
     } catch (reason) {
-      setError('Could not add a person. ' + message(reason));
+      setError('Could not add a person. ' + errorMessage(reason));
     } finally {
       setJob(null);
     }
@@ -183,14 +193,14 @@ export function TakedownMode({ runs, activeRunId, onRunUpdated }: TakedownModePr
         return next;
       });
     } catch (reason) {
-      setError('Could not remove the person. ' + message(reason));
+      setError('Could not remove the person. ' + errorMessage(reason));
       if (!(reason instanceof ApiError)) setUnverified(true);
     } finally {
       setJob(null);
     }
   }
 
-  async function update(kind: Job, operation: Operation) {
+  async function update(kind: UpdateJob, operation: Operation) {
     if (busy) return;
     setJob(kind);
     setError('');
@@ -205,11 +215,12 @@ export function TakedownMode({ runs, activeRunId, onRunUpdated }: TakedownModePr
       replaceSession(next);
       if (kind === 'scan') changeDraft({ tab: 'pending' }, next.session_id);
     } catch (reason) {
-      setError(message(reason));
+      const failure = message(reason, updateErrors[kind]);
+      setError(failure);
       if (current && !(reason instanceof ApiError && reason.status < 500)) {
         try {
           replaceSession(await getTakedownSession(current.session_id));
-          setError(message(reason) + ' The session has been reloaded. Check your changes.');
+          setError(failure + ' The session has been reloaded. Check your changes.');
         } catch {
           setUnverified(true);
         }
@@ -226,9 +237,9 @@ export function TakedownMode({ runs, activeRunId, onRunUpdated }: TakedownModePr
     setCacheNote('');
     try {
       const { cleared } = await clearTakedownCache();
-      setCacheNote('Cleared ' + number.format(cleared) + (cleared === 1 ? ' cache entry.' : ' cache entries.'));
+      setCacheNote('Cleared ' + formatNumber(cleared) + (cleared === 1 ? ' cache entry.' : ' cache entries.'));
     } catch (reason) {
-      setError(message(reason));
+      setError(message(reason, 'Could not clear the face cache.'));
     } finally {
       setJob(null);
     }
@@ -253,33 +264,37 @@ export function TakedownMode({ runs, activeRunId, onRunUpdated }: TakedownModePr
               + Add person
             </button>
           </div>
+          {job === 'reload' && sessions.length === 0 && (
+            <p className="td-quiet" role="status">Loading saved people…</p>
+          )}
           {sessions.length > 0 && (
             <ul className="td-queue">
               {sessions.map((person, i) => (
                 <PersonRow key={person.session_id} person={person} selected={person.session_id === id}
-                  label={(drafts[person.session_id]?.label ?? person.person_label).trim() || 'Person ' + (i + 1)}
+                  label={(drafts[person.session_id]?.label ?? person.person_label).trim() || 'Person ' + formatNumber(i + 1)}
                   locked={locked} onSelect={setSelectedId} onRemove={removePerson} onRefresh={replaceSession} />
               ))}
             </ul>
           )}
         </section>
         <SearchFields key={id} runs={eligible} runId={runId} session={session} busy={busy}
+          hasActionableFlags={hasActionableFlags}
           scanning={scanning} job={job} update={update} draft={draft} changeDraft={changeDraft} />
         <footer>
           <div className="td-utilities">
             <button type="button" className="td-quiet-button" disabled={locked || scanning} onClick={clearCache}>
-              {job === 'cache' ? 'Clearing...' : 'Clear face cache'}
+              {job === 'cache' ? 'Clearing…' : 'Clear face cache'}
             </button>
             <button type="button" className="td-quiet-button" disabled={!!job || scanning} aria-haspopup="dialog"
               onClick={event => { event.currentTarget.focus(); setRestoring(true); }}>
-              Restore quarantine...
+              Restore quarantine…
             </button>
           </div>
           {cacheNote && <p className="td-quiet" role="status">{cacheNote}</p>}
         </footer>
       </aside>
       <Results session={session} busy={busy} notice={notice} draft={draft} changeDraft={changeDraft}
-        peopleWithFlags={peopleWithFlags}
+        peopleWithFlags={peopleWithFlags} hasActionableFlags={hasActionableFlags}
         onDecide={(photo, decision) => {
           if (photo.decision !== decision) {
             void update('save', key => saveTakedownDecision(key, photo.photo_id, decision));
@@ -332,7 +347,7 @@ function PersonRow({ person, label, selected, locked, onSelect, onRemove, onRefr
           setPollError('');
         }
       } catch (reason) {
-        if (!stopped) setPollError('Retrying scan progress. ' + message(reason));
+        if (!stopped) setPollError('Retrying scan progress. ' + errorMessage(reason));
       } finally {
         fetching = false;
       }
@@ -350,7 +365,7 @@ function PersonRow({ person, label, selected, locked, onSelect, onRemove, onRefr
         <span className="td-truncate">{label}</span>
         {scanning && <span className="td-scanning" role="status" aria-label="Scanning" title="Scanning" />}
         <span className={person.counts.flagged ? 'td-flag-count' : 'td-quiet'}>
-          {number.format(person.counts.flagged)} flagged
+          {formatNumber(person.counts.flagged)} flagged
         </span>
       </button>
       <button className="td-icon" type="button" disabled={locked || scanning} onClick={() => onRemove(id)}
@@ -403,7 +418,8 @@ function FolderField({ label, prompt, value, onChange, disabled, childName, onPi
           autoComplete="off" spellCheck={false}
           onChange={event => { setError(''); onChange(event.target.value); }} />
         <button type="button" disabled={disabled || picking} onClick={choose}>
-          {picking ? 'Choosing...' : 'Choose folder...'}
+          <FolderOpen size={16} aria-hidden="true" />
+          {picking ? 'Choosing…' : 'Choose folder…'}
         </button>
       </div>
       {error && <p role="alert">{error}</p>}
@@ -416,8 +432,9 @@ interface SearchProps extends Pick<TakedownModeProps, 'runs'> {
   session: TakedownSession | null;
   busy: boolean;
   scanning: boolean;
+  hasActionableFlags: boolean;
   job: Job | null;
-  update: (kind: Job, operation: Operation) => Promise<void>;
+  update: (kind: UpdateJob, operation: Operation) => Promise<void>;
   draft: PersonDraft;
   changeDraft: ChangeDraft;
 }
@@ -436,12 +453,15 @@ function ReferencePreview({ file }: { file?: File }) {
   return <img src={url} alt="" width="36" height="36" decoding="async" onError={() => setUrl('')} />;
 }
 
-function SearchFields({ runs, runId, session, busy, scanning, job, update, draft, changeDraft }: SearchProps) {
+function SearchFields({
+  runs, runId, session, busy, scanning, hasActionableFlags, job, update, draft, changeDraft,
+}: SearchProps) {
   const { label, source, album, uploadError, previews } = draft;
   const [picking, setPicking] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const references = session?.references ?? [];
-  const validSource = source === 'album' ? !!album.trim() : runs.some(run => run.run_id === runId);
+  const selectedRun = runs.find(run => run.run_id === runId);
+  const validSource = source === 'album' ? !!album.trim() : !!selectedRun;
   const canScan = !busy && !scanning && !picking && selectedFaces(session).length > 0;
 
   function upload(files: File[]) {
@@ -514,7 +534,7 @@ function SearchFields({ runs, runId, session, busy, scanning, job, update, draft
             upload(Array.from(event.dataTransfer.files));
           }}>
           <Upload size={21} aria-hidden="true" />
-          <span>{job === 'upload' ? 'Finding faces...' : 'Drop 1 to 5 photos of the person'}</span>
+          <span>{job === 'upload' ? 'Finding faces…' : 'Drop 1 to 5 photos of the person'}</span>
           <span className="td-quiet">PNG, JPEG, WebP or HEIC</span>
           <input type="file" className="studio-sr" multiple disabled={busy || references.length >= 5}
             accept="image/png,image/jpeg,image/webp,image/heic,.heic"
@@ -539,7 +559,7 @@ function SearchFields({ runs, runId, session, busy, scanning, job, update, draft
             <div className="td-faces">
               {ref.faces.map((face, i) => (
                 <button type="button" key={face.face_id} disabled={busy} aria-pressed={face.selected}
-                  aria-label={'Face ' + (i + 1) + ' in ' + ref.filename}
+                  aria-label={'Face ' + formatNumber(i + 1) + ' in ' + ref.filename}
                   onClick={() => update('edit', id => toggleTakedownFace(id, face.face_id, !face.selected))}>
                   <img src={face.crop_url} alt="" width="56" height="56" />
                   {face.selected && <span><Check size={13} strokeWidth={3} aria-hidden="true" /></span>}
@@ -563,20 +583,29 @@ function SearchFields({ runs, runId, session, busy, scanning, job, update, draft
         ) : (
           <label className="td-field">
             Run
-            <select value={runId} disabled={busy || !runs.length} onChange={event => changeDraft({ runId: event.target.value })}>
-              {!validSource && <option value={runId} disabled>{runId ? 'Run unavailable' : 'No runs with photos'}</option>}
-              {runs.map(run => <option value={run.run_id} key={run.run_id}>{run.display_label}</option>)}
-            </select>
+            <span className="td-select-wrap">
+              <select
+                value={runId}
+                title={selectedRun ? formatRunLabel(selectedRun.display_label) : undefined}
+                disabled={busy || !runs.length}
+                onChange={event => changeDraft({ runId: event.target.value })}
+              >
+                {!validSource && <option value={runId} disabled>{runId ? 'Run unavailable' : 'No runs with photos'}</option>}
+                {runs.map(run => <option value={run.run_id} key={run.run_id}>{formatRunLabel(run.display_label)}</option>)}
+              </select>
+              <ChevronDown size={14} aria-hidden="true" />
+            </span>
           </label>
         )}
-        <button className="td-primary" type="button" disabled={!canScan || !validSource} onClick={() => scan()}>
-          {job === 'scan' ? 'Starting scan...' : 'Find photos'}
+        <button className={hasActionableFlags ? undefined : 'td-primary'} type="button"
+          disabled={!canScan || !validSource} onClick={() => scan()}>
+          {job === 'scan' ? 'Starting scan…' : 'Find photos'}
         </button>
         {session?.status === 'scanning' && (
           <div className="td-progress" role="status">
             <progress aria-label="Scanning photos" value={session.total ? session.scanned : undefined}
               max={session.total || 1} />
-            Scanning · {number.format(session.scanned)} / {number.format(session.total)}
+            Scanning {formatNumber(session.scanned)} of {formatNumber(session.total)}
           </div>
         )}
         {session?.status === 'complete' && session.counts.flagged > 0 && (
@@ -598,6 +627,7 @@ interface ActionContext {
 
 interface ResultsProps extends ActionContext {
   session: TakedownSession | null;
+  hasActionableFlags: boolean;
   busy: boolean;
   notice: React.ReactNode;
   draft: PersonDraft;
@@ -606,7 +636,9 @@ interface ResultsProps extends ActionContext {
   onBatch: (ids: string[]) => void;
 }
 
-function Results({ session, busy, notice, draft, changeDraft, onDecide, onBatch, ...actions }: ResultsProps) {
+function Results({
+  session, busy, hasActionableFlags, notice, draft, changeDraft, onDecide, onBatch, ...actions
+}: ResultsProps) {
   const { tab, threshold, showFaceBox } = draft;
   const [applying, setApplying] = useState<TakedownSession | null>(null);
   const [viewing, setViewing] = useState<Selection | null>(null);
@@ -623,8 +655,6 @@ function Results({ session, busy, notice, draft, changeDraft, onDecide, onBatch,
   }, [session?.matches, threshold]);
   const photos = session?.status === 'scanning' ? [] : lists[tab];
   const high = tab === 'pending' ? photos.filter(photo => photo.similarity >= highSimilarity) : [];
-  const hasFlags = actions.peopleWithFlags.length > 0;
-  const canApply = session?.status === 'complete' || actions.peopleWithFlags.some(s => s.session_id !== session?.session_id);
   const found = viewing ? photos.findIndex(photo => photo.photo_id === viewing.id) : -1;
   // Saving a decision removes that photo from this queue. Keep its position.
   const index = found >= 0 ? found : Math.min(viewing?.index ?? 0, photos.length - 1);
@@ -669,10 +699,10 @@ function Results({ session, busy, notice, draft, changeDraft, onDecide, onBatch,
             {source && <span className="td-quiet td-truncate" title={source}>{source}</span>}
           </div>
           {high.length > 0 && (
-            <button type="button" disabled={busy} title={'Flag ' + high.length + ' visible matches'}
-              onClick={() => onBatch(high.map(photo => photo.photo_id))}>Flag ≥ {formatPercent(highSimilarity)}</button>
+            <button type="button" disabled={busy} title={'Flag ' + formatNumber(high.length) + ' visible matches'}
+              onClick={() => onBatch(high.map(photo => photo.photo_id))}>Flag ≥ {formatSimilarity(highSimilarity)}</button>
           )}
-          <button className="td-primary" type="button" disabled={busy || !hasFlags || !canApply}
+          <button className={hasActionableFlags ? 'td-primary' : undefined} type="button" disabled={busy || !hasActionableFlags}
             aria-haspopup="dialog"
             onClick={event => { event.currentTarget.focus(); setApplying(session); }}>
             Apply takedown
@@ -682,15 +712,15 @@ function Results({ session, busy, notice, draft, changeDraft, onDecide, onBatch,
           <div className="td-tabs" role="group" aria-label="Photo decisions">
             {queueKeys.map(key => (
               <button type="button" key={key} aria-pressed={tab === key} onClick={() => changeDraft({ tab: key })}>
-                {queues[key]} <span>({number.format(lists[key].length)})</span>
+                {queues[key]} <span>{formatNumber(lists[key].length)}</span>
               </button>
             ))}
           </div>
           <div className="td-controls">
             <label className="td-sensitivity">
-              Sensitivity
+              Minimum match
               <input type="range" min="22" max="55" step="1" value={threshold}
-                aria-label="Sensitivity" aria-valuetext={threshold + '% minimum similarity'}
+                aria-label="Minimum match" aria-valuetext={threshold + '% minimum similarity'}
                 onChange={event => changeDraft({ threshold: event.target.valueAsNumber })} />
               <span>{threshold}%</span>
             </label>
@@ -728,7 +758,7 @@ function EmptyResults({ session, tab, threshold }: {
   threshold: number;
 }) {
   let title = 'Find photos of one person';
-  let detail = 'Add a reference photo, select their face and choose where to search.';
+  let detail: React.ReactNode = 'Add a reference photo, select their face and choose where to search.';
   if (session?.status === 'scanning') {
     title = 'Looking for matches';
     detail = 'You can review the results when the scan finishes.';
@@ -737,11 +767,13 @@ function EmptyResults({ session, tab, threshold }: {
     detail = 'Check the reference photos and search source, then try again.';
   } else if (tab !== 'pending') {
     title = tab === 'flagged' ? 'No flagged photos' : 'No dismissed photos';
-    detail = tab === 'flagged' ? 'Flag photos to include them in a takedown.' : 'Photos marked “Not them” appear here.';
+    detail = tab === 'flagged'
+      ? 'Flag photos to include them in a takedown.'
+      : <>Photos marked <em>Not them</em> appear here.</>;
   } else if (session?.status === 'complete') {
     title = 'No photos left to check';
     detail = session.counts.pending && threshold > 22
-      ? 'Lower the sensitivity threshold to see more possible matches.'
+      ? 'Lower the minimum match to see more possible matches.'
       : 'Try adding a different reference photo to find more matches.';
   }
   return <div className="td-empty" role="status"><h2>{title}</h2><p>{detail}</p></div>;
@@ -767,11 +799,10 @@ const MatchTile = memo(function MatchTile({ photo, index, disabled, showFaceBox,
   const rh = aspect > frameAspect ? 100 : (frameAspect / aspect) * 100;
   const ox = (100 - rw) / 2;
   const oy = (100 - rh) / 2;
-  const topPct = oy + y1 * rh;
   return (
     <article className="td-tile">
       <button type="button" className="td-photo" aria-haspopup="dialog"
-        aria-label={photo.filename + ', ' + confidence.percent + ' ' + confidence.label + ' confidence match'}
+        aria-label={photo.filename + ', ' + confidence.summary + ' confidence match'}
         onClick={event => {
           event.currentTarget.focus({ preventScroll: true });
           onOpen({ id: photo.photo_id, index });
@@ -788,15 +819,13 @@ const MatchTile = memo(function MatchTile({ photo, index, disabled, showFaceBox,
           {showFaceBox && photo.file_exists && !failed && x2 > x1 && y2 > y1 && (
             <span className="td-tile-face-box" data-confidence={confidence.level} aria-hidden="true" style={{
               left: (ox + x1 * rw) + '%',
-              top: topPct + '%',
+              top: (oy + y1 * rh) + '%',
               width: ((x2 - x1) * rw) + '%',
               height: ((y2 - y1) * rh) + '%',
-            }}>
-              <span className="td-face-tag" data-inside={topPct < 14 || undefined}>{confidence.percent}</span>
-            </span>
+            }} />
           )}
           <span className="td-match" data-confidence={confidence.level}
-            title={`Similarity ${(photo.similarity * 100).toFixed(1)}% (${confidence.label} confidence)`}>
+            title={`Similarity ${formatSimilarity(photo.similarity)} (${confidence.label} confidence)`}>
             {photo.face_crop_url && <img src={photo.face_crop_url} alt="" width="40" height="40" loading="lazy" decoding="async" />}
             <span>{confidence.summary}</span>
           </span>
@@ -804,7 +833,7 @@ const MatchTile = memo(function MatchTile({ photo, index, disabled, showFaceBox,
         <span className="td-truncate" title={photo.filename}>{photo.filename}</span>
       </button>
       <div className="td-quick">
-        {(['flagged', 'dismissed'] as const).map(decision => (
+        {(['dismissed', 'flagged'] as const).map(decision => (
           <button type="button" key={decision} disabled={disabled || decision === photo.decision}
             aria-label={(decision === 'flagged' ? 'Flag ' : 'Not them, ') + photo.filename}
             title={decision === 'flagged' ? 'Flag' : 'Not them'}
@@ -833,6 +862,7 @@ function TakedownLightbox({
   const [referenceIndex, setReferenceIndex] = useState(0);
   const confidence = matchConfidence(photo.similarity);
   const reference = faces[referenceIndex] ?? faces[0];
+  const referenceImage = reference && <img src={reference.crop_url} alt="" width="44" height="44" />;
   const { props, close, focusPreview } = useReviewDialog(onDismiss, stage);
 
   function shortcut(event: KeyboardEvent<HTMLDialogElement>) {
@@ -870,15 +900,20 @@ function TakedownLightbox({
       <header className="td-light-header">
         <div className="td-filename" aria-live="polite" aria-atomic="true">
           <h2 className="td-truncate" title={photo.filename}>{photo.filename}</h2>
-          <span>{confidence.summary} confidence ({photo.similarity.toFixed(2)}) · {index + 1} / {count}</span>
+          <div className="td-light-meta">
+            <span title={`Similarity ${photo.similarity}`}>
+              {confidence.percent} {confidence.label.toLowerCase()} confidence
+            </span>
+            <span>{formatNumber(index + 1)} of {formatNumber(count)}</span>
+          </div>
         </div>
         <div className="td-comparison">
-          {reference && (
-            <button type="button" disabled={faces.length < 2} title={faces.length > 1 ? 'Show next reference' : undefined}
+          {faces.length > 1 ? (
+            <button type="button" title="Show next reference"
               onClick={() => setReferenceIndex(i => (i + 1) % faces.length)}>
-              Reference <img src={reference.crop_url} alt="" width="44" height="44" />
+              Reference {formatNumber(referenceIndex + 1)}/{formatNumber(faces.length)} {referenceImage}
             </button>
-          )}
+          ) : reference && <span>Reference {referenceImage}</span>}
           <span>
             Found
             {photo.face_crop_url
@@ -925,7 +960,8 @@ function boundedView(scale: number, x: number, y: number) {
 function FaceCanvas({ photo, showFaceBox }: Pick<MatchProps, 'photo' | 'showFaceBox'>) {
   const viewport = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
-  const [failed, setFailed] = useState(!photo.file_exists);
+  const [failed, setFailed] = useState(false);
+  const unavailable = !photo.file_exists || failed;
   const [view, setView] = useState(fitView);
   const [fit, setFit] = useState({ width: 0, height: 0 });
 
@@ -948,7 +984,7 @@ function FaceCanvas({ photo, showFaceBox }: Pick<MatchProps, 'photo' | 'showFace
       observer.disconnect();
       img.removeEventListener('load', measure);
     };
-  }, [failed]);
+  }, [unavailable]);
 
   // All offsets are fractions of the *fitted* photo, never the letterboxed
   // viewport. This also preserves the point of interest across resizes.
@@ -976,7 +1012,7 @@ function FaceCanvas({ photo, showFaceBox }: Pick<MatchProps, 'photo' | 'showFace
   }, [width, height]);
 
   const { dragging, gestures } = usePhotoGestures({
-    photoId: photo.photo_id, disabled: failed, zoomed: view.scale > 1,
+    photoId: photo.photo_id, disabled: unavailable, zoomed: view.scale > 1,
     onPan(dx, dy) {
       if (width && height) {
         setView(prev => boundedView(prev.scale, prev.x + dx / width, prev.y + dy / height));
@@ -991,7 +1027,14 @@ function FaceCanvas({ photo, showFaceBox }: Pick<MatchProps, 'photo' | 'showFace
 
   return (
     <div ref={viewport} className="td-viewport" data-zoomed={view.scale > 1} data-dragging={dragging} {...gestures}>
-      {failed ? <p role="status">Full photo unavailable</p> : (
+      {unavailable ? (
+        <div className="td-photo-error">
+          <p role="status">{!photo.file_exists
+            ? 'Original file not found. Check the album folder.'
+            : 'Could not load the full photo.'}</p>
+          {photo.file_exists && <button type="button" onClick={() => setFailed(false)}>Retry photo</button>}
+        </div>
+      ) : (
         <>
           <img ref={image} src={photo.full_url} draggable={false} alt={photo.filename} onError={() => setFailed(true)}
             style={{ transform: 'translate3d(' + view.x * width + 'px,' + view.y * height + 'px,0) scale(' + view.scale + ')' }} />
@@ -1020,6 +1063,15 @@ const actionLabels: Record<TakedownActionMode, string> = {
   quarantine_move: 'Move originals to quarantine folder',
 };
 const modes = Object.keys(actionLabels) as TakedownActionMode[];
+
+function submitLabel(mode: TakedownActionMode, busy: boolean) {
+  switch (mode) {
+    case 'exclude_from_run': return busy ? 'Excluding…' : 'Exclude from run export';
+    case 'export_flagged_list': return busy ? 'Exporting…' : 'Export flagged list';
+    case 'export_clean_album': return busy ? 'Exporting…' : 'Export clean album';
+    case 'quarantine_move': return busy ? 'Moving originals…' : 'Move originals';
+  }
+}
 
 interface RestoreProps {
   onDismiss: () => void;
@@ -1058,8 +1110,8 @@ function useQuarantineRestore(onFilesChanged: RestoreProps['onFilesChanged']) {
       {error && <p role="alert">{error}</p>}
       {(restored || restoring) && <p role="status">
         {restored
-          ? 'Restored ' + number.format(restored.restored_count) + (restored.restored_count === 1 ? ' original file.' : ' original files.')
-          : 'Restoring original files...'}
+          ? 'Restored ' + formatNumber(restored.restored_count) + (restored.restored_count === 1 ? ' original file.' : ' original files.')
+          : 'Restoring original files…'}
       </p>}
     </>
   );
@@ -1179,6 +1231,7 @@ function ActionModal({
   const childName = (move ? 'quarantine' : clean ? 'clean-album' : 'flagged-photos') + '-' + session.session_id.slice(0, 8);
   const waiting = scope.some(s => s.status !== 'complete');
   const request = useMemo(() => ({ mode, session_ids: scope.map(person => person.session_id) }), [scope, mode]);
+  const [planAttempt, setPlanAttempt] = useState(0);
   const [preview, setPreview] = useState<{ request: typeof request; plan?: TakedownActionPlan; error?: string }>();
   const current = preview?.request === request ? preview : undefined;
   const plan = current?.plan;
@@ -1189,10 +1242,10 @@ function ActionModal({
     planTakedown(request).then(plan => {
       if (active) setPreview({ request, plan });
     }).catch(reason => {
-      if (active) setPreview({ request, error: message(reason) });
+      if (active) setPreview({ request, error: message(reason, 'Could not check which photos this action affects.') });
     });
     return () => { active = false; };
-  }, [request, waiting, result]);
+  }, [request, waiting, result, planAttempt]);
   const canSubmit = !busy && !picking && !waiting && plan && plan.flagged_count > 0 && (all || canApplySingle) &&
     (exclude ? !!run : !!directory.trim()) && !(clean && mixed);
 
@@ -1243,10 +1296,10 @@ function ActionModal({
 
   async function copy() {
     if (!result?.output_path) return;
-    try {
-      await navigator.clipboard.writeText(result.output_path);
-      setCopyNote('Path copied.');
-    } catch {
+    const ok = await copyText(result.output_path);
+    if (ok) {
+      setCopyNote('Copied.');
+    } else {
       path.current?.focus();
       path.current?.select();
       setCopyNote('Copy the selected path with your keyboard.');
@@ -1278,7 +1331,12 @@ function ActionModal({
           )}
           {feedback}
           <footer>
-            {!restored && result.output_path && <button type="button" onClick={copy}>Copy path</button>}
+            {!restored && result.output_path && (
+              <button type="button" onClick={copy}>
+                {copyNote === 'Copied.' ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+                {copyNote === 'Copied.' ? 'Copied' : 'Copy path'}
+              </button>
+            )}
             <button ref={done} type="button" className="td-primary" disabled={busy} onClick={close}>Done</button>
           </footer>
         </div>
@@ -1291,7 +1349,7 @@ function ActionModal({
                 <input type="radio" name="scope" value="person" checked={!all} disabled={!canApplySingle}
                   data-initial-focus={!all || undefined} onChange={() => changeScope(false)} />
                 <span>This person only
-                  <span className="td-quiet">{formatPhotoCount(flagged, number)}</span>
+                  <span className="td-quiet">{formatPhotoCount(flagged)}</span>
                 </span>
               </label>
               <label>
@@ -1299,12 +1357,12 @@ function ActionModal({
                   onChange={() => changeScope(true)} />
                 <span>All queued people
                   <span className="td-quiet">
-                    {number.format(peopleWithFlags.length)} {peopleWithFlags.length === 1 ? 'person' : 'people'}
+                    {formatNumber(peopleWithFlags.length)} {peopleWithFlags.length === 1 ? 'person' : 'people'}
                   </span>
                 </span>
               </label>
             </fieldset>
-          ) : <p>{formatPhotoCount(flagged, number)} flagged</p>}
+          ) : <p>{formatPhotoCount(flagged)} flagged</p>}
           {(waiting || mixed || run || album) && (
             <p className="td-quiet">
               {waiting ? 'Complete every selected scan before applying an action.'
@@ -1323,11 +1381,20 @@ function ActionModal({
               </label>
             ))}
           </fieldset>
-          {!waiting && (current?.error ? <p role="alert">{current.error}</p> : (
-            <p role="status">{plan
-              ? formatPhotoCount(plan.affected_count, number)
-                + (clean ? ' to export after exclusions' : ' affected') + ' · verified by path and SHA256'
-              : 'Verifying affected photos…'}</p>
+          {!waiting && (current?.error ? (
+            <div className="td-line">
+              <p role="alert">{current.error}</p>
+              <button type="button" disabled={busy || picking} onClick={() => setPlanAttempt(attempt => attempt + 1)}>
+                Retry check
+              </button>
+            </div>
+          ) : (
+            <p role="status">{plan ? (
+              <>
+                {formatPhotoCount(plan.affected_count)} {clean ? 'to export after exclusions' : 'affected'}
+                <span title="Verified by file path and SHA-256">, files verified</span>
+              </>
+            ) : 'Verifying affected photos…'}</p>
           ))}
           {move ? (
             <p className="td-warning" role="alert">
@@ -1350,23 +1417,19 @@ function ActionModal({
             <label className="td-check">
               <input type="checkbox" checked={annotate} disabled={busy}
                 onChange={event => setAnnotate(event.target.checked)} />
-              Include annotated preview copies (face box + similarity in <code>annotated/</code>)
+              <span>Include annotated preview copies
+                <span className="td-quiet">Face box and similarity in <code>annotated/</code></span>
+              </span>
             </label>
           )}
           {!exclude && !move && (
-            <fieldset className="td-links" disabled={busy}>
-              <legend>Link mode</legend>
-              <label><input type="radio" name="link" value="clone" checked={link === 'clone'}
-                onChange={() => setLink('clone')} /> APFS clone</label>
-              <label><input type="radio" name="link" value="symlink" checked={link === 'symlink'}
-                onChange={() => setLink('symlink')} /> Symlink</label>
-            </fieldset>
+            <LinkModeField value={link} disabled={busy} name="link" className="td-links" onChange={setLink} />
           )}
           {error && <p role="alert">{error}</p>}
           <footer>
             <button type="button" disabled={busy} onClick={close}>Cancel</button>
             <button type="submit" className="td-primary" disabled={!canSubmit}>
-              {busy ? 'Applying...' : move ? 'Move originals' : 'Apply takedown'}
+              {submitLabel(mode, busy)}
             </button>
           </footer>
         </form>

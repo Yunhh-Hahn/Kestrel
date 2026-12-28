@@ -5,8 +5,9 @@ import { Check, CircleAlert, Images, Info, Layers, X } from 'lucide-react';
 import { ApiError, getManifest, saveTransaction, saveOverride } from '../api';
 import { ExportDialog } from '../components/ExportDialog';
 import { LoupeDialog } from '../components/LoupeDialog';
-import { errorMessage, formatPhotoCount } from '../format';
+import { errorMessage, formatNumber, formatPercent, formatPhotoCount } from '../format';
 import { useTriageKeyboard, type TriageActions } from '../hooks/useTriageKeyboard';
+import { nextLoupePhoto } from '../reviewSequence';
 import type {
   ManifestResponse, PhotoItem, TriageDecision, TriageOverride,
 } from '../types';
@@ -164,7 +165,7 @@ function useReviewPhotos(manifest: ManifestResponse) {
 
   function retryReconciliation() {
     setUnverified([]);
-    void reconcile(unverified, unverified.length === 1 ? 'one photo' : unverified.length + ' photos');
+    void reconcile(unverified, unverified.length === 1 ? 'one photo' : formatPhotoCount(unverified.length));
   }
 
   const save = useCallback(async (
@@ -193,7 +194,7 @@ function useReviewPhotos(manifest: ManifestResponse) {
       setItems(previous => previous.map(photo =>
         before.has(photo.id) ? withOverride(photo, overrides[photo.id]) : photo));
     } catch (reason) {
-      const subject = photos.length > 1 ? photos.length + ' burst frames' : photos[0].filename;
+      const subject = photos.length > 1 ? formatNumber(photos.length) + ' burst frames' : photos[0].filename;
       if (!(reason instanceof ApiError && reason.status >= 400 && reason.status < 600)) {
         return reconcile(ids, subject);
       }
@@ -207,9 +208,9 @@ function useReviewPhotos(manifest: ManifestResponse) {
     void save([photo], decision, false, folder);
   }, [save]);
 
-  function saveStack(frames: PhotoItem[], decision: TriageDecision, folder?: string) {
+  const saveStack = useCallback((frames: PhotoItem[], decision: TriageDecision, folder?: string) => {
     void save(frames, decision, true, folder);
-  }
+  }, [save]);
 
   return {
     items, pending, savePhoto, saveStack, error, clearError: () => setError(''),
@@ -302,7 +303,9 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
   const [grouped, setGrouped] = useState(true);
   const [gridCols, setGridCols] = useState(3);
   const [infoOpen, setInfoOpen] = useState(false);
-  const [selection, setSelection] = useState({ id: '', index: 0 });
+  const [selection, setSelection] = useState<{ id: string; index: number; order: PhotoItem[] }>({
+    id: '', index: 0, order: [],
+  });
   const [modal, setModal] = useState<ReviewModal | null>(null);
   const selectedTile = useRef<HTMLButtonElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
@@ -316,11 +319,35 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
     () => filterPhotos(ordered, tier, folder, grouped), [ordered, tier, folder, grouped],
   );
   const hiddenCount = matches.length - tiles.length;
+  const loupeSequence = useMemo(() => {
+    const seq: PhotoItem[] = [];
+    for (const tile of tiles) {
+      if (grouped && tile.review_stack_id) {
+        const members = stacks.get(tile.review_stack_id) ?? [];
+        if (members.length > 1) {
+          seq.push(tile);
+          for (const frame of members) {
+            if (frame.id !== tile.id) seq.push(frame);
+          }
+          continue;
+        }
+      }
+      seq.push(tile);
+    }
+    return seq;
+  }, [tiles, stacks, grouped]);
 
-  // A filtered-out photo yields its position to the next one. A rollback can restore its ID.
   const active = matches.find(photo => photo.id === selection.id)
-    ?? tiles[Math.min(selection.index, tiles.length - 1)];
-  const frames = active?.review_stack_id ? stacks.get(active.review_stack_id) ?? [] : [];
+    ?? (modal?.kind === 'loupe'
+      ? nextLoupePhoto(selection.order, selection.id, loupeSequence)
+      : tiles[Math.min(selection.index, tiles.length - 1)]);
+  const frames = useMemo(() => {
+    if (!active?.review_stack_id) return [];
+    const members = stacks.get(active.review_stack_id) ?? [];
+    if (members.length <= 1) return members;
+    const rep = members.find(f => f.review_stack_representative) ?? members[0];
+    return [rep, ...members.filter(f => f.id !== rep.id)];
+  }, [active?.review_stack_id, stacks]);
   const tileIndex = useCallback((photo: PhotoItem) => {
     if (grouped && photo.review_stack_id) {
       return tiles.findIndex(tile => tile.review_stack_id === photo.review_stack_id);
@@ -328,14 +355,20 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
     return tiles.indexOf(photo);
   }, [tiles, grouped]);
   const index = active ? tileIndex(active) : -1;
+  const loupeIndex = active ? loupeSequence.indexOf(active) : -1;
+  const frameIndex = active ? frames.indexOf(active) : -1;
   const select = useCallback((photo: PhotoItem) => {
-    setSelection({ id: photo.id, index: tileIndex(photo) });
-  }, [tileIndex]);
+    setSelection({ id: photo.id, index: tileIndex(photo), order: loupeSequence });
+  }, [tileIndex, loupeSequence]);
+
+  useLayoutEffect(() => {
+    if (modal?.kind === 'loupe' && active && active.id !== selection.id) select(active);
+  }, [modal, active, selection.id, select]);
 
   function showQueue(name: string | null, queue: Tier) {
     setFolder(name);
     setTier(queue);
-    setSelection({ id: '', index: 0 });
+    setSelection({ id: '', index: 0, order: [] });
     if (sheet.current) sheet.current.scrollTop = 0;
     if (document.activeElement?.matches('button') && !document.activeElement.matches(':focus-visible')) {
       sheet.current?.focus({ preventScroll: true });
@@ -392,12 +425,28 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
     setInfoOpen(value => !value);
   }
 
+  const triageBurst = useCallback((photo: PhotoItem, decision: TriageDecision) => {
+    const members = grouped && photo.review_stack_id ? stacks.get(photo.review_stack_id) ?? [] : [];
+    if (members.length > 1) saveStack(members, decision);
+    else if (statusOf(photo) !== decision) savePhoto(photo, decision);
+  }, [grouped, stacks, saveStack, savePhoto]);
+
   const actions: TriageActions = {
     onTriage: decision => {
-      if (active && statusOf(active) !== decision) savePhoto(active, decision);
+      if (!active) return;
+      if (modal?.kind === 'loupe' || infoOpen) {
+        if (statusOf(active) !== decision) savePhoto(active, decision);
+      } else {
+        triageBurst(active, decision);
+      }
     },
-    onStepPhoto: step => stepTo(tiles[index + step]),
-    onStepSibling: step => stepTo(frames[frames.indexOf(active) + step]),
+    onTriageStack: decision => {
+      if (active) triageBurst(active, decision);
+    },
+    onStepPhoto: step => stepTo(modal?.kind === 'loupe'
+      ? loupeSequence[loupeIndex + step]
+      : tiles[index + step]),
+    onStepSibling: step => stepTo(frames[frameIndex + step]),
     onToggleInfo: toggleInfo,
   };
 
@@ -431,7 +480,7 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
       <CircleAlert size={17} aria-hidden="true" />
       <span>
         The save could not be verified. Reload to check
-        {' '}{unverifiedCount === 1 ? 'one photo' : unverifiedCount + ' photos'} before export.
+        {' '}{unverifiedCount === 1 ? 'one photo' : formatPhotoCount(unverifiedCount)} before export.
       </span>
       <button type="button" onClick={retryReconciliation}>Retry reload</button>
     </div>
@@ -456,9 +505,17 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
   const strip = frames.length > 1 && (
     <BurstStrip frames={frames} active={active} onSelect={select} />
   );
+  const loupeStrip = frames.length > 1 && (
+    <div className="review-loupe-burst">
+      <span className="review-burst-label" role="status">
+        Burst {formatNumber(Math.max(0, frameIndex) + 1)} of {formatNumber(frames.length)}
+      </span>
+      {strip}
+    </div>
+  );
   const drawer = infoOpen && active && (
     <InfoDrawer photo={active} busy={busy} vendorPicker={vendorPicker} strip={strip}
-      stackBusy={stackBusy}
+      inLoupe={modal?.kind === 'loupe'} stackBusy={stackBusy}
       onClose={toggleInfo} onTriage={actions.onTriage}
       onBatch={decision => saveStack(frames, decision)} />
   );
@@ -481,7 +538,7 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
               <span role="status">
                 {formatPhotoCount(matches.length)}
                 {hiddenCount > 0 && (
-                  <> ({hiddenCount} burst {hiddenCount === 1 ? 'duplicate' : 'duplicates'} tucked)</>
+                  <> ({formatNumber(hiddenCount)} burst {hiddenCount === 1 ? 'photo' : 'photos'} hidden)</>
                 )}
               </span>
             </div>
@@ -508,7 +565,7 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
             {tierKeys.map(value => (
               <button key={value} type="button" aria-pressed={tier === value}
                 onClick={() => showQueue(folder, value)}>
-                {tiers[value]} <span>{tierCounts[value]}</span>
+                {tiers[value]} <span>{formatNumber(tierCounts[value])}</span>
               </button>
             ))}
           </div>
@@ -527,7 +584,7 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
                       key={grouped && tile.review_stack_id ? 'stack:' + tile.review_stack_id : 'photo:' + tile.id}
                       photo={photo} selected={selected} count={count} busy={pending.has(photo.id)}
                       buttonRef={selected ? selectedTile : undefined}
-                      onOpen={openLoupe} onTriage={savePhoto}
+                      onOpen={openLoupe} onTriage={triageBurst}
                     />
                   );
                 })}
@@ -548,9 +605,9 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
       </section>
 
       {modal?.kind === 'loupe' && active && (
-        <LoupeDialog photo={active} index={index} count={tiles.length}
+        <LoupeDialog photo={active} index={Math.max(0, loupeIndex)} count={loupeSequence.length}
           actions={actions} onDismiss={dismiss} vendorPicker={vendorPicker}
-          infoButton={infoButton} strip={strip}
+          infoButton={infoButton} strip={loupeStrip}
           notice={<>
             {notice}
             {warning && (
@@ -562,11 +619,30 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
             {alsoCheck.length > 0 && (
               <div className="review-alert review-also-check" role="status">
                 <Info size={17} aria-hidden="true" />
-                <span>Also check: {alsoCheck.map(item => `${item.sponsor} (z=${item.z.toFixed(1)})`).join(', ')}</span>
+                <span>Also check: {alsoCheck.map(item => item.sponsor).join(', ')}</span>
               </div>
             )}
           </>}
-          decisions={<DecisionButtons photo={active} variant="lightbox" busy={busy} onTriage={actions.onTriage} />}>
+          decisions={(
+            <>
+              <DecisionButtons photo={active} variant="lightbox" busy={busy} onTriage={actions.onTriage} />
+              {grouped && frames.length > 1 && (
+                <>
+                  <span className="review-action-divider" aria-hidden="true" />
+                  <div className="review-decisions review-decisions-lightbox">
+                    <button type="button" disabled={stackBusy} aria-keyshortcuts="Shift+K"
+                      onClick={() => saveStack(frames, 'approved')}>
+                      Keep all {formatNumber(frames.length)} <kbd>⇧K</kbd>
+                    </button>
+                    <button type="button" disabled={stackBusy} aria-keyshortcuts="Shift+R"
+                      onClick={() => saveStack(frames, 'rejected')}>
+                      Reject all {formatNumber(frames.length)} <kbd>⇧R</kbd>
+                    </button>
+                  </div>
+                </>
+              )}
+            </>
+          )}>
           {drawer}
         </LoupeDialog>
       )}
@@ -591,13 +667,15 @@ function Vendors({ vendors, folder, onChoose, grouped, onGroup }: VendorsProps) 
   const empty = vendors.filter(({ counts }) => counts.ready + counts.needs_review === 0);
 
   function vendorRow({ name, counts }: Vendor) {
+    const ready = formatNumber(counts.ready);
+    const review = formatNumber(counts.needs_review);
     return (
       <button key={name} type="button" className="review-folder-row" aria-pressed={folder === name}
-        aria-label={name + ', ' + counts.ready + ' ready, ' + counts.needs_review + ' to review'}
+        aria-label={`${name}, ${ready} ready, ${review} to review`}
         title={name} onClick={() => onChoose(name)}>
         <span className="review-vendor-name">{name}</span>
-        <span className={counts.ready > 0 ? 'review-ready' : undefined}>{counts.ready}</span>
-        <span>{counts.needs_review}</span>
+        <span className={counts.ready > 0 ? 'review-ready' : undefined}>{ready}</span>
+        <span>{review}</span>
       </button>
     );
   }
@@ -615,7 +693,7 @@ function Vendors({ vendors, folder, onChoose, grouped, onGroup }: VendorsProps) 
         {visible.map(vendorRow)}
         {empty.length > 0 && (
           <details>
-            <summary>No photos ({empty.length})</summary>
+            <summary>No photos ({formatNumber(empty.length)})</summary>
             {empty.map(vendorRow)}
           </details>
         )}
@@ -625,10 +703,12 @@ function Vendors({ vendors, folder, onChoose, grouped, onGroup }: VendorsProps) 
         <select id={id + '-folder'} value={folder ?? ''} onChange={event => onChoose(event.target.value || null)}>
           <option value="">All vendors</option>
           {visible.map(({ name, counts }) => (
-            <option key={name} value={name}>{name} ({counts.ready} ready, {counts.needs_review} review)</option>
+            <option key={name} value={name}>
+              {name} ({formatNumber(counts.ready)} ready, {formatNumber(counts.needs_review)} review)
+            </option>
           ))}
           {empty.length > 0 && (
-            <optgroup label={'No photos (' + empty.length + ')'}>
+            <optgroup label={'No photos (' + formatNumber(empty.length) + ')'}>
               {empty.map(({ name }) => <option key={name} value={name}>{name}</option>)}
             </optgroup>
           )}
@@ -650,14 +730,18 @@ interface DecisionProps {
   busy: boolean;
   onTriage: TriageActions['onTriage'];
   tabIndex?: number;
+  count?: number;
 }
 
-function DecisionButtons({ photo, variant, busy, onTriage, tabIndex }: DecisionProps) {
+function DecisionButtons({ photo, variant, busy, onTriage, tabIndex, count = 1 }: DecisionProps) {
   const tier = tierOf(photo);
   const restore = tier === 'rejected';
   const positive = restore ? 'Restore' : 'Keep';
   const tile = variant === 'tile';
+  const burst = tile && count > 1;
   const shortcutsActive = !tile || tabIndex === 0;
+  const keepLabel = burst ? `${positive} burst (${formatNumber(count)})` : positive;
+  const rejectLabel = burst ? `Reject burst (${formatNumber(count)})` : 'Reject';
 
   function decide(event: React.MouseEvent<HTMLButtonElement>, decision: TriageDecision) {
     if (tile) event.stopPropagation();
@@ -668,8 +752,8 @@ function DecisionButtons({ photo, variant, busy, onTriage, tabIndex }: DecisionP
     <div className={'review-decisions review-decisions-' + variant}>
       {(!tile || tier !== 'ready') && (
         <button type="button" disabled={busy || statusOf(photo) === 'approved'} tabIndex={tabIndex}
-          aria-label={tile ? positive + ' ' + photo.filename : positive}
-          title={tile ? positive : undefined}
+          aria-label={tile ? (burst ? `${keepLabel} for ${photo.filename}` : `${positive} ${photo.filename}`) : positive}
+          title={tile ? keepLabel : undefined}
           aria-keyshortcuts={shortcutsActive ? 'k a 1' : undefined} onClick={event => decide(event, 'approved')}>
           {variant !== 'lightbox' && <Check size={17} aria-hidden="true" />}
           {!tile && positive}
@@ -678,8 +762,8 @@ function DecisionButtons({ photo, variant, busy, onTriage, tabIndex }: DecisionP
       )}
       {!restore && (
         <button type="button" disabled={busy} tabIndex={tabIndex}
-          aria-label={tile ? 'Reject ' + photo.filename : 'Reject'}
-          title={tile ? 'Reject' : undefined}
+          aria-label={tile ? (burst ? `${rejectLabel} for ${photo.filename}` : `Reject ${photo.filename}`) : 'Reject'}
+          title={tile ? rejectLabel : undefined}
           aria-keyshortcuts={shortcutsActive ? 'r 2' : undefined} onClick={event => decide(event, 'rejected')}>
           {variant !== 'lightbox' && <X size={17} aria-hidden="true" />}
           {!tile && 'Reject'}
@@ -711,7 +795,7 @@ const PhotoTile = memo(function PhotoTile({
   photo, count, selected, busy, buttonRef, onOpen, onTriage,
 }: PhotoTileProps) {
   const tabIndex = selected ? 0 : -1;
-  const burstLabel = count > 1 ? ', burst of ' + count + ' photos' : '';
+  const burstLabel = count > 1 ? ', burst of ' + formatPhotoCount(count) : '';
   const warning = productWarning(photo);
   const alsoCheck = alsoCheckItems(photo);
   return (
@@ -740,11 +824,11 @@ const PhotoTile = memo(function PhotoTile({
         <span className="review-caption">
           <span className="review-truncate" title={photo.filename}>{photo.filename}</span>
           {count > 1 && (
-            <span className="review-stack-count"><Layers size={14} aria-hidden="true" /> {count}</span>
+            <span className="review-stack-count"><Layers size={14} aria-hidden="true" /> {formatNumber(count)}</span>
           )}
         </span>
       </button>
-      <DecisionButtons variant="tile" busy={busy} photo={photo} tabIndex={tabIndex}
+      <DecisionButtons variant="tile" busy={busy} photo={photo} tabIndex={tabIndex} count={count}
         onTriage={decision => onTriage(photo, decision)} />
     </article>
   );
@@ -789,7 +873,7 @@ function VendorPicker({ names, folders, count, busy, onAssign }: {
   const assigned = folders.length === 1 && names.includes(folders[0]) && count === 1;
   return (
     <div className="review-field review-vendor-picker">
-      <label htmlFor={id}>Vendor{count > 1 && ' · all ' + count + ' frames'}</label>
+      <label htmlFor={id}>Vendor{count > 1 && ` (all ${formatNumber(count)} frames)`}</label>
       <select id={id} value={assigned ? folders[0] : ''} disabled={busy}
         onChange={event => onAssign(event.target.value)}>
         {!assigned && <option value="" disabled>{folders.join(' + ')}</option>}
@@ -801,6 +885,7 @@ function VendorPicker({ names, folders, count, busy, onAssign }: {
 
 interface InfoDrawerProps {
   photo: PhotoItem;
+  inLoupe: boolean;
   busy: boolean;
   stackBusy: boolean;
   vendorPicker: React.ReactNode;
@@ -810,7 +895,9 @@ interface InfoDrawerProps {
   onBatch: (decision: TriageDecision) => void;
 }
 
-function InfoDrawer({ photo, busy, stackBusy, vendorPicker, strip, onClose, onTriage, onBatch }: InfoDrawerProps) {
+function InfoDrawer({
+  photo, inLoupe, busy, stackBusy, vendorPicker, strip, onClose, onTriage, onBatch,
+}: InfoDrawerProps) {
   const drawer = useRef<HTMLElement>(null);
   const warning = productWarning(photo);
   const alsoCheck = alsoCheckItems(photo);
@@ -819,16 +906,22 @@ function InfoDrawer({ photo, busy, stackBusy, vendorPicker, strip, onClose, onTr
     drawer.current?.focus({ preventScroll: true });
   }, []);
 
+  const evidence = photo.evidence?.trim();
+  const deferredRecheck = photo.meta_source === 'recheck_review';
+  const productMatch = photo.product_match_z != null;
   const signals = [
-    ['Top routing score', photo.meta_prob?.toFixed(4)],
-    ['Source', photo.meta_source],
+    ['Routing score', photo.meta_prob?.toFixed(4)],
+    ['Routing source', deferredRecheck ? 'recheck_review (deferred recheck)' : photo.meta_source],
     ['Crop source', photo.crop_source],
     ['Confidence', photo.confidence],
     ['Corroborated', photo.corroborated ? 'Yes' : 'No'],
-    ['Host guard triggered', photo.host_guard_triggered ? 'Yes' : 'No'],
-    ['VGR used', photo.vgr_used ? 'Yes' : 'No'],
+    ['Host filter', photo.host_guard_triggered ? 'Yes' : 'No'],
+    ['Visual rescue', photo.vgr_used ? 'Yes' : 'No'],
     ['Rep face similarity', photo.rep_face_sim?.toFixed(3)],
   ];
+  if (photo.product_match_z != null) {
+    signals.push(['Product match z', photo.product_match_z.toFixed(2)]);
+  }
   return (
     <aside ref={drawer} className="review-drawer" aria-label="Photo info" tabIndex={-1}>
       <header>
@@ -851,42 +944,42 @@ function InfoDrawer({ photo, busy, stackBusy, vendorPicker, strip, onClose, onTr
             <h3><Info size={16} aria-hidden="true" /> Also check</h3>
             <div className="review-also-check-chips">
               {alsoCheck.map(item => (
-                <span key={item.sponsor} className="review-also-check-chip">
-                  {item.sponsor} · z = {item.z.toFixed(2)}{item.cos != null ? ` · cos ${item.cos.toFixed(2)}` : ''}
+                <span key={item.sponsor} className="review-also-check-chip"
+                  title={`z=${item.z}` + (item.cos != null ? `, cos=${item.cos}` : '')}>
+                  {item.sponsor}
+                  {item.cos != null && <span>{formatPercent(item.cos)}</span>}
                 </span>
               ))}
             </div>
-            <p>Product reference also matched here. Existing Ready folder is unchanged.</p>
+            <p>Another product reference matched here. Keeping the current Ready folder.</p>
           </section>
         )}
         <section>
           <h3>Why it matched</h3>
-          <p>{photo.evidence?.trim() || 'No match explanation was recorded for this photo.'}</p>
+          {evidence && <p>{evidence}</p>}
+          {productMatch && <p>Matched a product in your reference photos</p>}
+          {!evidence && !productMatch && <p>No match explanation was recorded for this photo.</p>}
         </section>
-        {photo.product_match_z != null && (
-          <p>Product match z = {photo.product_match_z.toFixed(2)}
-            {photo.meta_source === 'recheck_review' && ' · deferred recheck'}</p>
-        )}
-        {vendorPicker}
+        {!inLoupe && vendorPicker}
         {folders.length > 1 && (
           <section>
             <h3>Assigned vendors</h3>
             <p>Keep includes this photo in each listed folder on export. Select one vendor above to narrow it.</p>
-            {folders.map(name => {
-              const score = photo.primary_scores?.[name];
-              return (
+            <dl className="review-assigned-list">
+              {folders.map(name => (
                 <div key={name}>
-                  {name}{score != null && ' · routing score ' + score.toFixed(4)}
+                  <dt>{name}</dt>
+                  <dd title="Routing score">{photo.primary_scores?.[name]?.toFixed(4) ?? 'Unscored'}</dd>
                 </div>
-              );
-            })}
+              ))}
+            </dl>
           </section>
         )}
-        <DecisionButtons photo={photo} busy={busy} variant="drawer" onTriage={onTriage} />
+        {!inLoupe && <DecisionButtons photo={photo} busy={busy} variant="drawer" onTriage={onTriage} />}
         {strip && (
           <section className="review-burst">
             <h3>Burst shots</h3>
-            {strip}
+            {!inLoupe && strip}
             <div className="review-batch">
               <button type="button" disabled={stackBusy} onClick={() => onBatch('approved')}>Keep all</button>
               <button type="button" disabled={stackBusy} onClick={() => onBatch('rejected')}>Reject all</button>

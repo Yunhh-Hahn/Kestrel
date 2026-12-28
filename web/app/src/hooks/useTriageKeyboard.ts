@@ -3,12 +3,16 @@ import type { TriageDecision } from '../types';
 
 export interface TriageActions {
   onTriage: (decision: TriageDecision) => void;
+  onTriageStack?: (decision: TriageDecision) => void;
   onStepPhoto: (delta: number) => void;
   onStepSibling: (direction: -1 | 1) => void;
   onToggleInfo: () => void;
 }
 
-interface Shortcuts extends TriageActions {
+// The vendor lightbox shares photo navigation and zoom without review actions.
+export type PhotoActions = Pick<TriageActions, 'onStepPhoto'> & Partial<TriageActions>;
+
+interface Shortcuts extends PhotoActions {
   enabled?: boolean;
   onToggleLightbox: () => void;
   onStepRow?: (direction: -1 | 1) => void;
@@ -17,7 +21,7 @@ interface Shortcuts extends TriageActions {
 }
 
 export function useTriageKeyboard({
-  enabled = true, onTriage, onStepPhoto, onStepSibling, onToggleInfo,
+  enabled = true, onTriage, onTriageStack, onStepPhoto, onStepSibling, onToggleInfo,
   onToggleLightbox, onStepRow, onZoom, onEscape,
 }: Shortcuts) {
   useEffect(() => {
@@ -43,14 +47,19 @@ export function useTriageKeyboard({
 
       const keep = key === 'k' || key === 'a' || key === '1';
       const reject = key === 'r' || key === '2';
-      if (keep || reject) {
+      if ((keep || reject) && onTriage) {
         event.preventDefault();
-        if (!event.repeat) onTriage(keep ? 'approved' : 'rejected');
+        if (!event.repeat) {
+          const decision = keep ? 'approved' : 'rejected';
+          if (event.shiftKey && onTriageStack) onTriageStack(decision);
+          else onTriage(decision);
+        }
         return;
       }
 
       switch (key) {
         case 'i':
+          if (!onToggleInfo) return;
           if (!event.repeat) onToggleInfo();
           break;
         case 'arrowleft': onStepPhoto(-1); break;
@@ -60,8 +69,11 @@ export function useTriageKeyboard({
           if (!onStepRow) return;
           onStepRow(key === 'arrowup' ? -1 : 1);
           break;
-        case ',': onStepSibling(-1); break;
-        case '.': onStepSibling(1); break;
+        case ',':
+        case '.':
+          if (!onStepSibling) return;
+          onStepSibling(key === ',' ? -1 : 1);
+          break;
         case '+':
         case '=':
         case '-':
@@ -80,5 +92,5 @@ export function useTriageKeyboard({
 
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [enabled, onTriage, onStepPhoto, onStepSibling, onToggleInfo, onToggleLightbox, onStepRow, onZoom, onEscape]);
+  }, [enabled, onTriage, onTriageStack, onStepPhoto, onStepSibling, onToggleInfo, onToggleLightbox, onStepRow, onZoom, onEscape]);
 }

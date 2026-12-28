@@ -1,9 +1,9 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, Minus, Plus, X } from 'lucide-react';
-import { formatPercent } from '../format';
+import { formatNumber, formatPercent } from '../format';
 import { usePhotoGestures, wheelZoomFactor } from '../hooks/usePhotoGestures';
 import { useReviewDialog } from '../hooks/useReviewDialog';
-import { useTriageKeyboard, type TriageActions } from '../hooks/useTriageKeyboard';
+import { useTriageKeyboard, type PhotoActions } from '../hooks/useTriageKeyboard';
 import type { PhotoItem } from '../types';
 
 type Point = { x: number; y: number };
@@ -87,25 +87,29 @@ function usePhotoZoom(photoId: string, unavailable: boolean) {
 }
 
 interface LoupeDialogProps {
-  photo: PhotoItem;
+  photo: Pick<PhotoItem, 'id' | 'filename' | 'file_exists' | 'full_url'>;
   index: number;
   count: number;
-  actions: TriageActions;
+  actions: PhotoActions;
   onDismiss: () => void;
   vendorPicker: ReactNode;
-  infoButton: ReactNode;
+  infoButton?: ReactNode;
   decisions: ReactNode;
-  strip: ReactNode;
-  notice: ReactNode;
-  children: ReactNode;
+  transparentBackdrop?: boolean;
+  strip?: ReactNode;
+  notice?: ReactNode;
+  children?: ReactNode;
 }
 
 export function LoupeDialog({
-  photo, index, count, actions, onDismiss, vendorPicker, infoButton, decisions, strip, notice, children,
+  photo, index, count, actions, onDismiss, vendorPicker, infoButton, decisions, transparentBackdrop, strip, notice, children,
 }: LoupeDialogProps) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const unavailable = !photo.file_exists || failedUrl === photo.full_url;
-  const { viewport, image, scale, dragging, onZoom, gestures } = usePhotoZoom(photo.id, unavailable);
+  const [retryKey, setRetryKey] = useState(0);
+  const imageKey = `${photo.id}:${retryKey}`;
+  const loadFailed = failedUrl === photo.full_url;
+  const unavailable = !photo.file_exists || loadFailed;
+  const { viewport, image, scale, dragging, onZoom, gestures } = usePhotoZoom(imageKey, unavailable);
   const { props, close, focusPreview } = useReviewDialog(onDismiss, viewport);
   useTriageKeyboard({ ...actions, onToggleLightbox: close, onZoom });
 
@@ -114,13 +118,13 @@ export function LoupeDialog({
       <header className="review-loupe-toolbar">
         <div className="review-loupe-title" aria-live="polite" aria-atomic="true">
           <h2 className="review-truncate" title={photo.filename}>{photo.filename}</h2>
-          <span>{index + 1} / {count}</span>
+          <span className="review-loupe-position">{formatNumber(index + 1)} / {formatNumber(count)}</span>
         </div>
         {vendorPicker}
         <div className="review-zoom" role="group" aria-label="Zoom" onClick={focusPreview}>
           <button type="button" aria-label="Zoom out" aria-keyshortcuts="-" disabled={unavailable || scale <= 1}
             onClick={() => onZoom(-1)}><Minus size={18} aria-hidden="true" /></button>
-          <span>{formatPercent(scale)}</span>
+          <span className="review-zoom-level">{formatPercent(scale)}</span>
           <button type="button" aria-label="Zoom in" aria-keyshortcuts="+ =" disabled={unavailable || scale >= 4}
             onClick={() => onZoom(1)}><Plus size={18} aria-hidden="true" /></button>
           <button type="button" aria-keyshortcuts="0" disabled={unavailable} onClick={() => onZoom(0)}>Fit</button>
@@ -135,9 +139,20 @@ export function LoupeDialog({
         <div className="review-loupe-stage" onClick={focusPreview}>
           <div className="review-loupe-viewport" data-initial-focus tabIndex={0} ref={viewport}
             role="region" aria-label="Photo preview" data-zoomed={scale > 1} data-dragging={dragging}
+            data-transparent-backdrop={transparentBackdrop ? 'true' : undefined}
             {...gestures}>
-            {unavailable ? <p role="status">Full photo unavailable</p> : (
-              <img key={photo.id} ref={image} src={photo.full_url} alt={photo.filename}
+            {!photo.file_exists ? (
+              <p className="review-loupe-error" role="status">Original file not found. Check the album folder.</p>
+            ) : loadFailed ? (
+              <div className="review-loupe-error">
+                <p role="status">Could not load the full photo.</p>
+                <button type="button" onClick={() => {
+                  setFailedUrl(null);
+                  setRetryKey(key => key + 1);
+                }}>Retry photo</button>
+              </div>
+            ) : (
+              <img key={imageKey} ref={image} src={photo.full_url} alt={photo.filename}
                 draggable={false} decoding="async" onError={() => setFailedUrl(photo.full_url)} />
             )}
           </div>

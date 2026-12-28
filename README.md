@@ -37,7 +37,7 @@ sorted/
 
 ## Performance
 
-The default **Balanced** preset protects the top 25% of the ranked album, then checks strong sponsor evidence up to 52%. Allow about 54 minutes per 1,000 photos on the test Mac. **Fast** and **High Recall** have planning rates of 42 and 90 minutes. All three use Qwen3.5-4B with the ORPO v2 adapter. See the [preset specification and measurements](docs/standard-web-preset.md) and [review and export notes](docs/album-pipeline.md#standard-web-preset-and-review-options).
+The default **Balanced** preset protects the top 25% of the ranked album, then checks strong sponsor evidence up to 52%. Allow about 54 minutes per 1,000 photos on the test Mac. **Thorough** has a planning rate of 90 minutes per 1,000 photos. Both modes use Qwen3.5-4B with the ORPO v2 adapter. See the [preset specification and measurements](docs/standard-web-preset.md) and [review and export notes](docs/album-pipeline.md#standard-web-preset-and-review-options).
 
 The earlier benchmark below used three event albums (2,368 photos total) on an Apple M2 Mac (16 GB RAM, ~2.2 h per 1,000 photos cold).
 
@@ -76,6 +76,16 @@ python -m web.server
 ```
 
 Open [Kestrel](http://127.0.0.1:8765), download the models in **Setup**, then choose your album and add sponsor logos.
+
+#### Vendor images
+
+In **Vendors → Upload logos**, choose or drop files or folders. Kestrel reads images in all subfolders and ignores file and folder names when assigning vendors. Local OCR joins one to three clear lines with spaces. Kestrel assigns the logo only when the combined text exactly matches a single vendor’s name or short name. This also works if you paste the list or import notes after the logos. Each unmatched logo gets its own editable row. Enter a vendor name and press Tab to name the next row, or use the dropdown to assign an existing vendor.
+
+Use multiple logo variants for each vendor when available. Select files with **+**, use the folder button, or drop a folder directly on the vendor’s row to add all its logos together. Click any thumbnail to zoom, change its type or move it to another vendor. You can also drag a thumbnail to another vendor or drop it in a different reference section to change its type.
+
+Expand **References** on a row to add **Products & prizes**, **Booths** or **Headshots**. Each section accepts files and folders. Enter specific item names, such as “cup noodles”, under **Products & prizes**. Face-only matches stay in *To review*.
+
+Matching vendor names share a single entry for the run, ignoring capitalization and surrounding spaces. **Merge rows** combines manual duplicates in Setup. Kestrel keeps their aliases, products and distinct images. If any matching row has **Folder** unchecked, that vendor gets no export folder.
 
 ### CLI
 

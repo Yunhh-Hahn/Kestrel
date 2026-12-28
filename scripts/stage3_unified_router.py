@@ -54,8 +54,55 @@ def finalize_manifest(manifest, stage1_dir):
     return manifest
 
 
+def _group_tight_review_bursts(
+    ids,
+    metadata,
+    *,
+    destinations,
+    stems,
+    max_burst_seconds=5.0,
+    burst_sim=0.93,
+    near_dup_sim=0.96,
+):
+    """Complete-linkage grouping for near-identical review bursts (no transitive chaining)."""
+    def matches(left, right):
+        if destinations[left] != destinations[right]:
+            return False
+        first = metadata.get(left)
+        second = metadata.get(right)
+        if first is None or second is None:
+            return False
+        (ti, ci), vi = first
+        (tj, cj), vj = second
+        sim = float(vi @ vj)
+        same_cam = bool(ci and ci == cj and ci != '||')
+        close_time = ti is not None and tj is not None and abs(ti - tj) <= max_burst_seconds
+        if same_cam and close_time and sim >= burst_sim:
+            return True
+        if sim >= near_dup_sim:
+            if same_cam and ti is not None and tj is not None:
+                return close_time or stems[left] == stems[right]
+            return True
+        return False
+
+    stacks = []
+    group_of = {}
+    for pid in ids:
+        placed = False
+        for members in stacks:
+            if all(matches(pid, other) for other in members):
+                members.append(pid)
+                group_of[pid] = members[0]
+                placed = True
+                break
+        if not placed:
+            stacks.append([pid])
+            group_of[pid] = pid
+    return group_of
+
+
 def _assign_review_burst_stacks(review_rows, stage1_dir):
-    """Group same-folder burst / near-duplicate photos inside needs_review.
+    """Group same-folder tight burst / near-duplicate photos inside needs_review.
 
     Assigns `review_stack_id` and `review_stack_representative` to each row in-place.
     Returns count of unique review stacks.
@@ -74,6 +121,7 @@ def _assign_review_burst_stacks(review_rows, stage1_dir):
     emb_by_id = {x['id']: x['embedding_file'] for x in rankings['images']}
 
     destinations = {r['id']: frozenset(sponsor_folders(r)) for r in review_rows}
+    stems = {r['id']: Path(r['file']).stem.lower() for r in review_rows}
     meta = {}
     for r in review_rows:
         pid = r['id']
@@ -83,9 +131,8 @@ def _assign_review_burst_stacks(review_rows, stage1_dir):
             except Exception:
                 pass
 
-    from rep_face_rescue import capture_groups
-    groups = capture_groups([r['id'] for r in review_rows], meta, destinations=destinations,
-                            max_burst_seconds=45.0, burst_sim=0.80, near_dup_sim=0.88)
+    groups = _group_tight_review_bursts([r['id'] for r in review_rows], meta,
+                                        destinations=destinations, stems=stems)
     root_to_name = {}
     for r in review_rows:
         root = groups[r['id']]

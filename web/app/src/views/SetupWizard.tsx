@@ -1,13 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Dispatch, FormEvent, SetStateAction } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { Dispatch, DragEvent, FormEvent, SetStateAction } from 'react';
 import {
-  CheckCircle2, ChevronRight, Circle, CircleAlert, FolderOpen, Info, Plus, Trash2, TriangleAlert, Upload, X,
+  Check, CheckCircle2, ChevronRight, Circle, CircleAlert, Copy, FolderOpen, Info, Plus, TriangleAlert, Upload, X,
 } from 'lucide-react';
 import {
   ApiError, createDraft, createRun, extractWithQwen, getModelSetupStatus, isRecord, lintIntake,
   parseSponsorText, pickFolder, startModelSetup, uploadLogos,
 } from '../api';
-import { errorMessage } from '../format';
+import {
+  addReferences, appendValues, extractJsonPayload, isBlankRow, isUnassigned, key, matchLogos, mergeRows, newSponsor, type SponsorRow,
+} from '../vendorRows';
+import { referenceBatches, type ReferenceSelection } from '../referenceFiles';
+import { ImageInput, referenceTypes, VendorTable } from '../components/VendorTable';
+import { TagInput } from '../components/TagInput';
+import { copyText, errorMessage, formatNumber } from '../format';
 import type {
   DraftResponse, EventContextDraft, HealthResponse, LintResponse, ModelSetupStatus, ParseTextResponse, QwenExtractResponse,
   ReferenceAsset, ReferenceKind, RunDetail, RunPreset,
@@ -22,60 +28,25 @@ interface SetupWizardProps {
   onLaunch: (run: RunDetail) => void;
 }
 
-// Keep editable lists as text until serialization so trailing separators survive typing.
-interface SponsorRow {
-  id: string;
-  name: string;
-  aliases: string;
-  products: string;
-  wantFolder: boolean;
-  assets: ReferenceAsset[];
-}
-
 interface Fields {
   event: string;
   album: string;
-  hosts: string;
+  hosts: string[];
   facts: string;
-  stopWords: string;
+  stopWords: string[];
   sponsors: SponsorRow[];
 }
 
-const initialFields: Fields = { event: '', album: '', hosts: '', facts: '', stopWords: '', sponsors: [] };
-
-function split(value: string, separator = ',') {
-  return value.split(separator).map((item) => item.trim()).filter(Boolean);
-}
-
-function key(value: string) {
-  return value.trim().toLowerCase();
-}
-
-function appendValues(value: string, additions: string[], separator = ',') {
-  const values = split(value, separator);
-  const seen = new Set(values.map(key));
-  for (const item of additions) {
-    if (item.trim() && !seen.has(key(item))) {
-      values.push(item.trim());
-      seen.add(key(item));
-    }
-  }
-  return values.join(separator === ',' ? ', ' : separator);
-}
-
-function newSponsor(name = ''): SponsorRow {
-  return { id: crypto.randomUUID(), name, aliases: '', products: '', wantFolder: true, assets: [] };
-}
+const initialFields: Fields = { event: '', album: '', hosts: [], facts: '', stopWords: [], sponsors: [] };
 
 type VendorImport = Omit<QwenExtractResponse, 'raw_warnings'>;
 
 function parseVendorJson(source: string): VendorImport {
-  const fenced = source.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   let data: unknown;
   try {
-    data = JSON.parse(fenced ? fenced[1] : source.trim());
+    data = JSON.parse(source);
   } catch {
-    throw new Error('Paste a valid JSON object or a fenced JSON block. For raw notes, choose Extract offline.');
+    throw new Error('Paste a valid JSON object or a fenced JSON block.');
   }
   if (!isRecord(data)) throw new Error('Expected one JSON object with a sponsors list.');
 
@@ -116,52 +87,23 @@ function parseVendorJson(source: string): VendorImport {
     generic_ocr_stop: strings('generic_ocr_stop'),
   };
   if (!sponsors.length && !result.host_names.length && !result.event_facts.length && !result.generic_ocr_stop.length) {
-    throw new Error('No vendors or event rules found. Use Copy AI prompt to get the expected JSON format.');
+    throw new Error('No vendors or event rules found. Use Copy prompt for the expected JSON format.');
   }
   return result;
 }
 
 function parsedRows(data: ParseTextResponse | VendorImport) {
   const labelsFor = (name: string, mapping: Record<string, string>) => Object.entries(mapping)
-    .filter(([, owner]) => key(owner) === key(name)).map(([label]) => label).join(', ');
+    .filter(([, owner]) => key(owner) === key(name)).map(([label]) => label);
   return data.sponsors.map((name) => ({
     ...newSponsor(name),
     aliases: labelsFor(name, data.name_equivalents),
-    products: 'product_mappings' in data ? labelsFor(name, data.product_mappings) : '',
+    products: 'product_mappings' in data ? labelsFor(name, data.product_mappings) : [],
   }));
 }
 
-function mergeAssets(existing: ReferenceAsset[], incoming: ReferenceAsset[]) {
-  const assets = [...existing];
-  for (const asset of incoming) {
-    if (!assets.some((a) => a.sha256 === asset.sha256 && a.kind === asset.kind)) assets.push(asset);
-  }
-  return assets;
-}
-
-function mergeRows(existing: SponsorRow[], additions: SponsorRow[]) {
-  const rows = [...existing];
-  for (const addition of additions) {
-    const aliases = split(addition.aliases);
-    const index = rows.findIndex((row) => key(row.name) === key(addition.name)
-      || split(row.aliases).some((alias) => key(alias) === key(addition.name))
-      || aliases.some((alias) => key(alias) === key(row.name)));
-    if (index < 0) {
-      rows.push(addition);
-      continue;
-    }
-    const current = rows[index];
-    // A parsed full name can resolve a logo uploaded under an acronym.
-    const useFullName = aliases.some((alias) => key(alias) === key(current.name));
-    rows[index] = {
-      ...current,
-      name: useFullName ? addition.name : current.name,
-      aliases: appendValues(current.aliases, aliases),
-      products: appendValues(current.products, split(addition.products)),
-      assets: mergeAssets(current.assets, addition.assets),
-    };
-  }
-  return rows;
+function factLines(facts: string) {
+  return facts.split('\n').map(line => line.trim()).filter(Boolean);
 }
 
 function serialize(fields: Fields, draftId: string): EventContextDraft {
@@ -169,18 +111,18 @@ function serialize(fields: Fields, draftId: string): EventContextDraft {
     draft_id: draftId,
     event: fields.event.trim(),
     album_dir: fields.album.trim(),
-    host_names: split(fields.hosts),
-    event_facts: split(fields.facts, '\n'),
-    generic_ocr_stop: split(fields.stopWords),
+    host_names: fields.hosts,
+    event_facts: factLines(fields.facts),
+    generic_ocr_stop: fields.stopWords,
     sponsors: fields.sponsors.map((row) => ({
       name: row.name.trim(),
-      aliases: split(row.aliases),
-      products: split(row.products),
+      aliases: row.aliases,
+      products: row.products,
       opt_out: !row.wantFolder,
     })),
-    references: fields.sponsors.flatMap((row) => row.assets.map((asset) => ({
-      ...asset, name: row.name.trim(),
-    }))),
+    // Keep unassigned rows in validation, but only send images with a confirmed owner.
+    references: fields.sponsors.filter(row => row.name.trim()).flatMap(row =>
+      row.assets.map(({ logo_text: _text, source_sha256: _source, ...asset }) => ({ ...asset, name: row.name.trim() }))),
     project_mappings: {},
     partner_display_mappings: {},
     event_stations: [],
@@ -193,7 +135,9 @@ function useIntake(fields: Fields, preset?: RunPreset) {
   const [check, setCheck] = useState<{ draft: EventContextDraft; preset: RunPreset; result: LintResponse }>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const draft = useMemo(() => serialize(fields, draftId), [fields, draftId]);
+  // Leave manual rows editable, but give preflight and launch one canonical vendor per name.
+  const mergedRows = useMemo(() => mergeRows([], fields.sponsors), [fields.sponsors]);
+  const draft = useMemo(() => serialize({ ...fields, sponsors: mergedRows }, draftId), [fields, mergedRows, draftId]);
 
   useEffect(() => {
     if (draftId) return;
@@ -236,80 +180,74 @@ function useIntake(fields: Fields, preset?: RunPreset) {
 
   // Invalidate a successful check synchronously, including during the debounce.
   const checking = check?.draft !== draft || check.preset !== preset;
-  return { draft, lint: check?.result, checking, error, retry };
+  return { draft, mergedRows, lint: check?.result, checking, error, retry };
 }
 
-type ImportAction = 'upload' | 'parse' | 'extract';
+type ImportAction = 'upload' | 'parse' | 'json' | 'extract';
 interface ImportProps {
   draftId: string;
   fields: Fields;
+  mergedRows: SponsorRow[];
   setFields: Dispatch<SetStateAction<Fields>>;
   busy: ImportAction | null;
   setBusy: (action: ImportAction | null) => void;
 }
 
-const referenceTypes = [
-  ['logo', 'Logos'],
-  ['product', 'Products / food / prizes'],
-  ['booth', 'Booth photos'],
-  ['headshot', 'Rep / speaker headshots'],
+const importTabs = [
+  ['images', 'Upload logos'],
+  ['list', 'Paste list'],
+  ['notes', 'Import from notes'],
 ] as const;
+type ImportTab = typeof importTabs[number][0];
 
-const imageDescriptions = {
-  logo: 'logos',
-  product: 'product, food or prize photos',
-  booth: 'booth photos',
-  headshot: 'rep or speaker headshots',
-};
-
-const referenceGuidance = {
-  logo: 'Upload logos for every vendor that needs photos. Website or stock PNG/SVG logos work and automatically add each vendor below.',
-  product: 'Optional. Upload tight photos of giveaways, cans, boxes, bowls, or prizes. In Products, food, or swag below, enter specific multi-word item descriptions (for example, "kraft poke bowl, black and gold VIP card"). Avoid single generic words like "VIP" because those terms also trigger OCR.',
-  booth: 'Optional. Reference photos of a booth or table setup.',
-  headshot: 'Optional. Headshots of sponsor reps or speakers help catch boothless workshops and panels. Face-only matches always stay in Needs review and are never auto-approved.',
-};
-
-const assetKindLabels: Record<ReferenceKind, string> = {
-  logo: 'Logo',
-  product: 'Product',
-  booth: 'Booth',
-  headshot: 'Headshot · Review only',
-};
-
-function ImageInput({ id, disabled, onFiles }: {
-  id: string;
-  disabled: boolean;
-  onFiles: (files: File[]) => void;
-}) {
-  return (
-    <input
-      id={id}
-      type="file"
-      accept=".png,.jpg,.jpeg,.webp,.svg"
-      multiple
-      className="studio-sr"
-      disabled={disabled}
-      onChange={(e) => {
-        onFiles(Array.from(e.target.files ?? []));
-        e.target.value = '';
-      }}
-    />
-  );
-}
-
-function Vendors({ draftId, fields, setFields, busy, setBusy }: ImportProps) {
-  const [kind, setKind] = useState<ReferenceKind>('logo');
-  const [dragging, setDragging] = useState(false);
+function Vendors({ draftId, fields, mergedRows, setFields, busy, setBusy }: ImportProps) {
+  const [importTab, setImportTab] = useState<ImportTab>('images');
+  const [dropZone, setDropZone] = useState<string>();
   const [list, setList] = useState('');
   const [notes, setNotes] = useState('');
   const [manualCopy, setManualCopy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [removedRows, setRemovedRows] = useState<Array<{ row: SponsorRow; index: number }>>([]);
+  const sponsorsRef = useRef(fields.sponsors);
+  useLayoutEffect(() => { sponsorsRef.current = fields.sponsors; }, [fields.sponsors]);
+  const copyTimer = useRef<number | null>(null);
   const [feedback, setFeedback] = useState<{ message: string; error?: boolean }>();
   const uploadDisabled = !draftId || !!busy;
+  const named = mergedRows.filter(row => row.name.trim());
+  const unassigned = mergedRows.filter(isUnassigned);
+
+  useEffect(() => () => {
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+  }, []);
+
+  function selectTab(tab: ImportTab) {
+    if (tab === importTab) return;
+    setImportTab(tab);
+    setFeedback(undefined);
+    setManualCopy(false);
+  }
 
   function addRow() {
     const row = newSponsor();
     setFields((prev) => ({ ...prev, sponsors: [...prev.sponsors, row] }));
     requestAnimationFrame(() => document.getElementById(row.id + 'name')?.focus());
+  }
+
+  function removeVendor(row: SponsorRow, index: number) {
+    setFields((prev) => ({ ...prev, sponsors: prev.sponsors.filter((item) => item.id !== row.id) }));
+    if (!isBlankRow(row)) setRemovedRows((prev) => [...prev, { row, index }]);
+  }
+
+  function undoRemove() {
+    const entry = removedRows.at(-1);
+    if (!entry) return;
+    setRemovedRows(prev => prev.slice(0, -1));
+    setFields(current => {
+      if (current.sponsors.some(item => item.id === entry.row.id)) return current;
+      const sponsors = [...current.sponsors];
+      sponsors.splice(entry.index, 0, entry.row);
+      return { ...current, sponsors };
+    });
   }
 
   async function perform(action: ImportAction, task: () => Promise<void>) {
@@ -330,34 +268,69 @@ function Vendors({ draftId, fields, setFields, busy, setBusy }: ImportProps) {
     }
   }
 
-  function upload(files: File[], rowId?: string) {
-    if (uploadDisabled || !files.length) return;
+  function upload(selection: ReferenceSelection, rowId?: string, kind: ReferenceKind = 'logo') {
+    if (uploadDisabled) return;
     void perform('upload', async () => {
-      const { assets, errors } = await uploadLogos(draftId, kind, files);
-      // Only the bulk dropzone infers a company from the file name.
-      if (rowId) {
-        setFields((prev) => ({
-          ...prev,
-          sponsors: prev.sponsors.map((row) => row.id === rowId
-            ? { ...row, assets: mergeAssets(row.assets, assets) } : row),
-        }));
-      } else {
-        const rows = assets.map((asset) => ({ ...newSponsor(asset.name), assets: [asset] }));
-        setFields((prev) => ({ ...prev, sponsors: mergeRows(prev.sponsors, rows) }));
+      const { batches, skipped } = await referenceBatches(selection);
+      if (!batches.length) throw new Error('No supported images found. Choose PNG, JPEG, WebP, HEIC or SVG files.');
+      const assets: ReferenceAsset[] = [];
+      const errors: string[] = [];
+      for (const [index, batch] of batches.entries()) {
+        if (batches.length > 1) setFeedback({ message: `Uploading batch ${index + 1} of ${batches.length}…` });
+        try {
+          const result = await uploadLogos(draftId, kind, batch, !rowId);
+          assets.push(...result.assets);
+          errors.push(...result.errors);
+        } catch (reason) {
+          if (reason instanceof ApiError && reason.status === 413) {
+            errors.push(`Batch ${index + 1} (${batch[0].name}) was too large. ${reason.message}`);
+            continue;
+          }
+          errors.unshift(`Import stopped at batch ${index + 1} of ${batches.length}. ${errorMessage(reason)}`);
+          break;
+        }
       }
-      const count = assets.length;
+      const { rows, added, duplicates } = addReferences(sponsorsRef.current, assets, rowId);
+      if (added) setFields(prev => ({ ...prev, sponsors: rows }));
+      const count = formatNumber(added);
       setFeedback({
-        message: [`Uploaded ${count} reference${count === 1 ? '' : 's'}.`, ...errors].join(' ').replaceAll(' \u2014 ', '. '),
+        message: [
+          `Uploaded ${count} ${kind === 'logo' ? 'logo' : 'reference'}${added === 1 ? '' : 's'}.`,
+          duplicates ? `Skipped ${formatNumber(duplicates)} duplicate${duplicates === 1 ? '' : 's'}.` : '',
+          skipped ? `Skipped ${formatNumber(skipped)} unsupported file${skipped === 1 ? '' : 's'}.` : '',
+          ...errors.slice(0, 3), errors.length > 3 ? `And ${errors.length - 3} more errors.` : '',
+        ].filter(Boolean).join(' ').replaceAll(' \u2014 ', '. '),
         error: errors.length > 0,
       });
     });
+  }
+
+  function dropTarget(rowId?: string, kind?: ReferenceKind) {
+    const id = rowId ? rowId + (kind ?? '') : 'bulk';
+    return {
+      'data-dragging': dropZone === id,
+      onDragOver(event: DragEvent) {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        if (!uploadDisabled) setDropZone(id);
+      },
+      onDragLeave(event: DragEvent) {
+        if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setDropZone(undefined);
+      },
+      onDrop(event: DragEvent) {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        setDropZone(undefined);
+        if (!event.currentTarget.closest('fieldset:disabled')) upload(event.dataTransfer, rowId, kind);
+      },
+    };
   }
 
   function parse() {
     void perform('parse', async () => {
       const result = await parseSponsorText(list);
       const rows = parsedRows(result);
-      setFields((prev) => ({ ...prev, sponsors: mergeRows(prev.sponsors, rows) }));
+      setFields((prev) => ({ ...prev, sponsors: matchLogos(mergeRows(prev.sponsors, rows)) }));
       const skipped = result.skipped_lines.length;
       setFeedback({
         message: `Found ${rows.length} name${rows.length === 1 ? '' : 's'}.`
@@ -367,11 +340,15 @@ function Vendors({ draftId, fields, setFields, busy, setBusy }: ImportProps) {
   }
 
   async function copyPrompt() {
-    try {
-      await navigator.clipboard.writeText(vendorPrompt);
+    const ok = await copyText(vendorPrompt);
+    if (ok) {
       setManualCopy(false);
-      setFeedback({ message: 'Prompt copied. Paste it into your AI chat, add your notes, then paste the JSON reply here.' });
-    } catch {
+      setCopied(true);
+      setFeedback(undefined);
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 2500);
+    } else {
+      setCopied(false);
       setManualCopy(true);
       setFeedback(undefined);
     }
@@ -381,28 +358,27 @@ function Vendors({ draftId, fields, setFields, busy, setBusy }: ImportProps) {
     const rows = parsedRows(result);
     setFields((prev) => ({
       ...prev,
-      sponsors: mergeRows(prev.sponsors, rows),
+      sponsors: matchLogos(mergeRows(prev.sponsors, rows)),
       hosts: appendValues(prev.hosts, result.host_names),
-      facts: appendValues(prev.facts, result.event_facts, '\n'),
+      facts: appendValues(factLines(prev.facts), result.event_facts).join('\n'),
       stopWords: appendValues(prev.stopWords, result.generic_ocr_stop),
     }));
   }
 
-  function importJson() {
-    try {
-      mergeImport(parseVendorJson(notes));
-      setFeedback({ message: 'JSON imported. Check the vendor list and advanced rules before launch.' });
-    } catch (reason) {
-      setFeedback({ message: errorMessage(reason), error: true });
+  function importNotes() {
+    const jsonPayload = extractJsonPayload(notes);
+    if (jsonPayload !== null) {
+      void perform('json', async () => {
+        mergeImport(parseVendorJson(jsonPayload));
+        setFeedback({ message: 'Imported JSON. Check the vendor list and advanced rules before you launch.' });
+      });
+      return;
     }
-  }
-
-  function extract() {
     void perform('extract', async () => {
       const result = await extractWithQwen({ raw_notes: notes, event_name: fields.event.trim() || undefined });
       mergeImport(result);
       setFeedback({
-        message: ['Draft extracted. Check the company names and advanced rules before launch.',
+        message: ['Extracted a draft. Check the vendor list and advanced rules before you launch.',
           ...result.raw_warnings].join(' '),
       });
     });
@@ -410,238 +386,173 @@ function Vendors({ draftId, fields, setFields, busy, setBusy }: ImportProps) {
 
   return (
     <section aria-labelledby="vendors-heading">
-      <div className="vendor-heading">
-        <h2 id="vendors-heading">Vendors</h2>
-        <p className="studio-hint">Add every sponsor, food vendor, or partner you want to recognize in photos.</p>
-      </div>
-
-      <div className="reference-uploader">
-        <div className="setup-row">
-          <label htmlFor="references">Upload reference images</label>
-          <div className="reference-kind" role="group" aria-label="Reference image type" aria-describedby="reference-guidance">
-            {referenceTypes.map(([id, label]) => (
-              <button
-                type="button"
-                key={id}
-                aria-pressed={id === kind}
-                onClick={() => setKind(id)}
-                disabled={!!busy}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <p className="studio-hint" id="reference-guidance" aria-live="polite">{referenceGuidance[kind]}</p>
-        <label
-          className="reference-drop"
-          htmlFor="references"
-          data-dragging={dragging}
-          aria-disabled={uploadDisabled}
-          onDragOver={(e) => {
-            e.preventDefault();
-            if (!uploadDisabled) setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragging(false);
-            if (!e.currentTarget.control?.matches(':disabled')) upload(Array.from(e.dataTransfer.files));
-          }}
-        >
-          <ImageInput id="references" disabled={uploadDisabled} onFiles={upload} />
-          <Upload size={22} aria-hidden="true" />
-          <span>{busy === 'upload' ? 'Uploading…' : (
-            <>Drop {imageDescriptions[kind]} here or <strong>browse</strong></>
-          )}</span>
-          <span className="studio-hint">PNG, JPEG, WebP or SVG</span>
-        </label>
-      </div>
-
-      <div className="setup-pair sponsor-import">
-        <div className="setup-field">
-          <div className="setup-row import-heading">
-            <label htmlFor="sponsor-list">Paste a vendor list</label>
-          </div>
-          <textarea
-            id="sponsor-list"
-            rows={3}
-            placeholder="One vendor per line or a spreadsheet column"
-            value={list}
-            onChange={(e) => { setList(e.target.value); setFeedback(undefined); }}
-          />
-          <div className="import-actions">
-            <button type="button" disabled={!list.trim() || !!busy} onClick={parse}>
-              {busy === 'parse' ? 'Adding…' : 'Add from list'}
-            </button>
-          </div>
-        </div>
-        <div className="setup-field">
-          <div className="setup-row import-heading">
-            <label htmlFor="notes">Use ChatGPT, Claude, or Gemini</label>
-            <button type="button" onClick={copyPrompt}>Copy AI prompt</button>
-          </div>
-          <textarea
-            id="notes"
-            rows={3}
-            placeholder="Paste AI JSON or raw notes"
-            value={notes}
-            onChange={(e) => { setNotes(e.target.value); setFeedback(undefined); setManualCopy(false); }}
-          />
-          <div className="import-actions">
-            <button type="button" className="studio-primary" onClick={importJson} disabled={!!busy || !notes.trim()}>
-              Import JSON
-            </button>
-            <button type="button" className="import-offline" onClick={extract} disabled={!!busy || !notes.trim()}>
-              {busy === 'extract' ? 'Extracting locally…' : 'Extract offline (local 4B)'}
-            </button>
-          </div>
-        </div>
-      </div>
-      {manualCopy && (
-        <div className="setup-field" role="status">
-          <label htmlFor="vendor-prompt">Clipboard unavailable. Select and copy the prompt below.</label>
-          <textarea id="vendor-prompt" readOnly rows={4} value={vendorPrompt} onFocus={(e) => e.target.select()} />
-        </div>
-      )}
-      {busy === 'extract' && <p className="studio-hint" role="status">Reading notes with the local model…</p>}
-      {feedback && (
-        <p className={feedback.error ? 'studio-error' : 'studio-hint'} role={feedback.error ? 'alert' : 'status'}>
-          {feedback.message}
-        </p>
-      )}
-      <div className="setup-row vendor-list-heading">
-        {fields.sponsors.length ? (
-          <div>
-            <h3>Vendor list</h3>
-            <p className="studio-hint" id="folder-help">
-              Uncheck if a sponsor attended but does not need a photo folder delivered.
-            </p>
-          </div>
-        ) : (
-          <p className="studio-hint">Drop logos above, paste a list, or add a vendor manually.</p>
+      <div className="setup-row vendor-heading">
+        <h2 id="vendors-heading">Vendors{named.length > 0 ? ` (${formatNumber(named.length)})` : ''}</h2>
+        {unassigned.length > 0 && (
+          <button type="button" className="unassigned-link"
+            onClick={() => document.getElementById(unassigned[0].id + 'name')?.focus()}>
+            {formatNumber(unassigned.length)} unassigned
+          </button>
         )}
         <button type="button" onClick={addRow}><Plus size={16} aria-hidden="true" />Add vendor</button>
       </div>
+
+      <div className="vendor-import-tabs" role="tablist" aria-label="Vendor import method">
+        {importTabs.map(([id, label], index) => (
+          <button
+            key={id}
+            id={`vendor-tab-${id}`}
+            type="button"
+            role="tab"
+            aria-selected={importTab === id}
+            aria-controls="vendor-import-panel"
+            tabIndex={importTab === id ? 0 : -1}
+            disabled={!!busy}
+            onClick={() => selectTab(id)}
+            onKeyDown={(e) => {
+              const count = importTabs.length;
+              let next: number;
+              if (e.key === 'ArrowRight') next = (index + 1) % count;
+              else if (e.key === 'ArrowLeft') next = (index + count - 1) % count;
+              else if (e.key === 'Home') next = 0;
+              else if (e.key === 'End') next = count - 1;
+              else return;
+              e.preventDefault();
+              const [tab] = importTabs[next];
+              selectTab(tab);
+              document.getElementById(`vendor-tab-${tab}`)?.focus();
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div
+        className="vendor-import-panel"
+        id="vendor-import-panel"
+        role="tabpanel"
+        aria-labelledby={`vendor-tab-${importTab}`}
+      >
+        {importTab === 'images' && (
+          <div className="reference-drop" aria-disabled={uploadDisabled} {...dropTarget()}>
+            <Upload size={20} aria-hidden="true" />
+            <div className="reference-instructions">
+              <strong>{busy === 'upload' ? 'Uploading…' : 'Drop logos or folders here'}</strong>
+              <span className="studio-hint">{referenceTypes.logo.description}</span>
+            </div>
+            <div className="reference-browse">
+              <label>
+                Choose files
+                <ImageInput id="references" disabled={uploadDisabled} onFiles={upload} />
+              </label>
+              <label>
+                Choose folder
+                <ImageInput id="reference-folder" folder disabled={uploadDisabled} onFiles={upload} />
+              </label>
+              <span className="studio-hint">PNG, JPEG, WebP, HEIC or SVG</span>
+            </div>
+          </div>
+        )}
+        {importTab === 'list' && (
+          <>
+            <textarea
+              id="sponsor-list"
+              aria-label="Vendor list"
+              rows={3}
+              placeholder="One vendor per line or paste a spreadsheet column"
+              value={list}
+              onChange={(e) => { setList(e.target.value); setFeedback(undefined); }}
+            />
+            <div className="import-actions">
+              <button type="button" disabled={!list.trim() || !!busy} onClick={parse}>
+                {busy === 'parse' ? 'Adding…' : 'Add to vendors'}
+              </button>
+            </div>
+          </>
+        )}
+        {importTab === 'notes' && (
+          <>
+            <p className="studio-hint" id="notes-help">
+              Paste raw event notes to extract vendors on this Mac, or copy a prompt to format them with another AI and paste the JSON back.
+            </p>
+            <textarea
+              id="notes"
+              aria-label="Event notes or formatted JSON"
+              aria-describedby="notes-help"
+              rows={3}
+              placeholder="Paste event notes, sponsor sheet, or formatted JSON"
+              value={notes}
+              onChange={(e) => { setNotes(e.target.value); setFeedback(undefined); setManualCopy(false); }}
+            />
+            <div className="import-actions">
+              <button type="button" onClick={importNotes} disabled={!!busy || !notes.trim()}>
+                {busy === 'extract' ? 'Extracting locally…' : busy === 'json' ? 'Importing…' : 'Import from notes'}
+              </button>
+              <button type="button" onClick={copyPrompt}>
+                {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+                {copied ? 'Copied' : 'Copy prompt'}
+              </button>
+            </div>
+            {busy === 'extract' && <p className="studio-hint" role="status">Reading notes with the local model…</p>}
+            {manualCopy && (
+              <div className="setup-field" role="status">
+                <label htmlFor="vendor-prompt">Clipboard unavailable. Select and copy the prompt below.</label>
+                <textarea id="vendor-prompt" readOnly rows={4} value={vendorPrompt} onFocus={(e) => e.target.select()} />
+              </div>
+            )}
+          </>
+        )}
+        {feedback && (
+          <p className={feedback.error ? 'studio-error' : 'studio-hint'} role={feedback.error ? 'alert' : 'status'}>
+            {feedback.message}
+          </p>
+        )}
+      </div>
+      {!fields.sponsors.length && (
+        <p className="studio-hint">
+          Each unmatched logo gets a row. Add logo variants, products, prizes, booths and headshots there.
+        </p>
+      )}
+      {mergedRows.length < fields.sponsors.length && (
+        <div className="setup-row duplicate-vendors">
+          <p>Matching names share one vendor when you run. If any matching row has Folder unchecked, no folder is created.</p>
+          <button type="button" disabled={!!busy} onClick={() => setFields(prev => ({ ...prev, sponsors: mergedRows }))}>
+            Merge rows
+          </button>
+        </div>
+      )}
       {fields.sponsors.length > 0 && (
-        <SponsorTable
+        <VendorTable
           rows={fields.sponsors}
-          kind={kind}
+          named={named}
           upload={upload}
+          dropTarget={dropTarget}
           uploadDisabled={uploadDisabled}
           onChange={(sponsors) => setFields((prev) => ({ ...prev, sponsors }))}
+          onRemoveRow={removeVendor}
         />
       )}
+      {removedRows.length > 0 && (
+        <div className="setup-row duplicate-vendors" role="status">
+          <p>
+            Removed “{removedRows[removedRows.length - 1].row.name.trim() || 'unnamed row'}”.
+            {removedRows.length > 1 && ` (${formatNumber(removedRows.length)} removed)`}
+          </p>
+          <div className="import-actions">
+            <button type="button" onClick={undoRemove}>Undo</button>
+            <button
+              type="button"
+              className="undo-close"
+              aria-label="Close notice"
+              title="Close"
+              onClick={() => setRemovedRows([])}
+            >
+              <X size={15} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
     </section>
-  );
-}
-
-const columns = { name: 'Company or vendor', aliases: 'Short names', products: 'Products, food, or swag' };
-const examples = { name: "Defang, Indomie, Domino's", aliases: 'MLH, EA', products: 'cup noodles, pizza box, energy drink can' };
-
-interface SponsorTableProps {
-  rows: SponsorRow[];
-  kind: ReferenceKind;
-  upload: (files: File[], rowId: string) => void;
-  uploadDisabled: boolean;
-  onChange: (rows: SponsorRow[]) => void;
-}
-
-function SponsorTable({ rows, kind, upload, uploadDisabled, onChange }: SponsorTableProps) {
-  function patch(row: SponsorRow, changes: Partial<SponsorRow>) {
-    onChange(rows.map((item) => item.id === row.id ? { ...item, ...changes } : item));
-  }
-
-  return (
-    <div className="sponsor-matrix">
-      <table aria-labelledby="vendors-heading">
-        <thead>
-          <tr>
-            <th scope="col">Images</th>
-            <th scope="col">{columns.name}</th>
-            <th scope="col">{columns.aliases}</th>
-            <th scope="col">{columns.products}</th>
-            <th scope="col">Folder</th>
-            <th scope="col"><span className="studio-sr">Remove</span></th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, index) => {
-            const name = row.name.trim() || 'row ' + (index + 1);
-            const uploadLabel = 'Add ' + imageDescriptions[kind] + ' for ' + name;
-            return (
-              <tr key={row.id}>
-                <td className="matrix-assets">
-                  <div className="matrix-images">
-                    {row.assets.map((asset) => (
-                      <div key={asset.kind + asset.sha256} style={{ textAlign: 'center' }}>
-                        <button
-                          type="button"
-                          title={assetKindLabels[asset.kind] + ': Remove ' + asset.original_filename}
-                          aria-label={'Remove ' + assetKindLabels[asset.kind] + ' ' + asset.original_filename + ' from ' + name}
-                          onClick={() => patch(row, { assets: row.assets.filter((a) => a !== asset) })}
-                        >
-                          <img src={asset.preview_url} alt={assetKindLabels[asset.kind] + ' ' + asset.original_filename} width={32} height={32} />
-                          <X size={14} />
-                        </button>
-                        {asset.kind === 'headshot' && (
-                          <span className="matrix-kind-label">{assetKindLabels.headshot}</span>
-                        )}
-                      </div>
-                    ))}
-                    <label className="matrix-add" htmlFor={row.id + 'files'} title={uploadLabel} aria-disabled={uploadDisabled}>
-                      <Plus size={16} aria-hidden="true" />
-                      <span className="studio-sr">{uploadLabel}</span>
-                      <ImageInput
-                        id={row.id + 'files'}
-                        disabled={uploadDisabled}
-                        onFiles={(files) => upload(files, row.id)}
-                      />
-                    </label>
-                  </div>
-                </td>
-                {(['name', 'aliases', 'products'] as const).map((field) => (
-                  <td key={field}>
-                    <label htmlFor={row.id + field}>{columns[field]}</label>
-                    <input
-                      id={row.id + field}
-                      value={row[field]}
-                      required={field === 'name'}
-                      pattern={field === 'name' ? '.*\\S.*' : undefined}
-                      placeholder={examples[field]}
-                      aria-label={columns[field] + ' for ' + name}
-                      onChange={(e) => patch(row, { [field]: e.target.value })}
-                    />
-                  </td>
-                ))}
-                <td className="matrix-folder">
-                  <label htmlFor={row.id + 'folder'}>Folder</label>
-                  <input
-                    type="checkbox"
-                    id={row.id + 'folder'}
-                    checked={row.wantFolder}
-                    aria-label={'Folder for ' + name}
-                    aria-describedby="folder-help"
-                    onChange={(e) => patch(row, { wantFolder: e.target.checked })}
-                  />
-                </td>
-                <td className="matrix-remove">
-                  <button
-                    type="button"
-                    title={'Remove ' + name}
-                    aria-label={'Remove ' + name}
-                    onClick={() => onChange(rows.filter((item) => item.id !== row.id))}
-                  >
-                    <Trash2 size={16} />
-                  </button>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      <p className="studio-hint">Separate short names and products with commas.</p>
-    </div>
   );
 }
 
@@ -664,13 +575,14 @@ function Presets({
       <h2>Sorting mode</h2>
       <fieldset className="setup-presets">
         <legend className="studio-sr">Sorting mode</legend>
+        {presets.length === 0 && <p className="studio-hint">Loading sorting modes…</p>}
         {presets.map(({ id, label, description, hours_per_1k }) => (
           <label key={id} htmlFor={id}>
             <input type="radio" id={id} name="preset" value={id} checked={value === id} onChange={() => onChange(id)} />
             <span className="preset-copy">
               <span className="preset-title">
                 {label}
-                <span className="preset-rate">{(rates?.[id] ?? hours_per_1k).toFixed(1)} h / 1k photos</span>
+                <span className="preset-rate">Est. ~{runtime(Math.round((rates?.[id] ?? hours_per_1k) * 60))} / 1,000 photos</span>
               </span>
               <span className="studio-hint">{description}</span>
             </span>
@@ -688,9 +600,8 @@ function Presets({
         <span>
           Match sponsor reps in talks &amp; workshops
           <span className="studio-hint">
-            {hasHeadshots ? 'Uploaded headshots require face matching. Remove them to turn it off.'
-              : 'Finds repeat sponsor appearances in stage and workshop shots.'}
-            {' '}Use only with signed consent. Face-only matches stay in Review.
+            {hasHeadshots && 'Uploaded headshots require face matching. Remove them to turn it off. '}
+            Use face matching only with signed consent. Face-only matches stay in “To review”.
           </span>
         </span>
       </label>
@@ -702,9 +613,9 @@ function Presets({
           onChange={(e) => onNamedOnlyChange(e.target.checked)}
         />
         <span>
-          Skip shared event merch (shirts, totes, sponsor walls)
+          Skip shared event merch
           <span className="studio-hint">
-            Omits the Every sponsor folder from outputs. Does not shorten runtime.
+            Omits shirts, totes, and sponsor walls from the <em>Every sponsor</em> folder. Runtime stays the same.
           </span>
         </span>
       </label>
@@ -764,9 +675,12 @@ function AdvancedRules({ fields, update }: { fields: Fields; update: (changes: P
       <summary><ChevronRight size={18} />Advanced rules (optional)</summary>
       <div className="setup-field">
         <label htmlFor="host-names">Organizer or event names to ignore</label>
-        <input
-          id="host-names" value={fields.hosts} placeholder="Separate names with commas"
-          aria-describedby="hosts-help" onChange={(e) => update({ hosts: e.target.value })}
+        <TagInput
+          id="host-names"
+          values={fields.hosts}
+          placeholder="SFU Surge, StormHacks"
+          ariaDescribedBy="hosts-help"
+          onChange={hosts => update({ hosts })}
         />
         <p id="hosts-help" className="studio-hint">Keep organizer names on signs and shirts from counting as sponsor matches.</p>
       </div>
@@ -790,11 +704,14 @@ function AdvancedRules({ fields, update }: { fields: Fields; update: (changes: P
       </div>
       <div className="setup-field">
         <label htmlFor="ocr-stop">Common sign words to ignore</label>
-        <input
-          id="ocr-stop" value={fields.stopWords} placeholder="cloud, noodle"
-          aria-describedby="stop-help" onChange={(e) => update({ stopWords: e.target.value })}
+        <TagInput
+          id="ocr-stop"
+          values={fields.stopWords}
+          placeholder="cloud, noodle"
+          ariaDescribedBy="stop-help"
+          onChange={stopWords => update({ stopWords })}
         />
-        <p id="stop-help" className="studio-hint">Separate words that appear on many signs with commas.</p>
+        <p id="stop-help" className="studio-hint">Press Enter or comma after each word that appears on many signs.</p>
       </div>
     </details>
   );
@@ -814,8 +731,16 @@ const setupPrompts: Record<string, string> = {
   sponsor_blank: 'Name or remove each empty vendor row.',
   references_missing: 'Add at least one logo or booth photo with a company name.',
 };
+const setupOrder = new Map(Object.keys(setupPrompts).map((code, index) => [code, index]));
 
-function Checklist({ lint, checking, hasAlbumPath }: { lint: LintResponse; checking: boolean; hasAlbumPath: boolean }) {
+function Checklist({ lint, checking, hasAlbumPath, hasUnassigned }: {
+  lint: LintResponse; checking: boolean; hasAlbumPath: boolean; hasUnassigned: boolean;
+}) {
+  const missingVendors = lint.issues.some(({ code }) => code === 'sponsors_missing');
+  const issues = lint.issues
+    .filter(({ code }) => !(missingVendors || hasUnassigned) || code !== 'references_missing')
+    .sort((a, b) => (setupOrder.get(a.code) ?? setupOrder.size) - (setupOrder.get(b.code) ?? setupOrder.size));
+
   return (
     <>
       <ul className="setup-checks">
@@ -824,8 +749,12 @@ function Checklist({ lint, checking, hasAlbumPath }: { lint: LintResponse; check
         ) : lint.ready && (
           <li><CheckCircle2 className="check-ready" size={17} /><span>Pre-flight checks passed</span></li>
         )}
-        {lint.issues.map(({ severity, code, message, suggestion }, index) => {
-          const prompt = code === 'album_missing' && hasAlbumPath ? undefined : setupPrompts[code];
+        {issues.map(({ severity, code, message, suggestion }, index) => {
+          let prompt = code === 'album_missing' && hasAlbumPath ? undefined : setupPrompts[code];
+          if (hasUnassigned && (code === 'sponsors_missing' || code === 'sponsor_blank')) {
+            prompt = missingVendors ? 'Enter a vendor name for each unassigned row.'
+              : 'Enter a vendor name or choose an existing vendor for each unassigned row.';
+          }
           const Icon = prompt ? Circle : severityIcons[severity];
           return (
             <li key={code + index}>
@@ -842,15 +771,19 @@ function Checklist({ lint, checking, hasAlbumPath }: { lint: LintResponse; check
           );
         })}
       </ul>
-      <dl className="setup-stats">
-        <div><dt>Photos</dt><dd>{lint.photo_count.toLocaleString()}</dd></div>
-        <div>
-          <dt>Estimated runtime</dt>
-          <dd>{checking ? 'Updating…' : lint.photo_count ? runtime(lint.estimated_minutes) : 'Unknown'}</dd>
-        </div>
-      </dl>
-      <p className="studio-hint runtime-note">Measured on Apple M2 (16 GB RAM). Faster on M3/M4 Pro/Max or cached reruns.</p>
-      {lint.low_power_mode && <p className="studio-hint power-note">(Low Power Mode: ~2.5x slower)</p>}
+      {hasAlbumPath && (
+        <>
+          <dl className="setup-stats">
+            <div><dt>Photos</dt><dd>{formatNumber(lint.photo_count)}</dd></div>
+            <div>
+              <dt>Estimated runtime</dt>
+              <dd>{checking ? 'Updating…' : lint.photo_count ? runtime(lint.estimated_minutes) : 'Unknown'}</dd>
+            </div>
+          </dl>
+          <p className="studio-hint runtime-note">Based on Apple M2 (16 GB). Newer chips and reruns are faster.</p>
+        </>
+      )}
+      {lint.low_power_mode && <p className="studio-hint power-note">Low Power Mode can make runs take about 2.5 times as long.</p>}
     </>
   );
 }
@@ -987,10 +920,11 @@ export function SetupWizard({
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState('');
   const [showContextPreview, setShowContextPreview] = useState(false);
-  const { draft, lint, checking, error, retry } = useIntake(fields, preset);
-  const hasHeadshots = draft.references.some(asset => asset.kind === 'headshot');
+  const { draft, mergedRows, lint, checking, error, retry } = useIntake(fields, preset);
+  const hasHeadshots = mergedRows.some(row => row.assets.some(asset => asset.kind === 'headshot'));
+  const hasUnassigned = mergedRows.some(isUnassigned);
   const needsSetup = !!health && tools.some(([, field, optional]) => !optional && !health[field]);
-  const canLaunch = !!health && !!preset && lint?.ready && !checking && !error && !busy && !launching && !pickingFolder
+  const canLaunch = !!health && !!preset && lint?.ready && !hasUnassigned && !checking && !error && !busy && !launching && !pickingFolder
     && !activeRunId && !externalPipelineRunning && !needsSetup;
 
   function update(changes: Partial<Fields>) {
@@ -1065,7 +999,7 @@ export function SetupWizard({
                     onChange={(e) => update({ album: e.target.value })}
                   />
                   <button type="button" disabled={pickingFolder} onClick={chooseFolder}>
-                    <FolderOpen size={16} />{pickingFolder ? 'Choosing…' : 'Choose folder...'}
+                    <FolderOpen size={16} />{pickingFolder ? 'Choosing…' : 'Choose folder…'}
                   </button>
                 </div>
                 {folderError && <p className="studio-error" role="alert">{folderError}</p>}
@@ -1073,7 +1007,7 @@ export function SetupWizard({
             </div>
           </section>
           <Vendors
-            draftId={draft.draft_id} fields={fields} setFields={setFields}
+            draftId={draft.draft_id} fields={fields} mergedRows={mergedRows} setFields={setFields}
             busy={busy} setBusy={setBusy}
           />
           <Presets
@@ -1098,7 +1032,7 @@ export function SetupWizard({
                   <p>{error}</p>
                   <button type="button" onClick={retry}>Retry check</button>
                 </div>
-              ) : lint ? <Checklist lint={lint} checking={checking} hasAlbumPath={!!draft.album_dir} /> : (
+              ) : lint ? <Checklist lint={lint} checking={checking} hasAlbumPath={!!draft.album_dir} hasUnassigned={hasUnassigned} /> : (
                 <p className="studio-hint">{draft.draft_id ? 'Checking setup…' : 'Starting a local draft…'}</p>
               )}
             </div>
@@ -1120,13 +1054,13 @@ export function SetupWizard({
           <div className="setup-actions">
             {externalPipelineRunning ? (
               <p className="studio-hint" role="status">
-                An external pipeline process is running. You can launch a new run when it finishes.
+                Another process is sorting photos. You can start a new run when it finishes.
               </p>
             ) : activeRunId && (
               <button type="button" onClick={() => onShowRun(activeRunId)}>View active run</button>
             )}
             {launchError && <p className="studio-error" role="alert">{launchError}</p>}
-            <button type="submit" className="studio-primary" disabled={!canLaunch}>
+            <button type="submit" className={needsSetup ? undefined : 'studio-primary'} disabled={!canLaunch}>
               {launching ? 'Launching…' : 'Launch run'}
             </button>
           </div>

@@ -13,10 +13,11 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Literal
+from typing import Literal, get_args
 from uuid import uuid4
 
-from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from PIL import Image, ImageOps
 import pillow_heif
@@ -31,6 +32,7 @@ if __package__ in (None, ""):
 from scripts import presets
 from web import export_service as exports, intake_translator as intake, run_manager as runs, takedown
 from web.export_service import review_lock
+from scripts.ocr_reference_candidates import run_ocr
 
 logger = logging.getLogger(__name__)
 JPEG_PREVIEW_SUFFIXES = {".heic", ".heif", ".tif", ".tiff"}
@@ -101,21 +103,47 @@ def parse_text(raw_text: str = Body(embed=True)):
     return intake.parse_sponsor_text(raw_text)
 
 
-@app.post("/api/intake/upload-logos")
-def upload_logos(draft_id: str = Form(), kind: runs.Kind = Form(), files: list[UploadFile] = File()):
+@app.post(runs.VENDOR_UPLOAD_PATH)
+async def upload_logos(request: Request):
+    async with request.form(max_files=runs.MAX_VENDOR_FILES) as form:
+        draft_id, kind, files = form.get("draft_id"), form.get("kind"), form.getlist("files")
+        if not isinstance(draft_id, str) or kind not in get_args(runs.Kind):
+            raise HTTPException(422, "Select a draft and reference type.")
+        if not files or any(isinstance(file, str) for file in files):
+            raise HTTPException(422, "Choose at least one reference image.")
+        read_text = kind == "logo" and form.get("read_logo_text") == "true"
+        return await run_in_threadpool(_save_references, draft_id, kind, files, read_text)
+
+
+def _save_references(draft_id, kind, files, read_text):
     directory = runs._draft_dir(draft_id)
-    runs.check_uploads(files)
     assets, errors = [], []
     for file in files:
         try:
-            data = file.file.read(runs.MAX_UPLOAD_BYTES + 1)
-            assets.append(intake.process_logo_upload(data, file.filename or "", directory, kind))
+            assets.append(intake.process_logo_upload(file.file, file.filename or "", directory, kind))
         except ValueError as exc:
             errors.append(f"{Path(file.filename or 'reference').name} — {exc}")
         except OSError:
             logger.exception("Reference upload failed")
             errors.append("Could not save a reference. Check available disk space.")
+    if read_text and assets and runs._ocr_available():
+        # Text is an optional hint for exact matches to the organizer's list.
+        # A failed recognition must never discard an otherwise successful upload.
+        try:
+            _read_logo_text(assets)
+        except Exception:
+            logger.warning("Could not read local logo text. Leaving logos unassigned.", exc_info=True)
     return dict(draft_id=draft_id, assets=assets, errors=errors)
+
+
+def _read_logo_text(assets):
+    images = [dict(id=asset["sha256"], file=asset["file"]) for asset in assets]
+    result = run_ocr({"images": images}, binary=runs.OCR, max_edge=1024, upright_first=True)
+    for asset, image in zip(assets, result["images"], strict=True):
+        lines = next(r["text"] for r in image["rotations"] if r["rotation_clockwise"] == 0)
+        if (1 <= len(lines) <= 3
+                and all(line.get("confidence", 0) >= 0.9 and line.get("text", "").strip() for line in lines)):
+            asset["logo_text"] = " ".join(" ".join(line["text"].split()) for line in lines)
 
 
 @app.get("/api/intake/logo/{draft_id}/{asset_name}")

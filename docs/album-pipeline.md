@@ -77,11 +77,10 @@ The studio reads mode settings and planning rates from `scripts/presets.py`. See
 
 | Mode | First pass | Planning time per 1,000 photos |
 | --- | --- | ---: |
-| Fast (`fast_named`) | Protect 17%, then judge strong evidence up to 35%. Skip exemplar rescue and retain up to 30 skipped photos for review. | 42 min |
 | Balanced (`balanced`, default) | Protect 25%, then judge strong evidence up to 52%. Use sponsor yield, 3% exemplar rescue and 1.5% deferred rechecks. | 54 min |
 | High Recall (`high_recall`) | Judge the full 52% shortlist without early stopping. | 90 min |
 
-Balanced passes `--prioritize-ready --ready-head-percent 25 --shortlist-fraction 0.52 --sponsor-yield --recheck-deferred --max-unresolved-fraction 0`. Only genuinely uncertain model decisions enter Company unresolved. All three web modes use the pinned SigLIP2 revision, Qwen3.5-4B with the ORPO v2 adapter at 0.5, `--enum-escape` and meta fusion. None starts 9B automatically. The independent `--named-only` option skips shared merchandise without reducing compute.
+Balanced passes `--prioritize-ready --ready-head-percent 25 --shortlist-fraction 0.52 --sponsor-yield --recheck-deferred --max-unresolved-fraction 0`. Only genuinely uncertain model decisions enter Company unresolved. Both web modes use the pinned SigLIP2 revision, Qwen3.5-4B with the ORPO v2 adapter at 0.5, `--enum-escape` and meta fusion. None starts 9B automatically. The independent `--named-only` option skips shared merchandise without reducing compute.
 
 Use face matching only with signed consent. Uploading a headshot enables matching until you remove all headshots. Face-only matches stay in Review. The studio snapshots headshots for the run, and the CLI verifies their hashes. Confirm each product and sponsor pairing before launch.
 

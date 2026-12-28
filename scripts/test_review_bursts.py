@@ -121,3 +121,34 @@ class ReviewBurstTests(unittest.TestCase):
         result = self.run_bursts()
         self.assertEqual((result['added'], result['named']), (0, 1))
         self.assertEqual(self.target['folder'], 'Acme')
+
+    def test_tight_burst_grouping_splits_loose_pairs_and_chains(self):
+        dest = {k: frozenset({'RBC'}) for k in ('a', 'b', 'c', 'd', 'e', 'f')}
+        stems = {'a': 'dsc_3445', 'b': 'dsc_3448', 'c': 'dsc_3022', 'd': 'dsc_3023', 'e': 'dsc_0231', 'f': 'dsc_0231'}
+        # a <-> b is 41s apart with sim=0.81 (must NOT stack)
+        # c <-> d is 1s apart with sim=0.98 (MUST stack)
+        # e <-> f is same stem re-export with sim=0.97 (MUST stack)
+        meta = {
+            'a': ((0.0, 'cam'), np.array([1.0, 0.0])),
+            'b': ((41.0, 'cam'), np.array([0.81, np.sqrt(1 - 0.81**2)])),
+            'c': ((100.0, 'cam'), np.array([0.0, 1.0])),
+            'd': ((101.0, 'cam'), np.array([0.19, np.sqrt(1 - 0.19**2)])),
+            'e': ((200.0, 'cam'), np.array([0.7071, -0.7071])),
+            'f': ((250.0, 'cam'), np.array([0.69, -0.7238])),
+        }
+        groups = bursts._group_tight_review_bursts(list(dest), meta, destinations=dest, stems=stems)
+        self.assertNotEqual(groups['a'], groups['b'])
+        self.assertEqual(groups['c'], groups['d'])
+        self.assertEqual(groups['e'], groups['f'])
+
+        # Complete linkage: x matches y, y matches z, x does not match z -> z starts its own stack.
+        c_dest = {k: frozenset({'RBC'}) for k in ('x', 'y', 'z')}
+        c_stems = {k: k for k in c_dest}
+        c_meta = {
+            'x': ((0.0, 'cam'), np.array([1.0, 0.0])),
+            'y': ((2.0, 'cam'), np.array([0.94, np.sqrt(1 - 0.94**2)])),
+            'z': ((4.0, 'cam'), np.array([0.766, np.sqrt(1 - 0.766**2)])),
+        }
+        c_groups = bursts._group_tight_review_bursts(['x', 'y', 'z'], c_meta, destinations=c_dest, stems=c_stems)
+        self.assertEqual(c_groups['x'], c_groups['y'])
+        self.assertNotEqual(c_groups['z'], c_groups['x'])

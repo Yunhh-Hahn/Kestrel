@@ -75,10 +75,13 @@ class CachedRunTests(unittest.TestCase):
     def setUp(self):
         import tempfile
         from pathlib import Path
+        from unittest.mock import patch
         from PIL import Image
         from reference_retrieval import digest,MODEL,REVISION,PREPROCESS
         self.temporary=tempfile.TemporaryDirectory();self.addCleanup(self.temporary.cleanup)
         self.root=Path(self.temporary.name)
+        # Keep the shared inference lock inside this fixture, including callers in other suites.
+        self.enterContext(patch('fast_reference_sort.ROOT', self.root))
         image=self.root/'original.png';reference=self.root/'logo.png'
         Image.new('RGB',(3,3),'red').save(image);Image.new('RGB',(2,2),'blue').save(reference)
         self.row={'id':digest(image),'file':str(image)}

@@ -52,22 +52,14 @@ class _Preset:
 
 _PRESETS = {p.id: p for p in (
     _Preset(
-        'fast_named', 'Fast',
-        'Checks the top 17%, then strong sponsor signals up to 35%. '
-        'Keeps up to 30 top skipped photos for quick skimming.',
-        hours_per_1k=0.7, shortlist_fraction=0.35, ready_head_fraction=0.17,
-        sponsor_yield=True, adaptive_stop=True, auto_rescue_fraction=0.0, max_unresolved_fraction=0.03,
-    ),
-    _Preset(
         DEFAULT_PRESET_ID, 'Balanced (Recommended)',
-        'Checks the top 25%, then strong sponsor signals up to 52%. '
-        'Company unresolved holds only genuine uncertain photos.',
+        'Checks likely sponsor photos and sets uncertain shots aside to review. Best for most events.',
         hours_per_1k=0.9, shortlist_fraction=DEFAULT_SHORTLIST_FRACTION, ready_head_fraction=0.25,
         sponsor_yield=True, adaptive_stop=True, recheck_deferred=True,
     ),
     _Preset(
-        'high_recall', 'High Recall (Overnight)',
-        'Checks the full 52% shortlist with no early stopping for maximum sponsor recovery.',
+        'high_recall', 'Thorough',
+        'Checks more of the album to catch distant or subtle logos.',
         hours_per_1k=1.5, shortlist_fraction=DEFAULT_SHORTLIST_FRACTION, ready_head_fraction=0.0,
         sponsor_yield=False, adaptive_stop=False,
     ),
@@ -105,8 +97,6 @@ def build_preset_argv(preset_id: str, *, named_only: bool = False,
         argv.append('--no-adaptive-stop')
     if p.recheck_deferred:
         argv.append('--recheck-deferred')
-    if p.auto_rescue_fraction != DEFAULT_AUTO_RESCUE:
-        argv += ['--auto-rescue-fraction', f'{p.auto_rescue_fraction:g}']
     argv += ['--max-unresolved-fraction', f'{p.max_unresolved_fraction:g}']
     if named_only:
         argv.append('--named-only')

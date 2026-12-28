@@ -8,8 +8,10 @@ import os
 import tempfile
 from pathlib import Path
 import re
+import shutil
 import sys
 from types import SimpleNamespace
+from typing import BinaryIO
 
 import cairosvg
 from PIL import Image, ImageOps
@@ -17,6 +19,8 @@ from pydantic import BaseModel, ConfigDict
 
 from scripts import presets
 from scripts.stage2_sponsor_attribution import detect_low_power_mode
+from scripts.fast_reference_sort import canonicalizer
+from scripts.ocr_reference_candidates import normalized
 
 
 _TIER = r"(?:platinum|gold|silver|bronze|in[- ]?kind|community|diamond|presenting)"
@@ -38,6 +42,14 @@ _PRODUCT = re.compile(
     r"pizza|noodle|bull|drink|gaming|steelseries|indomie|domino|\bt1\b|merch|caf[eé]|ice cream|"
     r"coffee|burger|energy|snack|food|hardware|keyboard|headset|\b(?:amd|huion)\b", re.I,
 )
+_GENERIC_PRODUCT_TERMS = frozenset({
+    "vip", "card", "bowl", "cup", "box", "bag", "tote", "shirt", "tshirt", "hoodie", "hat", "cap",
+    "sticker", "stickers", "pin", "lanyard", "badge", "bottle", "can", "drink", "drinks", "snack",
+    "snacks", "food", "pizza", "burger", "coffee", "tea", "water", "noodle", "noodles", "merch",
+    "swag", "prize", "prizes", "gift", "booth", "table", "sign", "banner", "team", "club", "free",
+    "pass", "ticket", "coupon", "voucher", "pen", "notebook", "mouse", "keyboard", "headset",
+    "laptop", "phone", "charger", "cable", "cube", "toy",
+})
 MAX_PIXELS = 120_000_000
 MAX_REFERENCE_EDGE = 4096
 
@@ -117,24 +129,28 @@ def _rasterize(svg: bytes) -> bytes:
                             output_height=max(1, round(height * scale)))
 
 
-def process_logo_upload(file_bytes: bytes, filename: str, dest_dir: Path, kind: str) -> dict:
+def process_logo_upload(file_bytes: bytes | BinaryIO, filename: str, dest_dir: Path, kind: str) -> dict:
     """Normalize an upload below a draft. Preserve the source hash for album exclusion."""
     filename = Path(filename.replace("\\", "/")).name
     suffix = Path(filename).suffix.lower()
     if kind not in {"logo", "product", "booth", "headshot"} or suffix not in {".png", ".jpg", ".jpeg", ".webp", ".svg", ".heic", ".heif"}:
         raise ValueError("Use a PNG, JPEG, WebP, HEIC or SVG logo, product, booth or headshot reference.")
+    # Read directly from the spooled upload instead of copying large files into memory.
+    source = BytesIO(file_bytes) if isinstance(file_bytes, bytes) else file_bytes
+    source_hash = hashlib.file_digest(source, "sha256").hexdigest()
+    source.seek(0)
     try:
         if suffix in {".heic", ".heif"}:
             from scripts.image_decode import open_rgb
             with tempfile.NamedTemporaryFile(suffix=suffix) as raw_tmp:
-                raw_tmp.write(file_bytes)
+                shutil.copyfileobj(source, raw_tmp)
                 raw_tmp.flush()
                 with open_rgb(raw_tmp.name) as image:
                     check_dimensions(image)
                     rgba = image.convert("RGBA")
         else:
-            data = _rasterize(file_bytes) if suffix == ".svg" else file_bytes
-            with Image.open(BytesIO(data), formats=["PNG", "JPEG", "WEBP"]) as image:
+            data = BytesIO(_rasterize(source.read())) if suffix == ".svg" else source
+            with Image.open(data, formats=["PNG", "JPEG", "WEBP"]) as image:
                 check_dimensions(image)
                 rgba = ImageOps.exif_transpose(image).convert("RGBA")
         if max(rgba.size) > MAX_REFERENCE_EDGE:
@@ -146,8 +162,6 @@ def process_logo_upload(file_bytes: bytes, filename: str, dest_dir: Path, kind: 
     except Exception as exc:
         raise ValueError("Invalid or oversized image. Use at most 120 megapixels and 24,576 pixels per edge.") from exc
 
-    name = infer_sponsor_from_filename(filename)
-    source_hash = hashlib.sha256(file_bytes).hexdigest()
     png = buf.getvalue()
     digest = hashlib.sha256(png).hexdigest()
     draft = Path(dest_dir).resolve()
@@ -155,7 +169,8 @@ def process_logo_upload(file_bytes: bytes, filename: str, dest_dir: Path, kind: 
     assets.mkdir(parents=True, exist_ok=True)
     if assets.is_symlink():
         raise ValueError("Invalid assets directory.")
-    path = assets / f"{slug(name)}-{source_hash}.png"
+    # The filename is only a storage label. Ownership is set when building the draft.
+    path = assets / f"{slug(infer_sponsor_from_filename(filename))}-{source_hash}.png"
     out = tempfile.NamedTemporaryFile(dir=assets, delete=False)
     try:
         with out:
@@ -170,7 +185,7 @@ def process_logo_upload(file_bytes: bytes, filename: str, dest_dir: Path, kind: 
                 raise ValueError("Existing asset differs from the upload.")
     finally:
         Path(out.name).unlink(missing_ok=True)
-    return {"name": name, "kind": kind, "file": str(path), "sha256": digest,
+    return {"name": "", "kind": kind, "file": str(path), "sha256": digest, "source_sha256": source_hash,
             "original_filename": filename, "preview_url": f"/api/intake/logo/{draft.name}/{path.name}"}
 
 
@@ -201,6 +216,92 @@ def build_context_json(draft: dict) -> dict:
     if stops := _strings(s.lower() for s in draft.get("generic_ocr_stop", [])):
         context["generic_ocr_stop"] = stops
     return context
+
+
+def _lint_vendor_terms(context: dict, names: list[str], references: list[dict], report):
+    alias_pairs, product_pairs = [], []
+    seen_aliases, seen_products = set(), set()
+
+    def record_pair(pairs, seen, term, owner):
+        term = str(term).strip()
+        owner = str(owner).strip()
+        if not term or not owner:
+            return
+        pair_key = (term.casefold(), owner.casefold())
+        if pair_key not in seen:
+            seen.add(pair_key)
+            pairs.append((term, owner))
+
+    for entry in context.get("sponsors", []):
+        if not isinstance(entry, dict):
+            continue
+        owner = entry.get("name", "").strip()
+        for term in entry.get("aliases") or ():
+            record_pair(alias_pairs, seen_aliases, term, owner)
+        for term in entry.get("products") or ():
+            record_pair(product_pairs, seen_products, term, owner)
+    for term, owner in (context.get("name_equivalents") or {}).items():
+        record_pair(alias_pairs, seen_aliases, term, owner)
+    for term, owner in (context.get("product_mappings") or {}).items():
+        record_pair(product_pairs, seen_products, term, owner)
+
+    generic_products = []
+    seen_generic = set()
+    for term, _owner in product_pairs:
+        words = re.findall(r"[^\W_]+", term.casefold())
+        term_key = term.casefold()
+        if (len(words) == 1 and (len(words[0]) <= 3 or words[0] in _GENERIC_PRODUCT_TERMS)
+                and term_key not in seen_generic):
+            seen_generic.add(term_key)
+            generic_products.append(term)
+    if generic_products:
+        report("warning", "generic_product_terms",
+               "Generic or short product terms can trigger false OCR matches: " + ", ".join(generic_products),
+               "Use specific multi-word item descriptions (for example, “kraft poke bowl” instead of “bowl” or “VIP”).")
+
+    sponsor_names = {normalized(n) for n in names}
+    host_name_set = {normalized(h) for h in context.get("host_names", []) if h.strip()}
+    term_owners = {}
+    term_display = {}
+    for term, owner in [*alias_pairs, *product_pairs]:
+        term_key = normalized(term)
+        term_display.setdefault(term_key, term)
+        term_owners.setdefault(term_key, set()).add(normalized(owner))
+    term_collisions = []
+    for term_key, owners in term_owners.items():
+        if (len(owners) > 1
+                or (term_key in sponsor_names and any(o != term_key for o in owners))
+                or term_key in host_name_set):
+            term_collisions.append(term_display[term_key])
+    if term_collisions:
+        report("warning", "term_collision",
+               "Ambiguous short names or items collide across vendors or hosts: " + ", ".join(term_collisions),
+               "Keep each short name and item unique to one vendor and separate from organizer names.")
+
+    # Use the same lookup as the album CLI, including generated acronyms and punctuation.
+    if names:
+        try:
+            canonical = canonicalizer(dict(context, sponsors=[{"name": name} for name in names],
+                                           name_equivalents=dict(alias_pairs), product_mappings=dict(product_pairs)))
+        except ValueError as exc:
+            report("error", "ambiguous_sponsors", str(exc))
+        else:
+            unresolved = _strings(r["name"] for r in references if not canonical(r["name"]))
+            if unresolved:
+                report("error", "reference_owner", "Cannot resolve reference owners: " + ", ".join(unresolved),
+                       "Check vendor names and remove conflicting short names or item names.")
+
+    long_terms = []
+    seen_long = set()
+    for term, _owner in [*alias_pairs, *product_pairs]:
+        term_key = term.casefold()
+        if len(re.findall(r"\S+", term)) > 6 and term_key not in seen_long:
+            seen_long.add(term_key)
+            long_terms.append(term)
+    if long_terms:
+        report("warning", "long_vendor_terms",
+               "Long phrases in short names or items are unlikely to match: " + ", ".join(long_terms),
+               "Keep short names and item labels brief (at most 6 words), and put full sentences in Extra event notes.")
 
 
 def lint_intake(album_dir: str | Path, context: dict, references: list[dict],
@@ -243,7 +344,7 @@ def lint_intake(album_dir: str | Path, context: dict, references: list[dict],
     if headshots:
         unit = "image" if len(headshots) == 1 else "images"
         report("info", "headshot_references",
-               f"Rep/speaker headshot matching is enabled for {len(headshots)} {unit}; face-only matches stay in Needs review.")
+               f"Headshot matching is enabled for {len(headshots)} {unit}. Face-only matches stay in “To review”.")
 
     def tokens(name):
         return set(re.findall(r"[^\W_]{3,}", name.casefold()))
@@ -257,7 +358,9 @@ def lint_intake(album_dir: str | Path, context: dict, references: list[dict],
     unmapped = [n for n in names if _PRODUCT.search(n) and n.casefold() not in mapped]
     if unmapped:
         report("warning", "product_mappings", "Possible product sponsors without mappings include "
-               + ", ".join(unmapped), "Add distinctive product names or branded giveaways.")
+               + ", ".join(unmapped), "Expand References on that vendor row to add specific product names or photos.")
+
+    _lint_vendor_terms(context, names, references, report)
     covered.update(r["name"].strip().casefold() for r in products)
     for alias, owner in context.get("name_equivalents", {}).items():
         if alias.casefold() in covered:

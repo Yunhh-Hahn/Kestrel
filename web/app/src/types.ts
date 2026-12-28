@@ -1,7 +1,7 @@
 export type ThemeMode = 'dark' | 'light';
 export type WorkspaceTab = 'setup' | 'run' | 'review' | 'takedown';
 
-export type RunPreset = 'balanced' | 'high_recall' | 'fast_named';
+export type RunPreset = 'balanced' | 'high_recall';
 export type ReferenceKind = 'logo' | 'product' | 'booth' | 'headshot';
 export type TriageDecision = 'approved' | 'rejected' | 'needs_review';
 export type ExportLinkMode = 'clone' | 'symlink';
@@ -30,7 +30,8 @@ export interface HealthResponse {
 }
 
 export interface ReferenceAsset {
-  name: string;
+  logo_text?: string;
+  source_sha256?: string;
   kind: ReferenceKind;
   file: string;
   sha256: string;
@@ -56,7 +57,7 @@ export interface EventContextDraft {
   project_mappings: Record<string, string>;
   partner_display_mappings: Record<string, string>;
   event_stations: string[];
-  references: ReferenceAsset[];
+  references: (Omit<ReferenceAsset, 'logo_text' | 'source_sha256'> & { name: string })[];
 }
 
 export interface DraftResponse {
@@ -155,7 +156,7 @@ export interface RunDetail extends RunSummary {
   stages: StageState[];
   log_tail: string;
   error: string | null;
-  preset: RunPreset | null;
+  preset: string | null;
   album_dir: string | null;
 }
 

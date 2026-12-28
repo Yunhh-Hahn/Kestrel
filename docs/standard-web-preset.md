@@ -1,14 +1,13 @@
 # Kestrel — Clean Standard Preset Specification
 
-This document describes the cleaned 3-mode preset contract (**Fast**, **Balanced**, **High Recall**) as of December 27, 2026. Overfit post-Stage-3 patches, broken `prewarm_ocr_vlm_cache`, dead `_order_protected_head_evidence_first`, and speculative `--early-none-margin` were removed.
+This document describes the cleaned 2-mode preset contract (**Balanced**, **High Recall**) as of December 27, 2026. Overfit post-Stage-3 patches, broken `prewarm_ocr_vlm_cache`, dead `_order_protected_head_evidence_first`, and speculative `--early-none-margin` were removed.
 
-## 1. Three-mode preset contract
+## 1. Two-mode preset contract
 
-Shared by all 3 modes: Qwen3.5-4B MLX 4-bit, ORPO v2 LoRA (`0.5`), `--enum-escape`, `--fusion-mode meta` (`t_auto = 0.73`, `t_review = 0.22`), `product_z_review` (`z >= 3.0`, `cos >= 0.65`, honoring `blocked` rejections), non-destructive `also_check` chips (including on `Every sponsor` rows), burst recovery (`recover_bursts`), and the face-matching toggle. **"Skip shared event merch (`--named-only`)"** is an independent checkbox because it saves zero compute.
+Shared by both modes: Qwen3.5-4B MLX 4-bit, ORPO v2 LoRA (`0.5`), `--enum-escape`, `--fusion-mode meta` (`t_auto = 0.73`, `t_review = 0.22`), `product_z_review` (`z >= 3.0`, `cos >= 0.65`, honoring `blocked` rejections), non-destructive `also_check` chips (including on `Every sponsor` rows), burst recovery (`recover_bursts`), and the face-matching toggle. **"Skip shared event merch (`--named-only`)"** is an independent checkbox because it saves zero compute.
 
 | Mode | CLI ID | Exact mode flags | Planning rate (`h/1k`) | Behavior |
 |---|---|---|---:|---|
-| **Fast** | `fast_named` | `--prioritize-ready --ready-head-percent 17 --shortlist-fraction 0.35 --sponsor-yield --auto-rescue-fraction 0 --max-unresolved-fraction 0.03` | **0.7** (~42 min/1k) | Judges top 17%, then strong evidence to 35%; keeps up to `min(30, max(15, 3%))` skipped photos for skimming. |
 | **Balanced (default)** | `balanced` | `--prioritize-ready --ready-head-percent 25 --shortlist-fraction 0.52 --sponsor-yield --recheck-deferred --max-unresolved-fraction 0` | **0.9** (~54 min/1k) | Judges top 25%, then strong evidence to 52%; `Company unresolved` holds only genuine `vlm_uncertain` photos (`0–3`/album). |
 | **High Recall (overnight)** | `high_recall` | `--shortlist-fraction 0.52 --no-adaptive-stop --max-unresolved-fraction 0` | **1.5** (~90 min/1k) | Judges the full 52% shortlist with no early stopping and no automatic 9B escalation. |
 

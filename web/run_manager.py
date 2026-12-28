@@ -53,6 +53,11 @@ ID = re.compile(r"[A-Za-z0-9_-]+")
 ASSET = re.compile(r"[a-z0-9-]+-([a-f0-9]{64})\.png")
 
 logger = logging.getLogger(__name__)
+VENDOR_UPLOAD_PATH = "/api/intake/upload-logos"
+# Keep large single-request imports compatible while bounding multipart spooling.
+# These limits apply per request, independently of takedown reference limits.
+MAX_VENDOR_FILES = 2048
+MAX_VENDOR_REQUEST_BYTES = 512 * 1024 * 1024
 MAX_FILES = 64
 MAX_UPLOAD_BYTES = 128 * 1024 * 1024
 MAX_REQUEST_BYTES = 512 * 1024 * 1024
@@ -67,14 +72,15 @@ class UploadLimit:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] != "POST":
             return await self.app(scope, receive, send)
-        remaining = MAX_REQUEST_BYTES
+        limit = MAX_VENDOR_REQUEST_BYTES if scope["path"] == VENDOR_UPLOAD_PATH else MAX_REQUEST_BYTES
+        remaining = limit
 
         async def limited_receive():
             nonlocal remaining
             message = await receive()
             remaining -= len(message.get("body", b""))
             if remaining < 0:
-                mb = MAX_REQUEST_BYTES // (1024 * 1024)
+                mb = limit // (1024 * 1024)
                 raise HTTPException(413, f"Upload exceeds the {mb} MiB request limit.")
             return message
 

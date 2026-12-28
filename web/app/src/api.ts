@@ -115,8 +115,9 @@ export function uploadLogos(
   draftId: string,
   kind: ReferenceKind,
   files: File[],
+  readLogoText: boolean,
 ): Promise<UploadLogosResponse> {
-  return uploadFiles('/api/intake/upload-logos', files, { draft_id: draftId, kind });
+  return uploadFiles('/api/intake/upload-logos', files, { draft_id: draftId, kind, read_logo_text: String(readLogoText) });
 }
 
 export function lintIntake(draft: EventContextDraft, preset?: RunPreset): Promise<LintResponse> {

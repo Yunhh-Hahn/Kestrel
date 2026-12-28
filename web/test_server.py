@@ -129,6 +129,30 @@ class TranslationTests(unittest.TestCase):
             self.assertIn("Demo Pizza", messages["headshot_only"])
             self.assertNotIn("Demo Pizza", messages["missing_logos"])
 
+    def test_lint_intake_vendor_term_guardrails(self):
+        album = Path(self.enterContext(TemporaryDirectory()))
+        (album / "photo.jpg").touch()
+        long_note = "This sponsor gave away green cubes at the front desk"
+        ctx = {
+            "event": "Demo",
+            "host_names": ["SFU Surge"],
+            "sponsors": [
+                {"name": "Acme", "aliases": ["AC", "SFU Surge"], "products": ["VIP", "kraft poke bowl", "shared merch"]},
+                {"name": "Beta", "aliases": ["Acme", long_note], "products": ["Ryzen", "shared merch"]},
+            ],
+        }
+        check = intake.lint_intake(album, ctx, [dict(kind="logo", name="Acme")])
+        self.assertFalse(check["ready"])
+        self.assertIn("reference_owner", {i["code"] for i in check["issues"] if i["severity"] == "error"})
+        issues = {i["code"]: i["message"] for i in check["issues"] if i["severity"] == "warning"}
+        self.assertIn("VIP", issues["generic_product_terms"])
+        self.assertNotIn("kraft poke bowl", issues["generic_product_terms"])
+        self.assertNotIn("Ryzen", issues["generic_product_terms"])
+        for expected in ("shared merch", "Acme", "SFU Surge"):
+            self.assertIn(expected, issues["term_collision"])
+        self.assertIn(long_note, issues["long_vendor_terms"])
+        self.assertTrue(intake.lint_intake(album, ctx, [dict(kind="logo", name="Beta")])["ready"])
+
     def test_legacy_path_relocation(self):
         base = Path(self.enterContext(TemporaryDirectory())).resolve()
         repo = base / "repo"
@@ -170,7 +194,22 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(result["draft_id"], draft_id)
         self.assertEqual(len(result["errors"]), 1)
         self.assertEqual(len(result["assets"]), 1)
-        return make_draft(draft_id, self.album, result["assets"])
+        asset, = result["assets"]
+        self.assertEqual(asset["name"], "")
+        self.assertEqual(asset["source_sha256"], hashlib.sha256(image).hexdigest())
+        return make_draft(draft_id, self.album, [dict(asset, name="AMD")])
+
+    def test_preflight_blocks_unresolvable_reference_owners_before_launch(self):
+        draft = self.upload()
+        for alias in ("AMD", "A.M.D."):
+            draft["sponsors"][1]["aliases"] = [alias]
+            check = self.client.post("/api/intake/lint", json={"draft": draft}).json()
+            self.assertFalse(check["ready"])
+            self.assertIn("reference_owner", {issue["code"] for issue in check["issues"]})
+            self.assertEqual(self.client.post("/api/runs", json={"draft": draft}).status_code, 400)
+        draft["sponsors"][1].update(name="A.M.D.", aliases=[])
+        check = self.client.post("/api/intake/lint", json={"draft": draft}).json()
+        self.assertIn("ambiguous_sponsors", {issue["code"] for issue in check["issues"]})
 
     def test_pick_folder_uses_prompt_argument_and_preserves_root(self):
         endpoint = "/api/system/pick-folder"
@@ -220,7 +259,70 @@ class StudioTests(unittest.TestCase):
         (qwen / "part2.safetensors").unlink()
         self.assertFalse(self.client.get("/api/health").json()["qwen9b_available"])
 
-    def test_reference_file_limits_and_private_publication(self):
+    def test_vendor_folder_has_no_request_or_file_count_limit(self):
+        draft = self.client.post("/api/intake/draft").json()["draft_id"]
+        files = [("files", (f"{i}.png", b"image")) for i in range(1001)]
+        with (patch.object(manager, "MAX_REQUEST_BYTES", 1), patch.object(manager, "MAX_UPLOAD_BYTES", 1),
+              patch.object(intake, "process_logo_upload", return_value={}) as save):
+            result = self.client.post(manager.VENDOR_UPLOAD_PATH, files=files, data={"draft_id": draft, "kind": "logo"})
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(save.call_count, len(files))
+
+    def test_vendor_upload_limits_apply_to_each_request_independently(self):
+        data = {"draft_id": self.client.post("/api/intake/draft").json()["draft_id"], "kind": "logo"}
+        files = [("files", ("amd.svg", SVG))]
+        with patch.object(manager, "MAX_VENDOR_REQUEST_BYTES", 100):
+            self.assertEqual(self.client.post(manager.VENDOR_UPLOAD_PATH, data=data, files=files).status_code, 413)
+        with patch.object(manager, "MAX_VENDOR_FILES", 1):
+            self.assertEqual(self.client.post(manager.VENDOR_UPLOAD_PATH, data=data, files=files * 2).status_code, 400)
+            for _ in range(2):
+                self.assertEqual(self.client.post(manager.VENDOR_UPLOAD_PATH, data=data, files=files).status_code, 200)
+
+    def test_bulk_logo_text_is_optional_and_only_returns_one_to_three_clear_lines(self):
+        draft = self.client.post("/api/intake/draft").json()["draft_id"]
+
+        def upload(kind="logo", read_text="true"):
+            response = self.client.post(manager.VENDOR_UPLOAD_PATH, files=[("files", ("unknown.svg", SVG))],
+                                        data={"draft_id": draft, "kind": kind, "read_logo_text": read_text})
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(response.json()["errors"])
+            return response.json()["assets"][0]
+
+        with patch.object(manager, "_ocr_available", return_value=True), patch.object(server, "run_ocr") as ocr:
+            self.assertNotIn("logo_text", upload("product"))
+            self.assertNotIn("logo_text", upload(read_text="false"))
+            ocr.assert_not_called()
+            line = dict(text="Indomie", confidence=0.98)
+            red = dict(text="Red", confidence=0.95)
+            bull = dict(text="Bull", confidence=0.95)
+            three = [dict(text="Major", confidence=0.92), dict(text="League", confidence=0.92),
+                     dict(text="Hacking", confidence=0.92)]
+            for lines, expected in (
+                ([line], "Indomie"),
+                ([red, bull], "Red Bull"),
+                (three, "Major League Hacking"),
+                ([], None),
+                ([red, bull, red, bull], None),
+                ([line, dict(line, confidence=0.35)], None),
+                ([dict(text="   ", confidence=0.99)], None),
+            ):
+                ocr.return_value = {"images": [{"rotations": [{"rotation_clockwise": 0, "text": lines}]}]}
+                self.assertEqual(upload().get("logo_text"), expected)
+            ocr.side_effect = OSError("unavailable")
+            with self.assertLogs(server.logger, level="WARNING"):
+                self.assertNotIn("logo_text", upload())
+
+    def test_vendor_upload_requires_a_valid_draft_kind_and_file(self):
+        endpoint = manager.VENDOR_UPLOAD_PATH
+        draft = self.client.post("/api/intake/draft").json()["draft_id"]
+        valid = {"draft_id": draft, "kind": "logo"}
+        files = [("files", ("logo.svg", SVG))]
+        for body in (dict(valid, kind="invalid"), {"kind": "logo"}):
+            self.assertEqual(self.client.post(endpoint, data=body, files=files).status_code, 422)
+        self.assertEqual(self.client.post(endpoint, data=dict(valid, files="not an upload")).status_code, 422)
+        self.assertEqual(self.client.post(endpoint, data=dict(valid, draft_id="../"), files=files).status_code, 404)
+
+    def test_reference_dimensions_and_private_publication(self):
         draft = self.upload("headshot")
         path = Path(draft["references"][0]["file"])
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -228,9 +330,6 @@ class StudioTests(unittest.TestCase):
         def send():
             return self.client.post(endpoint, data={"draft_id": draft["draft_id"], "kind": "headshot"},
                                     files=[("files", ("amd-logo.svg", SVG))])
-        for name in ("MAX_FILES", "MAX_REQUEST_BYTES", "MAX_UPLOAD_BYTES"):
-            with patch.object(manager, name, 0):
-                self.assertEqual(send().status_code, 413, name)
         with patch.object(intake, "MAX_PIXELS", 10):
             self.assertFalse(send().json()["assets"])
         path.write_bytes(b"keep me")
@@ -257,17 +356,17 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(balanced["photo_count"], 100)
         self.assertEqual(balanced["estimated_minutes"], 5)
         self.assertEqual(balanced["preset_rates_hours_per_1k"],
-                         dict(fast_named=0.7, balanced=0.9, high_recall=1.5))
-        for preset, expected in (("fast_named", 4), ("high_recall", 9)):
-            result = self.client.post(endpoint, json=dict(draft=draft, preset=preset)).json()
-            self.assertEqual(result["estimated_minutes"], expected)
+                         dict(balanced=0.9, high_recall=1.5))
+        result = self.client.post(endpoint, json=dict(draft=draft, preset="high_recall")).json()
+        self.assertEqual(result["estimated_minutes"], 9)
         request = dict(draft=draft, preset="high_recall")
         with patch.object(intake, "detect_low_power_mode", return_value=True):
             slow = self.client.post(endpoint, json=request).json()
         self.assertEqual(slow["estimated_minutes"], 22)
         self.assertEqual(slow["preset_rates_hours_per_1k"],
-                         dict(fast_named=1.75, balanced=2.25, high_recall=3.75))
-        self.assertEqual(self.client.post(endpoint, json=dict(draft=draft, preset="other")).status_code, 422)
+                         dict(balanced=2.25, high_recall=3.75))
+        for invalid in ("fast_named", "other"):
+            self.assertEqual(self.client.post(endpoint, json=dict(draft=draft, preset=invalid)).status_code, 422)
 
     def ready_models(self):
         make_snapshot(manager.SIGLIP_SNAPSHOTS).rename(manager.SIGLIP_SNAPSHOTS / manager.presets.SIGLIP_REVISION)
@@ -321,6 +420,17 @@ class StudioTests(unittest.TestCase):
                         self.assertTrue(args.lora_adapter)
                         self.assertFalse(args.product_check)
                         self.assertFalse(args.escalation_model)
+
+    def test_multiple_logo_variants_for_one_vendor_reach_the_same_run_gallery(self):
+        draft = self.upload()
+        for color in (b"red", b"black", b"white", b"green"):
+            variant = self.upload("logo", draft["draft_id"], image=SVG.replace(b"blue", color))
+            draft["references"].extend(variant["references"])
+        root, _ = self.launch_run(draft, preset="balanced")
+        logos = json.loads((root / "gallery.json").read_text())["references"]
+        self.assertEqual([(r["name"], r["kind"]) for r in logos], [("AMD", "logo")] * 5)
+        self.assertEqual(len({r["sha256"] for r in logos}), 5)
+        self.assertEqual([r["sha256"] for r in logos], [r["sha256"] for r in draft["references"]])
 
     def test_product_upload_requires_main_gallery_and_splits_at_launch(self):
         product_svg = SVG.replace(b"blue", b"purple")

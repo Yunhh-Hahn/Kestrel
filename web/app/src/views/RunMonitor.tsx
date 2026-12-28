@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, CircleAlert } from 'lucide-react';
 import { cancelRun, getRun, subscribeRunStream } from '../api';
-import { errorMessage } from '../format';
+import { errorMessage, formatRunLabel } from '../format';
 import type { RunDetail, StageState } from '../types';
 
 interface RunMonitorProps {
@@ -11,7 +11,7 @@ interface RunMonitorProps {
   onReview: (id: string) => void;
 }
 
-const stageLabels = ['Evidence', 'Stage 2 attribution', 'Stage 3 fusion', 'Export'];
+const stageLabels = ['Scan photos and text', 'Sponsor matching', 'Scoring & grouping', 'Ready to export'];
 const statuses = {
   idle: 'Idle', running: 'Running', complete: 'Complete', failed: 'Failed', cancelled: 'Cancelled',
 };
@@ -194,7 +194,7 @@ export function RunMonitor({ runId, onJumpToSetup, onUpdate, onReview }: RunMoni
           <>
             <div className="run-row">
               <div>
-                <h1>{run.display_label || run.event}</h1>
+                <h1>{formatRunLabel(run.display_label || run.event)}</h1>
                 {run.album_dir && <p className="studio-hint studio-path">{run.album_dir}</p>}
               </div>
               <div className="run-actions">
