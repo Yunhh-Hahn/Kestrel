@@ -8,7 +8,6 @@ export function formatPercent(value: number) {
   return Math.round(value * 100) + '%';
 }
 
-// Never round up across threshold boundaries (e.g. 0.499 stays 49% so "Flag >= 50%" never disagrees).
 export function formatSimilarity(value: number) {
   return Math.floor(Math.max(0, Math.min(1, value)) * 100 + 1e-9) + '%';
 }
@@ -31,7 +30,6 @@ export async function copyText(text: string): Promise<boolean> {
       await navigator.clipboard.writeText(text);
       return true;
     } catch {
-      // Fall through to execCommand fallback for embedded webviews / restricted contexts.
     }
   }
   const area = document.createElement('textarea');

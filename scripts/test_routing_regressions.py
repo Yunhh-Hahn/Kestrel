@@ -1,4 +1,3 @@
-"""Regression tests for P1 Stage 1, OCR, Stage 2, Stage 2.5, rep-face, and Stage 3 fixes."""
 import json
 import tempfile
 import unittest
@@ -23,7 +22,7 @@ from stage25_exemplar_rescue import compute_exemplar_zscores
 from stage3_meta_fusion import calibrate_conformal_thresholds, emeans_rescue_rejected
 
 
-class P1SpecFixTests(unittest.TestCase):
+class RoutingRegressionTests(unittest.TestCase):
     def test_exif_prefers_datetime_original_and_empty_cam(self):
         class FakeExif(dict):
             def get_ifd(self, tag):
@@ -123,7 +122,6 @@ class P1SpecFixTests(unittest.TestCase):
         }
         pkt = {'ocr_hits': [], 'product_hits': [], 'shared_hits': [], 'visual_top5': [], 'family_counts': {}}
 
-        # "has a purple" must NOT match SAP
         d1 = apply_guardrails({
             'evidence': 'T-shirt has a purple AMD logo on the front.',
             'route': 'sponsor', 'primary_sponsors': ['AMD'], 'secondary_sponsors': [], 'confidence': 'high',
@@ -131,21 +129,18 @@ class P1SpecFixTests(unittest.TestCase):
         self.assertEqual(d1['route'], 'sponsor')
         self.assertEqual(d1['primary_sponsors'], ['AMD'])
 
-        # "Several people wearing StormHacks t-shirts" must NOT auto-route Every sponsor
         d2 = apply_guardrails({
             'evidence': 'Several people wearing StormHacks t-shirts.',
             'route': 'every_sponsor', 'primary_sponsors': [], 'secondary_sponsors': [], 'confidence': 'high',
         }, pkt, cctx)
         self.assertNotEqual(d2['tier'], 'auto_attributed')
 
-        # Rule 4c must NOT turn a multi-sponsor grid slide into a single partner
         d3 = apply_guardrails({
             'evidence': 'Projected sponsor grid slide showing ElevenLabs, AMD, and other sponsors.',
             'route': 'every_sponsor', 'primary_sponsors': [], 'secondary_sponsors': [], 'confidence': 'high',
         }, pkt, cctx)
         self.assertEqual(d3['route'], 'every_sponsor')
 
-        # Rule 4c converting none -> sponsor must NOT stay high confidence auto_attributed
         pkt_ocr = dict(pkt, family_counts={'Major League Hacking': 2})
         d4 = apply_guardrails({
             'evidence': 'Laptop on a table showing ElevenLabs website.',
@@ -182,7 +177,6 @@ class P1SpecFixTests(unittest.TestCase):
                 {'id': 'a3', 'primary_sponsors': ['Acme']},
             ]
             zs = compute_exemplar_zscores(anchors, ['a1', 'a2', 'a3'], list(bg.keys()), td, min_anchors=2)
-            # Without self-match, orthogonal random anchors must NOT score huge positive z
             self.assertLess(zs['a1']['Acme'], 3.0)
 
     def test_rep_face_backend_and_roaming_negative_exclusion(self):
@@ -206,7 +200,6 @@ class P1SpecFixTests(unittest.TestCase):
             ),
             {},
         )
-        # filter_roaming_reps drops roaming auto-discovered reps but preserves user_headshot seeds
         bank = {
             'Acme': [
                 {'centroid': v, 'anchor_count': 3, 'anchor_ids': ['p0', 'p1', 'p2']},

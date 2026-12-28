@@ -1,5 +1,3 @@
-"""Web run registry, input preparation, local setup and subprocess supervision."""
-
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -54,8 +52,6 @@ ASSET = re.compile(r"[a-z0-9-]+-([a-f0-9]{64})\.png")
 
 logger = logging.getLogger(__name__)
 VENDOR_UPLOAD_PATH = "/api/intake/upload-logos"
-# Keep large single-request imports compatible while bounding multipart spooling.
-# These limits apply per request, independently of takedown reference limits.
 MAX_VENDOR_FILES = 2048
 MAX_VENDOR_REQUEST_BYTES = 512 * 1024 * 1024
 MAX_FILES = 64
@@ -64,7 +60,6 @@ MAX_REQUEST_BYTES = 512 * 1024 * 1024
 
 
 class UploadLimit:
-    """Bound streamed bodies before FastAPI spools multipart files, even without Content-Length."""
 
     def __init__(self, app):
         self.app = app
@@ -156,7 +151,6 @@ def _timestamp(seconds=None):
 
 @contextmanager
 def atomic_output(path):
-    """Replace a studio file only after its temporary sibling closes successfully."""
     tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
     try:
         with tmp:
@@ -181,13 +175,11 @@ def _read_json(path, default=None):
 
 
 def _model_snapshot(snapshots, preferred=None):
-    """Check local metadata and weights without downloading or loading a model."""
     for path in sorted(snapshots.glob("*"), key=lambda p: (p.name != preferred, p.name)):
         if not (path / "config.json").is_file() or not (path / "tokenizer.json").is_file():
             continue
         if (path / "model.safetensors").is_file():
             return path
-        # The 9B model is sharded. A partial download cannot run escalation.
         try:
             index = json.loads((path / "model.safetensors.index.json").read_text())
             shards = set(index["weight_map"].values())
@@ -251,10 +243,8 @@ def _write_galleries(root, references):
     main, products, headshots = [], [], []
     for ref in references:
         if ref["kind"] == "product":
-            # Only derive relative paths from the draft assets verified by _gallery.
             products.append(dict(ref, file=os.path.relpath(ref["file"], root)))
         elif ref["kind"] == "headshot":
-            # Snapshot the verified bytes. A later draft edit must never change a running job.
             folder = root / "headshots"
             folder.mkdir(mode=0o700, exist_ok=True)
             asset = folder / (ref["sha256"] + ".png")
@@ -304,7 +294,6 @@ def pick_folder(prompt: str = Body("Select folder", embed=True)):
 
 def _preflight(draft, preset):
     context = intake.build_context_json(draft)
-    # Check every editor row before normalization drops empty names and duplicates.
     check = intake.lint_intake(
         draft["album_dir"], dict(context, sponsors=draft["sponsors"]), draft["references"],
         preset=preset,
@@ -346,7 +335,6 @@ def _directory_id(source, relative):
 
 
 def _discover():
-    # Scan Results on discovery only. Serving a grid must not walk the repo per image.
     with _catalog_lock:
         runs = {}
         for root in sorted(RUNS.glob("*")):
@@ -360,7 +348,6 @@ def _discover():
             if file.is_symlink() or not file.is_file():
                 continue
             root = file.parent
-            # Include Results/ and every intermediate directory, independent of checkout location.
             key = _directory_id("results", root.relative_to(RESULTS.parent))
             runs[key] = Run(key, root, "results")
         _catalog.clear()
@@ -381,7 +368,6 @@ def _run(run_id):
 
 
 def relocate_path(file: str | Path) -> Path:
-    """Never remap a missing file or follow a legacy path outside the checkout."""
     path = Path(file)
     if LEGACY_ROOT is not None and path.is_relative_to(LEGACY_ROOT):
         try:
@@ -403,8 +389,6 @@ def _photo_path(row):
     return path
 
 
-# One local server owns the GPU. The lock protects the check-and-start transition
-# in either direction, without blocking health/status requests during inference.
 _job_lock = threading.RLock()
 _jobs: dict[str, subprocess.Popen] = {}
 _extracting = False
@@ -414,7 +398,6 @@ _model_setup_state = ModelSetupStatus(status="idle", message="Model setup has no
 
 
 def _pipeline_processes() -> dict[int, str] | None:
-    """Also detect terminal runs and surviving process groups after a server restart."""
     try:
         listing = subprocess.check_output(["ps", "-axo", "pid=,pgid=,command="], text=True, timeout=3)
     except (OSError, subprocess.SubprocessError, UnicodeError):
@@ -455,7 +438,6 @@ def _record_exit(run, meta, code):
 def _supervise(run, process, meta):
     code = process.wait()
     with _job_lock:
-        # Cancellation already persisted a terminal decision.
         if _jobs.get(run.run_id) is process:
             _record_exit(run, meta, code)
 
@@ -499,7 +481,6 @@ def _active_run_id(*, require_inspection=False):
 
 
 def _check_job_slot(*, starting_setup=False):
-    # Call under _job_lock so no other job can start between checking and claiming it.
     if _scanning:
         raise HTTPException(409, "A takedown scan is active.")
     if _extracting or _active_run_id(require_inspection=True):
@@ -576,7 +557,6 @@ def _run_model_setup(steps, include_9b):
     for name, install in steps:
         _set_setup_status("running", f"Setting up {name}.", current_step=name)
         try:
-            # Keep the server responsive while the hub or Swift compiler is busy.
             install()
         except Exception:
             logger.exception("Setup failed for %s", name)
@@ -663,7 +643,6 @@ def _pipeline_argv(run, album, model, preset, references, enable_rep_face_rescue
 
 
 def diagnostics(run, meta):
-    # Validate structured stages separately from the local pipeline.log tail.
     try:
         records = _read_json(run.output / "stages.json", [])
     except (HTTPException, OSError):
@@ -763,8 +742,6 @@ def cancel_run(run_id: str):
         meta = _status(run, for_cancel=True)
         if meta["status"] != "running":
             raise HTTPException(409, "This run is not active.")
-        # The pipeline launches children for each compute stage. Stop the entire
-        # session, including a child that outlives the top-level CLI.
         process = _jobs.get(run_id)
         group = process.pid if process else meta["pid"]
         try:
@@ -779,7 +756,6 @@ def cancel_run(run_id: str):
         except ProcessLookupError:
             pass
         except PermissionError:
-            # On macOS, killpg raises EPERM once only zombie processes remain in the group.
             if process:
                 process.poll()
             try:

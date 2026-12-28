@@ -1,4 +1,3 @@
-"""Optional rank-only owner hints from existing image crops and supplied text."""
 import copy
 import hashlib
 import importlib.metadata
@@ -25,13 +24,11 @@ def budget_percent(value):
 
 
 def configuration(context, percent):
-    """Bind only runtime company names and supplied product ownership."""
     from text_backup_features import queries
     return dict(budget_percent=budget_percent(percent), queries=queries(context), policy=POLICY)
 
 
 def owner_scores(cosine, query_rows):
-    """Max raw cosine per owner first, then normalize across the full cohort."""
     import numpy as np
     values = np.asarray(cosine, dtype=np.float64)
     if values.ndim != 2 or not len(values) or values.shape[1] != len(query_rows) or not np.isfinite(values).all():
@@ -55,7 +52,6 @@ def owner_scores(cosine, query_rows):
 
 
 def select_hints(rows, scores, percent):
-    """Choose one owner per unqueued photo, with a floor quota over all rows."""
     from export_reference_candidates import destinations
     percent = budget_percent(percent)
     if len(rows) != len(scores) or len({row['id'] for row in rows}) != len(rows):
@@ -76,7 +72,6 @@ def select_hints(rows, scores, percent):
 
 
 def apply_hints(report, selected, provenance):
-    """Keep baseline observations and metadata. Add final UNCERTAIN hints only."""
     from export_reference_candidates import destinations
     from ocr_tier_routing import backup_summary
     by_id = {row['id']: row for row in report['images']}
@@ -105,7 +100,6 @@ def apply_hints(report, selected, provenance):
 
 
 def validate_saved(folder):
-    """Check sealed artifacts, source assets, and runtime without model imports."""
     from text_backup_features import read, sha
     folder = Path(folder)
     seal = read(folder / 'seal.json')
@@ -120,7 +114,6 @@ def validate_saved(folder):
 
 
 def encode_queries(texts, model_path, timing):
-    """Keep the CPU text runtime separate from the preceding image runtime."""
     import numpy as np
     code = ('import json,sys\nfrom pathlib import Path\nfrom text_backup import encode\n'
             'request=json.load(sys.stdin)\ntiming={}\n'
@@ -135,7 +128,6 @@ def encode_queries(texts, model_path, timing):
 
 
 def run(report, ranked, context, feature_path, folder, model_path, percent):
-    """Internal fast-sort stage. The caller holds stage and output locks."""
     import numpy as np
     from text_backup import model_identity, save
     from text_backup_features import MODEL, REVISION, PREPROCESS, load_cache, read, sha
@@ -221,7 +213,6 @@ def run(report, ranked, context, feature_path, folder, model_path, percent):
         for name, value in records.items():
             path = folder / name
             if path.exists():
-                # A partial run can reuse only deterministic completed records.
                 if name != 'timing.json' and read(path) != value:
                     raise ValueError('Text owner partial artifact changed. Use a new output.')
             else:

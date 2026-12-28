@@ -116,7 +116,6 @@ export function ExportDialog({
     return () => { ignore = true; };
   }, [runId, attempt]);
 
-  // Select just the new folder name once the controlled input has its full path.
   useLayoutEffect(() => {
     const input = target.current;
     if (!input || picking || nameStart.current === null) return;
@@ -235,7 +234,6 @@ export function ExportDialog({
                   setPickerError('');
                 }}
                 onBlur={event => {
-                  // Don't shift the readiness controls when the untouched field loses focus.
                   if (directory && !event.relatedTarget?.closest('.review-directory-row')) {
                     setInvalid(!event.target.validity.valid);
                   }

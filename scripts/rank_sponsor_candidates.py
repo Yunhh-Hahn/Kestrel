@@ -1,7 +1,4 @@
-"""Build sponsor candidate rankings from cached evidence and source-trained artifacts.
-
-The input config binds all files by SHA256. No evaluation labels are consumed.
-"""
+"""Rank album photos against sponsor references."""
 import argparse
 import hashlib
 import json
@@ -33,7 +30,6 @@ def write(path, value):
 
 
 def resolve_ridge(artifact, selection, context_sha256=None):
-    """Select frozen coefficients explicitly; never refit from evaluation labels."""
     path = selection.get('coefficient_path', ['pooled_coefficients'])
     if not isinstance(path, list) or not path or not all(isinstance(k, str) for k in path):
         raise ValueError('Ridge coefficient_path must be a nonempty list of keys')
@@ -85,7 +81,6 @@ def run(config, output):
     reference_ids = {r.get(k) for r in ranked['references'] for k in ['sha256', 'source_id', 'source_sha256']} - {None}
     if photo_ids & reference_ids:
         raise ValueError('Reference-source originals overlap target photos')
-    # Every feature array read by the evidence adapter is bound too.
     for row in ranked['images'] + ranked['references']:
         if row['embedding_file'] not in bindings:
             raise ValueError('Unbound embedding file')
@@ -119,7 +114,6 @@ def run(config, output):
         graph, info = ranking.graph_order(initial['ids'], initial['protected'], order, pooled, data['ocr_ids'])
         if graph is None and info['status'] != 'unavailable_no_OCR_anchors':
             raise ValueError(f"Graph failed: {info['status']}")
-        # Explicit fallback permits events with no OCR anchors; it is not a measured graph result.
         result = {'ids': initial['ids'], 'protected': initial['protected'],
                   'baseline_order': order, 'graph_order': graph if graph is not None else order,
                   'graph_status': info['status'], 'fallback_used': graph is None,

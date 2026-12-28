@@ -1,8 +1,4 @@
-"""Select candidate reviews from a saved graph ranking, event context and cached OCR.
-
-No labels or image inference are used. Deferred photos are not confirmed negatives.
-Context names are review hints, never confirmed company assignments.
-"""
+"""Select photos for the context review queue."""
 import argparse
 import hashlib
 import json
@@ -15,7 +11,6 @@ from pathlib import Path
 
 DEFAULT_REVIEW_FRACTION = 0.35
 
-# Preserve the frozen context-name-promotion-v1 matching semantics.
 def tokens(s,fold=False):
  s=unicodedata.normalize('NFKC',s)
  return re.findall(r'\w+',s.casefold() if fold else s)
@@ -78,7 +73,6 @@ def select(ranking, context, ocr, fraction):
     ocr_ids = [r['id'] for r in rows]
     if len(ocr_ids) != len(set(ocr_ids)) or set(ocr_ids) != set(ids):
         raise ValueError('OCR IDs must match the album exactly')
-    # Never fail logo-dense albums (>35% protected); expand the queue to keep all protected photos.
     tail_budget = max(0, math.floor(fraction * len(ids)) - len(core))
     validate_context(context)
     entries = extract(context)
@@ -146,7 +140,6 @@ def main():
     result['event_key'] = args.event_key
     result['code_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     result['seconds'] = time.perf_counter() - started
-    # Exclusive creation preserves previous results and rejects accidental reruns.
     with args.output.open('x') as stream:
         json.dump(result, stream, indent=2)
     print(json.dumps({k: result[k] for k in ['input_count', 'review_count', 'seconds']}))

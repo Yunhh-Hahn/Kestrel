@@ -1,4 +1,3 @@
-"""Review-only follow-up policies, using synthetic signals and local fixtures."""
 import argparse
 import copy
 import tempfile
@@ -43,7 +42,6 @@ class ReviewRecoveryTests(unittest.TestCase):
     def test_max_unresolved_fraction_trims_buffer_by_stage1_rank(self):
         ctx = stage2.compact_context(dict(sponsors=['Acme', 'Other']))
         built = dict(shortlist_packets=[], album_size=100, compact_context=ctx)
-        # 25 unjudged buffer rows; cap at 5% (min floor 15) keeps the 15 lowest stage1_rank rows.
         rejected = [dict(id=i, route='stage1_filtered', tier='rejected', stage1_rank=100 - i) for i in range(25)]
         m = dict(auto_attributed=[], needs_review=[], folder_counts={}, rejected=rejected)
         buffer = {i: 'rank' for i in range(25)}

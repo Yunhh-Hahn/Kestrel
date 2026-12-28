@@ -1,4 +1,3 @@
-"""Public product evidence, separate from the fitted single-logo score domain."""
 import hashlib
 from pathlib import Path
 
@@ -78,4 +77,3 @@ def merge_core(data, report, context_sha256):
         item['product_evidence'] = candidates
         item['names'] = sorted(set(item['names']) | {c['name'] for c in candidates})
         item['queued'] = item['queued'] or bool(candidates)
-    # Product similarity never creates an OCR anchor or a fitted logo feature.

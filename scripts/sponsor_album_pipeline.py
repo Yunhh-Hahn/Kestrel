@@ -1,8 +1,4 @@
-"""Run the local candidate pipeline from an album, public logos and event context.
-
-Outputs uncertain review manifests, not confirmed company assignments. Original
-photos are never copied. Model assets must already be installed locally.
-"""
+"""Run the local sponsor photo attribution pipeline."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -86,8 +82,6 @@ def evidence_settings(profile, tile_scales, upright_first):
 
 
 def ranking_logo_model(path, output, ranked, settings):
-    # The ranking subprocess receives pooled scores and the bound model. Carry
-    # the actual inference policy separately from the frozen training settings.
     crop = ranked['crop_settings']
     if crop != {key: settings[key] for key in ('scales', 'overlap')}:
         raise ValueError('Retrieved crops differ from the requested tile settings')
@@ -100,20 +94,14 @@ def ranking_logo_model(path, output, ranked, settings):
 
 
 def _publish_cache_entry(source, destination):
-    """Publish a verified embedding or its sidecar without replacing a concurrent hit."""
     try:
         os.link(source, destination)
     except FileExistsError:
-        pass  # Another run populated this exact key.
+        pass
 
 
 @contextmanager
 def _attribution_cache(shared):
-    """Expose the shared cache directly so verified judgments survive cancels and failures.
-
-    Stage 2 verifies every consumed original SHA256 before writing cache entries and
-    publishes each judgment atomically.
-    """
     if shared is None:
         yield None
         return
@@ -123,7 +111,6 @@ def _attribution_cache(shared):
 
 
 def _verified_retrieve(config, output, encoder):
-    """Reuse existing keys, staging new features privately until the originals are rechecked."""
     from image_decode import oriented_size
     from reference_retrieval import crop_boxes, embedding_cache_path, load_inputs, retrieve
 
@@ -137,8 +124,6 @@ def _verified_retrieve(config, output, encoder):
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=cache, prefix='.retrieval-') as tmp:
         pending = Path(tmp)
-        # embedding_cache_path resolves links, so warm hits retain their real
-        # paths (including the adjacent HEIF metadata) and skip image decode.
         for rows, tile_scales in ((refs, ()), (photos, scales)):
             for row in rows:
                 boxes = crop_boxes(*oriented_size(row['file']), tile_scales, overlap)
@@ -194,7 +179,6 @@ def _retrieve_with_fallback(config, output):
         try:
             return _retrieve_album(config, output, CoreMLEncoder(package, manifest_hash)), 'coreml'
         except CoreMLUnavailable as error:
-            # Never mix embeddings from two backends. Each has its own cache signature.
             print(f'[WARNING] {error}. Recomputing all image retrieval on MPS.', file=sys.stderr, flush=True)
     return _retrieve_album(config, output, Encoder(device='mps', batch_size=64)), 'mps'
 
@@ -309,7 +293,6 @@ def pipeline(args):
     album_ids = by_id.keys()
     profile = read(args.profile)
     settings = evidence_settings(profile, args.tile_scales, not args.full_ocr_rotations)
-    # Refuse reference-source originals before any model inference.
     gallery_path = args.gallery.resolve()
     gallery = read(gallery_path)
     context = read(args.context)

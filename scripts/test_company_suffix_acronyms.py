@@ -1,4 +1,3 @@
-"""Runtime acronym aliases retain existing ownership and exact text boundaries."""
 import copy
 import unittest
 

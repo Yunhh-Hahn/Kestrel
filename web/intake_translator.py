@@ -1,5 +1,3 @@
-"""Translate organizer inputs to the local pipeline's context and gallery formats."""
-
 import csv
 import hashlib
 from io import BytesIO
@@ -118,7 +116,6 @@ def slug(text: str) -> str:
 
 
 def _rasterize(svg: bytes) -> bytes:
-    # Resolve viewBox, percentages and physical units before allocating a surface.
     tree = cairosvg.parser.Tree(bytestring=svg, unsafe=False)
     surface = SimpleNamespace(dpi=96, font_size=16, context_width=None, context_height=None)
     width, height, _ = cairosvg.helpers.node_format(surface, tree)
@@ -130,12 +127,10 @@ def _rasterize(svg: bytes) -> bytes:
 
 
 def process_logo_upload(file_bytes: bytes | BinaryIO, filename: str, dest_dir: Path, kind: str) -> dict:
-    """Normalize an upload below a draft. Preserve the source hash for album exclusion."""
     filename = Path(filename.replace("\\", "/")).name
     suffix = Path(filename).suffix.lower()
     if kind not in {"logo", "product", "booth", "headshot"} or suffix not in {".png", ".jpg", ".jpeg", ".webp", ".svg", ".heic", ".heif"}:
         raise ValueError("Use a PNG, JPEG, WebP, HEIC or SVG logo, product, booth or headshot reference.")
-    # Read directly from the spooled upload instead of copying large files into memory.
     source = BytesIO(file_bytes) if isinstance(file_bytes, bytes) else file_bytes
     source_hash = hashlib.file_digest(source, "sha256").hexdigest()
     source.seek(0)
@@ -169,7 +164,6 @@ def process_logo_upload(file_bytes: bytes | BinaryIO, filename: str, dest_dir: P
     assets.mkdir(parents=True, exist_ok=True)
     if assets.is_symlink():
         raise ValueError("Invalid assets directory.")
-    # The filename is only a storage label. Ownership is set when building the draft.
     path = assets / f"{slug(infer_sponsor_from_filename(filename))}-{source_hash}.png"
     out = tempfile.NamedTemporaryFile(dir=assets, delete=False)
     try:
@@ -278,7 +272,6 @@ def _lint_vendor_terms(context: dict, names: list[str], references: list[dict], 
                "Ambiguous short names or items collide across vendors or hosts: " + ", ".join(term_collisions),
                "Keep each short name and item unique to one vendor and separate from organizer names.")
 
-    # Use the same lookup as the album CLI, including generated acronyms and punctuation.
     if names:
         try:
             canonical = canonicalizer(dict(context, sponsors=[{"name": name} for name in names],
@@ -379,7 +372,6 @@ def lint_intake(album_dir: str | Path, context: dict, references: list[dict],
         report("info", "missing_logos", "No reference uploaded for " + ", ".join(missing),
                "Covered by OCR, VLM context, and e-means rescue only.")
     low_power = bool(detect_low_power_mode())
-    # Rounded planning rates from cold 4-album benchmarks (Fast ~43, Balanced ~51–58, High Recall ~89 min/1k).
     rates = dict(presets.PRESET_RATES_HOURS_PER_1K)
     if low_power:
         rates = {name: rate * 2.5 for name, rate in rates.items()}
@@ -402,7 +394,6 @@ class QwenExtraction(BaseModel):
     raw_warnings: list[str]
 
     def normalized(self):
-        # The model sometimes repeats "Name (ABC)" on both sides of an alias.
         names = {}
         aliases = {}
         for sponsor in self.sponsors:
@@ -420,7 +411,6 @@ class QwenExtraction(BaseModel):
 
 
 def _extract_qwen(snapshot: str, notes: dict):
-    """Worker entry point. The API process never imports MLX or holds model weights."""
     import mlx.core as mx
     from mlx_vlm import generate, load
     from mlx_vlm.prompt_utils import apply_chat_template

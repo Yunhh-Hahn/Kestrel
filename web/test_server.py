@@ -1,5 +1,3 @@
-"""Run with .venv/bin/python -m unittest discover -s web -p 'test_*.py' -v."""
-
 import hashlib
 from io import BytesIO
 import json
@@ -112,7 +110,7 @@ class TranslationTests(unittest.TestCase):
         self.assertTrue(check["ready"])
         self.assertTrue(check["low_power_mode"])
         self.assertEqual(check["photo_count"], 5)
-        self.assertEqual(check["estimated_minutes"], 1)  # 5 photos at 2.5 hours per 1,000 in Low Power Mode
+        self.assertEqual(check["estimated_minutes"], 1)
         issues = {i["code"]: i for i in check["issues"]}
         self.assertEqual(issues["missing_logos"]["severity"], "info")
         self.assertIn("SFU Club", issues["host_collision"]["message"])
@@ -652,7 +650,6 @@ class StudioTests(unittest.TestCase):
                 self.assertEqual(self.client.put(url + "/overrides/d", json=edit).status_code, 400)
                 batch = dict(edit, photo_ids=["a", "b"])
                 self.assertEqual(self.client.post(url + "/overrides/batch", json=batch).status_code, 400)
-        # A plain approval inherits both primary sponsors, including the opted-out second one.
         self.assertEqual(self.client.put(url + "/overrides/a", json={"decision": "approved"}).status_code, 400)
         self.assertFalse(manifest.with_name(manager.OVERRIDES).exists())
         target = self.temp / "out"
@@ -661,7 +658,6 @@ class StudioTests(unittest.TestCase):
         self.assertFalse(target.exists())
         edit = dict(decision="approved", folder="First")
         self.assertEqual(self.client.put(url + "/overrides/a", json=edit).status_code, 200)
-        # The event context can change after triage.
         (root / "context.json").write_text('{"opt_out_sponsors":["First"]}')
         self.assertEqual(self.client.post(url + "/export", json=request).status_code, 400)
         self.assertFalse(target.exists())
@@ -781,7 +777,6 @@ class StudioTests(unittest.TestCase):
         for pid, note in (("a", "Photo release takedown"), ("d", "Photo release takedown (Pat)"),
                           ("b", "Out of focus")):
             self.client.put(url + "/overrides/" + pid, json=dict(decision="rejected", note=note))
-        # Older runs recorded takedowns only as override notes.
         path = manager.RUNS / "demo/output/stage2-attribution" / manager.OVERRIDES
         legacy = json.loads(path.read_text())
         legacy.pop("applied_excluded_photo_ids")
@@ -1224,7 +1219,6 @@ class ModelSetupTests(unittest.TestCase):
         self.compiler = self.enterContext(patch.object(manager.subprocess, "run", side_effect=self.install_ocr))
         self.download.side_effect = self.install_snapshot
         self.adapter_download.side_effect = self.install_adapter
-        # Do not release the mocks until the background worker has finished.
         self.addCleanup(self.wait_for_setup)
 
     def install_snapshot(self, repo_id, revision=None, **_kwargs):
@@ -1288,7 +1282,7 @@ class ModelSetupTests(unittest.TestCase):
             self.install_snapshot(**kwargs)
 
         self.download.side_effect = download
-        manager.OCR.touch()  # A non-executable binary also needs rebuilding.
+        manager.OCR.touch()
         initial = self.client.post(self.endpoint, json={"include_9b": True})
         self.assertEqual(initial.status_code, 200)
         self.assertEqual(initial.json()["status"], "running")

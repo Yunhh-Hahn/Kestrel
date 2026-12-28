@@ -1,4 +1,3 @@
-"""CPU-only contracts. Fake cached evidence never invokes encoder or OCR."""
 import unittest
 from fast_reference_sort import assemble
 
@@ -80,7 +79,6 @@ class CachedRunTests(unittest.TestCase):
         from reference_retrieval import digest,MODEL,REVISION,PREPROCESS
         self.temporary=tempfile.TemporaryDirectory();self.addCleanup(self.temporary.cleanup)
         self.root=Path(self.temporary.name)
-        # Keep the shared inference lock inside this fixture, including callers in other suites.
         self.enterContext(patch('fast_reference_sort.ROOT', self.root))
         image=self.root/'original.png';reference=self.root/'logo.png'
         Image.new('RGB',(3,3),'red').save(image);Image.new('RGB',(2,2),'blue').save(reference)
@@ -226,7 +224,6 @@ class CachedRunTests(unittest.TestCase):
                         if valid:run(**options)
                         else:
                             with self.assertRaisesRegex(ValueError,'settings differ'):run(**options)
-        # Even with matching declarations, raw readings must obey the requested count.
         readings['images'][0]['rotations'][0]['text'][0].pop('candidates')
         self.write('raw-nbest.json',readings)
         with self.assertRaisesRegex(ValueError,'missing alternatives'):
@@ -296,7 +293,7 @@ class CachedRunTests(unittest.TestCase):
     def test_crop_policy_cache_binding_and_validation(self):
         import json
         from fast_reference_sort import run
-        run(**self.options)  # Legacy settings absent is full-only compatibility.
+        run(**self.options)
         binding=json.loads((self.options['output']/'binding.json').read_text())
         self.assertEqual(binding['crop_policy'],'full')
         self.assertEqual(binding['crop_settings'],{'scales':[.5,.25],'overlap':.25})
@@ -308,7 +305,6 @@ class CachedRunTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'crop settings'):
             run(**dict(self.options,output=self.root/'mismatch'))
         run(**dict(self.options,output=self.root/'coarse'),crop_policy='coarse')
-        # Explicitly different policy cannot reuse an existing output binding.
         with self.assertRaisesRegex(ValueError,'binding'):
             run(**self.options,crop_policy='coarse')
 
@@ -322,7 +318,6 @@ class CachedRunTests(unittest.TestCase):
         self.assertIn('image_decode.py',binding['helpers'])
         self.assertIn('ocr_tier_routing.py',binding['helpers'])
         self.assertEqual(binding['inputs'][0]['id'],self.row['id'])
-        # A decoder policy/version change cannot reuse a completed output.
         with patch('fast_reference_sort.decoder_identity',return_value={'policy':'changed','version':'next'}):
             with self.assertRaisesRegex(ValueError,'binding'):
                 run(**self.options)

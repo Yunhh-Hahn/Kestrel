@@ -1,4 +1,3 @@
-"""In-process pipeline regressions using synthetic evidence and no model loads."""
 import unittest
 from unittest.mock import Mock, patch
 
@@ -14,7 +13,6 @@ class PipelineFixTests(unittest.TestCase):
                 torch.get_num_interop_threads.return_value = threads
                 torch.set_num_interop_threads.side_effect = RuntimeError('already initialized')
                 transformers = Mock()
-                # Stop at the first checkpoint access, just after thread setup.
                 transformers.AutoTokenizer.from_pretrained.side_effect = FileNotFoundError('no tokenizer')
                 with (
                     patch.dict('sys.modules', torch=torch, transformers=transformers),

@@ -10,16 +10,11 @@ All data stays local on the organizer's Mac. The server binds strictly to `127.0
 
 ## 2. Translation Layer Architecture
 
-### Verdict
+Use deterministic Python (`web/intake_translator.py`) for standard organizer inputs. Keep Qwen3.5-4B as an opt-in subprocess helper (`POST /api/intake/extract-qwen`) for unstructured Slack dumps, Notion notes, or sponsorship decks.
 
-Use **deterministic Python (`web/intake_translator.py`) as the primary translation layer** (handles 80 to 90 percent of real organizer setups). Keep **Qwen3.5-4B strictly as an opt-in subprocess helper** (`POST /api/intake/extract-qwen`) for unstructured Slack dumps, Notion briefs, or sponsorship deck text.
-
-### Why Qwen3.5-4B Is Not Mandatory
-
-1. **RAM and latency cost:** Cold-loading `Qwen3.5-4B-MLX-4bit` uses about 4.2 GB unified RAM and adds 2 to 6 seconds per call. Running it while a pipeline job is active risks swap pressure or OOM on 16 GB Apple Silicon.
-2. **Hallucination risk on clean input:** Sponsor lists and logo filenames are already structured. Routing them through an LLM can invent aliases or drop sponsors with no benefit.
-3. **Speed and repeatability:** Deterministic parsing, filename cleanup, SVG rasterization (`cairosvg`), `sha256` hashing, and pre-flight linting run instantaneously with identical outputs every time.
-4. **Opt-in assist for messy notes:** When an organizer pastes unstructured prose, clicking "Extract from messy notes with local Qwen3.5-4B" spawns a short-lived isolated subprocess with `llguidance` structured JSON output. GPU and unified RAM are freed on exit, and the extracted draft populates editable fields for human confirmation before launch.
+- **Memory and latency:** Cold-loading `Qwen3.5-4B-MLX-4bit` uses about 4.2 GB unified RAM and adds 2 to 6 seconds per call.
+- **Repeatability:** Deterministic parsing, filename cleanup, SVG rasterization (`cairosvg`), `sha256` hashing, and pre-flight checks are fast and never invent aliases or drop sponsors.
+- **Opt-in assist:** For messy prose, the extract action runs a short-lived subprocess with `llguidance` structured JSON output, frees GPU/RAM on exit, and populates editable draft fields.
 
 ---
 
@@ -79,7 +74,7 @@ Runs deterministic pre-flight checks and returns `{ready, estimated_minutes, pho
 - **Merch/food/hardware heuristic (`warning`):** Flags sponsors matching keywords such as `pizza`, `noodle`, `bull`, `drink`, `gaming`, `steelseries`, `indomie`, `domino`, `t1`, `merch`, `cafe`, `ice cream` when no `product_mappings` entry references that sponsor.
 - **Logo-less sponsors (`info`):** Non-blocking note listing sponsors without an uploaded reference asset ("Covered by OCR, VLM context, and e-means rescue only").
 - **macOS Low Power Mode (`warning`):** Parses `pmset -g` for `lowpowermode 1` and warns that runtime will be slower.
-- **Runtime estimate:** `estimated_minutes = round(photo_count * 2.2 / 1000 * 60)` cold estimate (notes that cached runs are much faster).
+- **Runtime estimate:** Uses `scripts/presets.py` planning rates (`0.9` h/1k for `balanced`, `1.5` h/1k for `high_recall`). Cached runs are faster.
 
 ### 3.6 Optional Qwen3.5-4B Helper (`POST /api/intake/extract-qwen`)
 

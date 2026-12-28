@@ -13,7 +13,6 @@ interface PhotoGestures {
   onTap: (event: PointerEvent<HTMLDivElement>) => void;
 }
 
-// Both previews capture a single pointer. Each view owns its zoom target and pan bounds.
 export function usePhotoGestures({ photoId, disabled, zoomed, onPan, onTap }: PhotoGestures) {
   const drag = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null);
   const [dragging, setDragging] = useState(false);

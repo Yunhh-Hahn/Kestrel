@@ -1,5 +1,3 @@
-"""Local face matching and file operations for photo release takedowns."""
-
 from collections import Counter
 from contextlib import contextmanager, suppress
 import csv
@@ -82,8 +80,6 @@ def new_session(runs, person_label):
 
 
 def public_session(session):
-    # Quarantine and undo affect every session that references the same original.
-    # Refresh on read without rewriting all of their session files or reordering the queue.
     for match in session["matches"]:
         try:
             checked_photo(session["_photos"][match["photo_id"]])
@@ -110,14 +106,12 @@ def _crop(image, box, path, size):
     x0, y0, x1, y1 = box
     cx, cy = (x0 + x1) * w / 2, (y0 + y1) * h / 2
     radius = max(1, round(0.8 * max((x1 - x0) * w, (y1 - y0) * h)))
-    # Keep the face centered. PIL pads the square when it crosses the image edge.
     with image.crop((round(cx) - radius, round(cy) - radius, round(cx) + radius, round(cy) + radius)) as cut:
         with manager.atomic_output(path) as out:
             cut.resize((size, size), Image.Resampling.LANCZOS).save(out, "JPEG", quality=90)
 
 
 def oriented_image(source, *, reference=False):
-    # web.server registers the HEIF opener once at startup.
     with Image.open(source) as raw:
         if reference:
             check_dimensions(raw)
@@ -132,10 +126,8 @@ def _detect(model, image, *, reference=False):
     w, h = image.size
     scores = None
     if model.backend == "insightface_buffalo_l":
-        # FaceAnalysis otherwise discards detections below 0.5 before FaceEmbedder sees them.
         model._app.det_model.det_thresh = model.min_prob
     if reference and model.backend == "insightface_buffalo_l":
-        # _embed_pil discards detection scores, which the reference picker needs.
         found = model._app.get(np.asarray(image)[:, :, ::-1].copy())
         keep = [f for f in found if f.det_score >= model.min_prob and
                 (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]) >= model.min_area_frac * w * h]
@@ -198,7 +190,6 @@ def reference_path(root, face, suffix):
 
 @contextmanager
 def reference_files(root, ref):
-    """Validate before committing deletion and pin the directory for each unlink."""
     names = [reference_path(root, face, suffix).name
              for face in ref["faces"] for suffix in (".jpg", ".npy")]
     directory = os.open(root / "refs", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -234,7 +225,6 @@ def selected_vectors(root, session):
 
 @lru_cache(maxsize=32768)
 def _digest(path, _identity):
-    # The stat tuple invalidates this shortcut on replacement or an in-place edit.
     return sha256_file(path)
 
 
@@ -287,7 +277,6 @@ def _indexed_photo(index, path, digest, model, backend):
             raise ValueError(f"{path.name} changed during the scan.")
         with manager.atomic_output(file) as out:
             np.savez(out, embeddings=vectors, bboxes_norm=boxes, backend=backend)
-        # Reuse the decoded source for the preview on a cold scan.
         yield vectors, boxes, image
 
 
@@ -305,10 +294,8 @@ def _expanded_bank(session, paths, index, model, selected):
             if image is not None:
                 rebuilt.add(pid)
             if len(vectors):
-                # Use the face the reviewer saw, even if the selected references have changed.
                 best = np.linalg.norm(boxes - match["face_bbox"], axis=1).argmin()
                 anchors.append(vectors[best])
-    # Freeze the bank before scoring. New candidates cannot seed another hop.
     return np.vstack([selected, *anchors]), rebuilt
 
 
@@ -320,7 +307,6 @@ def _match(root, pid, path, vectors, boxes, image, bank, previous):
         return None
     sims = (vectors @ bank.T).max(axis=1)
     best = sims.argmax()
-    # Keep explicit decisions even if a different reference lowers the score.
     if sims[best] < MIN_SIM and decision == "pending":
         return None
     box = boxes[best].tolist()
@@ -389,7 +375,6 @@ class FlaggedPhoto:
 
 
 def confidence_level(similarity):
-    """Map cosine similarity to a human-readable confidence label."""
     if similarity >= 0.50:
         return "High"
     if similarity >= 0.35:
@@ -405,7 +390,6 @@ def _annotated_font(size):
 
 
 def _render_annotated_preview(src_path, dest_path, annotations):
-    """Render an annotated JPEG preview copy without modifying the original photo."""
     with oriented_image(src_path) as rgb:
         width, height = rgb.size
         draw = ImageDraw.Draw(rgb)
@@ -439,7 +423,6 @@ def _render_annotated_preview(src_path, dest_path, annotations):
 
 
 def flagged_photos(sessions):
-    """Keep file identity separate from session-local photo IDs and person names."""
     flagged = {}
     for number, session in enumerate(sessions, 1):
         label = session["person_label"].strip() or f"Person-{number}"
@@ -456,7 +439,6 @@ def flagged_photos(sessions):
 
 
 def clean_photos(sessions, flagged):
-    # Scans of the same source can be taken at different times.
     photos = {}
     for session in sessions:
         for photo in session["_photos"].values():
@@ -467,7 +449,6 @@ def clean_photos(sessions, flagged):
 
 
 def _unique_filename(path, used):
-    """Flatten nested albums without overwriting duplicate names on macOS."""
     name = path.name
     i = 1
     while name.casefold() in used:
@@ -578,14 +559,13 @@ def action_plan(sessions, mode, *, batch):
 
 
 def publish_exclusive(src, dest):
-    """Publish a staged file or directory without replacing even an empty destination."""
     import ctypes
 
     libc = ctypes.CDLL(None, use_errno=True)
     if sys.platform == "darwin":
-        result = libc.renamex_np(os.fsencode(src), os.fsencode(dest), 4)  # RENAME_EXCL
+        result = libc.renamex_np(os.fsencode(src), os.fsencode(dest), 4)
     elif sys.platform.startswith("linux"):
-        result = libc.renameat2(-100, os.fsencode(src), -100, os.fsencode(dest), 1)  # RENAME_NOREPLACE
+        result = libc.renameat2(-100, os.fsencode(src), -100, os.fsencode(dest), 1)
     else:
         raise OSError("Exclusive rename unavailable")
     if result:
@@ -602,7 +582,6 @@ def _sync_directory(directory):
 
 
 def _copy_exclusive(src, dest, sha):
-    # Cross-volume copies stay private and incomplete files never occupy a final path.
     tmp = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
     path = Path(tmp.name)
     try:
@@ -720,7 +699,6 @@ def _restore_plan(target, journal):
         if dest.exists():
             if not dest.is_file() or photo_digest(dest) != sha:
                 raise HTTPException(409, f"Original file already exists: {dest.name}")
-            # Interrupted before moving, after restoration, or between link and unlink.
             if src.exists():
                 duplicates.append((src, dest, sha))
         elif src.is_file():

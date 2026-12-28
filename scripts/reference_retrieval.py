@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Retrieve logo/booth reference candidates with pinned SigLIP2 image features.
-
-Gallery references must contain non-person logo or booth crops. Retrieval scores
-are candidate evidence, not YES labels. Expected labels never enter this module.
-"""
+"""Retrieve sponsor candidates with SigLIP2 image features."""
 import argparse
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -34,7 +30,6 @@ def save_json(path, value):
 
 
 def crop_boxes(width, height, scales=(0.5, 0.25), overlap=0.25):
-    """Include the full image and overlapping square windows at two sizes."""
     if not 0 <= overlap < 1 or any(not 0 < s <= 1 for s in scales):
         raise ValueError('Invalid crop scales or overlap')
     boxes = [(0, 0, width, height)]
@@ -137,7 +132,6 @@ class Encoder:
                         for k, v in raw.items()
                     }
                 features = self.model.get_image_features(**inputs)
-                # Transformers versions may return a model output wrapper.
                 if not isinstance(features, self.torch.Tensor):
                     features = features.pooler_output
                 features = self.torch.nn.functional.normalize(features.float(), dim=-1)
@@ -203,7 +197,6 @@ def rank_matches(features, boxes, references, reference_features):
 
 
 def shortlist(result, top_k=None, threshold=None):
-    """Apply both filters when supplied. No score is a calibrated probability."""
     if top_k is not None and top_k < 1:
         raise ValueError('top_k must be positive')
     jobs = []
@@ -327,7 +320,6 @@ def retrieve(gallery, targets, output, cache, encoder, scales=(0.5, 0.25), overl
 
 
 def rerank_index(index, references=None):
-    """Rerank saved crop vectors on CPU, blocking each target's own references."""
     import numpy as np
     references = index['references'] if references is None else references
     vectors = []

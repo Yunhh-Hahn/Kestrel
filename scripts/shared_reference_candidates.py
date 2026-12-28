@@ -1,9 +1,4 @@
-"""Shared multi-sponsor merchandise visual reference matching (Every sponsor).
-
-Scores cached Stage 1 SigLIP2 album crop embeddings against user-supplied
-shared-merchandise reference images (e.g., event t-shirt back, tote bag,
-lanyard, sponsor wall) without re-encoding the album.
-"""
+"""Score album crops against shared-merch reference images."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -43,7 +38,6 @@ def _score_row(row, matrix_T):
 
 
 def propose(rankings, references, encoder, cache, context_sha256, threshold=0.68, z_threshold=2.2, z_sim_floor=0.55):
-    """Score all album photos against shared-merchandise reference images."""
     if not np.isfinite(threshold) or not -1 <= threshold <= 1:
         raise ValueError('Shared threshold must be a finite cosine value in [-1, 1]')
     if not np.isfinite(z_threshold) or z_threshold <= 0:
@@ -98,7 +92,7 @@ def propose(rankings, references, encoder, cache, context_sha256, threshold=0.68
             'limits': ['No shared-merchandise references supplied'],
         }
 
-    matrix_T = np.stack(vectors).T  # (768, R)
+    matrix_T = np.stack(vectors).T
     rows = rankings['images']
     with ThreadPoolExecutor(max_workers=8) as pool:
         scored = list(pool.map(lambda r: _score_row(r, matrix_T), rows))

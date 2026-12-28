@@ -1,15 +1,4 @@
-"""Stage 2 local VLM auto-attribution, shared-merch routing, rejection, and tiering.
-
-Takes a completed Stage 1 pipeline directory (inputs, context, rankings, OCR,
-optional product candidates, review-queue) and runs a pinned local MLX VLM
-(default: Qwen3.5-4B-MLX-4bit) on the Stage 1 shortlist to route each photo to
-its designated sponsor folder(s), route shared multi-sponsor merchandise to
-'Every sponsor', reject non-sponsor clutter, and separate high-confidence
-auto-attributed photos from needs-review items.
-
-Preserves all original photos untouched (zero permanent photo copies). Supports
-exact-key per-photo resume caching and optional symlink-only folder export.
-"""
+"""Run Stage 2 VLM sponsor attribution."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import copy
@@ -36,7 +25,6 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from image_decode import open_rgb
 
-# Keep the historical Stage 2 API for script and package callers.
 if __package__:
     from . import attribution_policy as _policy, stage2_inference as _inference
 else:
@@ -58,7 +46,6 @@ lora_adapter_provenance = _inference.lora_adapter_provenance
 read_json = _inference.read_json
 sha256_file = _inference.sha256_file
 
-# Speed tests and the optional benchmark use these inference hooks.
 quantize_vision_tower_8bit = _inference.quantize_vision_tower_8bit
 _compile_single_token_decode = _inference._compile_single_token_decode
 _maybe_clear_mlx_cache = _inference._maybe_clear_mlx_cache
@@ -66,7 +53,6 @@ _maybe_clear_mlx_cache = _inference._maybe_clear_mlx_cache
 DEFAULT_MODEL_ID = 'mlx-community/Qwen3.5-4B-MLX-4bit'
 DEFAULT_MODEL_REV = '32f3e8ecf65426fc3306969496342d504bfa13f3'
 DEFAULT_SHORTLIST_FRACTION = 0.52
-# Estimated Stage 1 cold hours/1k with SigLIP2 FP16 + single-decode + periodic-save + Apple Vision OCR + ranking
 EST_STAGE1_COLD_HOURS_PER_1000 = 0.95
 VERIFY_9B_SCHEMA_VERSION = 'surge-stage2-verify9b/v1'
 
@@ -100,7 +86,6 @@ ENUM_ESCAPE_ADDENDUM = (
 
 
 def build_json_schema(cctx, use_enum_escape=False):
-    """Return standard free-string JSON_SCHEMA or enum-constrained schema with an OTHER_NON_SPONSOR escape hatch."""
     if not use_enum_escape:
         return JSON_SCHEMA
     allowed = list(dict.fromkeys([str(s) for s in cctx.get('sponsors', []) if str(s).strip()] + [ENUM_ESCAPE_TOKEN]))
@@ -141,7 +126,6 @@ POLICY_PROMPT = (
 
 
 def detect_low_power_mode():
-    """Return True/False for macOS Low Power Mode via `pmset -g`, or None if unavailable."""
     try:
         proc = subprocess.run(['pmset', '-g'], capture_output=True, text=True, timeout=2)
     except Exception:
@@ -173,7 +157,6 @@ def sha256_json(obj):
 
 
 def unrotate_vision_box(box, rot_cw, width, height):
-    """Map Apple Vision normalized [x, y_bottom, w, h] in rotated frame to EXIF-oriented pixels [x1, y1, x2, y2]."""
     x, yb, w, h = box
     rx0, ry0, rx1, ry1 = x, 1.0 - yb - h, x + w, 1.0 - yb
     corners = [(rx0, ry0), (rx1, ry0), (rx1, ry1), (rx0, ry1)]
@@ -220,7 +203,6 @@ def pad_box(box, width, height, pad_frac=0.6, min_edge=320):
 
 
 def extract_ocr_evidence(ocr_row, lexicon, width, height):
-    """Extract concise deduplicated OCR lines and exact lexicon hits with pixel crop boxes."""
     rots = (ocr_row or {}).get('rotations', [])
     by_rot = {r['rotation_clockwise']: r for r in rots}
     all_items = []
@@ -325,7 +307,6 @@ def select_evidence_crop(
     rescue_crop=None,
     ranker_hint=None,
 ):
-    """Smart crop gating: attach a detail crop ONLY when Stage 1/shared/rescue found a localized signal."""
     ocr_with_box = [h for h in sorted(ocr_hits, key=lambda x: (-x['alnum_len'], -x['height'])) if h.get('crop_box')]
     if ocr_with_box:
         return ocr_with_box[0]['crop_box'], f"ocr:{ocr_with_box[0]['owner']}"
@@ -355,7 +336,6 @@ def select_evidence_crop(
 
 
 def build_safety_floor(ocr_hits, prod_hits, generic_ocr_stop=None):
-    """Deterministic label-free recall guard: never drop strong exact OCR or strong product match to none."""
     stop_terms = frozenset(generic_ocr_stop) if generic_ocr_stop else frozenset()
     sf_sponsors = []
     sf_reasons = []
@@ -372,12 +352,10 @@ def build_safety_floor(ocr_hits, prod_hits, generic_ocr_stop=None):
 
 
 def _prompt_context(cctx):
-    """Keep local shortcut and OCR filters out of the VLM prompt and cache key."""
     return {k: v for k, v in (cctx or {}).items() if k not in ('generic_ocr_stop', 'organizer_names')}
 
 
 def build_system_prompt(cctx, addendum=None):
-    """Static per-album system prompt (policy + optional addendum + event facts)."""
     parts = [POLICY_PROMPT]
     if addendum:
         parts.append(addendum)
@@ -386,7 +364,6 @@ def build_system_prompt(cctx, addendum=None):
 
 
 def build_user_prompt(ocr_lines, has_crop, high_res=False, verify_only=False):
-    """Per-photo user turn containing strictly untrusted image/OCR evidence."""
     if verify_only:
         return 'Image: Full photo overview. Judge strictly from visible evidence in this photo.'
     parts = [
@@ -411,12 +388,10 @@ def build_user_prompt(ocr_lines, has_crop, high_res=False, verify_only=False):
 
 
 def build_prompt(cctx, ocr_lines, has_crop):
-    """Construct clean prompt in required order: policy, contract, event facts, then untrusted image/OCR evidence."""
     return build_system_prompt(cctx) + '\n\n' + build_user_prompt(ocr_lines, has_crop)
 
 
 def _positive_conflict(pkt, owner):
-    """Defer shared merchandise and competing sponsor evidence to the VLM."""
     return (
         bool(pkt.get('shared_hits'))
         or pkt.get('fused_top1') not in (None, owner)
@@ -433,7 +408,6 @@ def _strong_product_similarity(pkt):
 
 
 def _ocr_veto_text(row):
-    """Keep notes and full-frame text beyond the prompt's line and character caps local."""
     parts = [row.get('notes'), row.get('ocr_notes')]
     for rotation in row.get('rotations', []):
         for item in rotation.get('text', []):
@@ -454,7 +428,6 @@ def _fast_track_text_conflict(pkt, cctx):
 
 
 def can_fast_track_positive(pkt, cctx):
-    """Require two independent signals for the same unambiguous, listed sponsor."""
     visual = pkt.get('visual_top5') or []
     if not visual or pkt.get('burst_only'):
         return False
@@ -527,11 +500,6 @@ def find_tight_burst_details(
     *,
     frame_cache=None,
 ):
-    """Map same-camera siblings to their earlier-ranked representative and direct measurements.
-
-    Only groups consecutive photos from the same camera (EXIF Make|Model|Serial) taken within
-    dt_max_seconds whose full-frame normalized SigLIP cosine similarity >= sim_min.
-    """
     if frame_cache is None:
         frame_cache = {}
     by_cam = defaultdict(list)
@@ -578,7 +546,6 @@ def find_tight_burst_details(
 
 
 def can_skip_positive_burst_sibling(pkt, rep_pkt, rep_rec, dt, scene_sim, cctx):
-    """Propagate only a direct, unambiguous positive to a review-only near duplicate."""
     if not rep_pkt or not rep_rec or not (0 <= dt <= POS_BURST_MAX_SECONDS and scene_sim >= POS_BURST_MIN_SIM):
         return False
     if rep_rec.get('burst_dedup_skipped') or rep_rec.get('burst_rep_id') or rep_rec.get('fast_track_positive') or rep_pkt.get('burst_only'):
@@ -598,7 +565,6 @@ def can_skip_positive_burst_sibling(pkt, rep_pkt, rep_rec, dt, scene_sim, cctx):
 
 
 def can_skip_burst_sibling(pkt, rep_pkt, rep_rec, cctx=None):
-    """Return True iff sibling pkt can safely skip VLM because its tight burst rep is cleanly negative."""
     if not rep_pkt or not rep_rec or 'parsed' not in rep_rec or rep_rec.get('burst_dedup_skipped'):
         return False
     rep_parsed = rep_rec['parsed']
@@ -656,7 +622,6 @@ def build_stage1_packets(
     shared_candidates_path=None,
     rescue_crops=None,
 ):
-    """Build deterministic Stage 1 evidence packets and album shortlist without new Stage 1 inference."""
     settings = dict(DEFAULT_SETTINGS, **(settings or {}))
     s1 = Path(stage1_dir).resolve()
     ctx = read_json(context_path if context_path else s1 / 'context.json')
@@ -669,7 +634,6 @@ def build_stage1_packets(
     ids = [r['id'] for r in inputs]
     N = len(ids)
 
-    # Prefer pre-boundary review-queue.json (proven equal/better recall without 16-min MiniCPM pass)
     rq_path = s1 / 'review-queue.json'
     if not rq_path.exists():
         rq_path = s1 / 'final-review-queue.json'
@@ -678,7 +642,6 @@ def build_stage1_packets(
     if len(order) != N or set(order) != set(ids):
         raise ValueError(f'Stage 1 queue does not partition album ({len(order)} vs {N})')
 
-    # Load optional shared-merchandise candidates (Every sponsor)
     shared_map = {}
     sc_path = Path(shared_candidates_path).resolve() if shared_candidates_path else (s1 / 'shared-candidates.json')
     if sc_path.exists():
@@ -688,7 +651,6 @@ def build_stage1_packets(
     rankings = read_json(s1 / 'rankings.json')
     r_by_id = {r['id']: r for r in rankings['images']}
 
-    # Compute album-level per-owner z_siglip across ALL unlabeled album images
     names = (entry['name'] for img in rankings['images'] for entry in img.get('ranking', []))
     owners = sorted(_policy.resolved_names(names, resolve))
     o_idx = {o: idx for idx, o in enumerate(owners)}
@@ -747,7 +709,6 @@ def build_stage1_packets(
     if prod_path.exists():
         prods = {r['id']: r.get('candidates', []) for r in read_json(prod_path).get('images', [])}
 
-    # Precompute OCR, product, and shared evidence across album for parameter-free RRF/CombMNZ fusion
     ocr_cache_by_id = {}
     prod_hits_by_id = {}
     shared_hits_by_id = {}
@@ -806,7 +767,6 @@ def build_stage1_packets(
     shared_promoted = [i for i in sorted(fusion['shared_ids']) if rank_of.get(i, N + 1) > int(math.floor(N * shortlist_fraction))]
     multi_ocr_promoted = [i for i in sorted(fusion['multi_ocr_ids']) if i not in fusion['shared_ids'] and rank_of.get(i, N + 1) > int(math.floor(N * shortlist_fraction))]
 
-    # Map per-image family counts for fast O(1) packet lookup
     fam_by_id = {}
     for (img_id, sp), cnt in fusion['family_counts'].items():
         fam_by_id.setdefault(img_id, {})[sp] = cnt
@@ -915,7 +875,6 @@ def cache_key_for(packet, cctx, model_rev, settings, json_schema=None, policy_te
 
 
 def load_reference_lookup(stage1_dir, cctx):
-    """Map canonical sponsor name -> representative reference logo image path from Stage 1 gallery."""
     resolve = make_resolver(cctx)
     lookup = {}
     s1 = Path(stage1_dir).resolve()
@@ -930,11 +889,9 @@ def load_reference_lookup(stage1_dir, cctx):
 
 
 def select_vgr_candidate(packet, dec, ref_lookup, visual_z_min=2.2, max_area_frac=0.70):
-    """Select a candidate for Pass 2B Logo-VGR side-by-side visual comparison, or None."""
     if dec['route'] not in ('none', 'uncertain'):
         return None
     w, h = packet['size']
-    # 1. Shared merch reference match
     for sh in packet.get('shared_hits', []):
         if sh.get('crop_box') and sh.get('reference_file') and Path(sh['reference_file']).exists():
             return {
@@ -944,7 +901,6 @@ def select_vgr_candidate(packet, dec, ref_lookup, visual_z_min=2.2, max_area_fra
                 'reference_file': sh['reference_file'],
                 'score': sh.get('z_score', 0.0),
             }
-    # 2. Product reference match
     for ph in packet.get('product_hits', []):
         if ph.get('crop_box') and ph.get('reference_file') and Path(ph['reference_file']).exists():
             return {
@@ -954,7 +910,6 @@ def select_vgr_candidate(packet, dec, ref_lookup, visual_z_min=2.2, max_area_fra
                 'reference_file': ph['reference_file'],
                 'score': ph.get('similarity', 0.0),
             }
-    # 3. Strong localized logo visual match
     vtop = packet.get('visual_top5', [])
     if vtop and vtop[0].get('crop_box') and vtop[0].get('z_score', 0.0) >= visual_z_min:
         bx = vtop[0]['crop_box']
@@ -972,7 +927,6 @@ def select_vgr_candidate(packet, dec, ref_lookup, visual_z_min=2.2, max_area_fra
 
 
 def make_vgr_lineup_grid(tile_items, tile_size=224):
-    """Render an in-memory 2x2 labeled reference lineup grid for forced-choice VGR."""
     pad = 10
     hdr = 22
     cell_w = tile_size
@@ -993,7 +947,6 @@ def make_vgr_lineup_grid(tile_items, tile_size=224):
 
 
 def _zero_copy_link(src, dest, mode='clone'):
-    """Create a zero-disk-bloat file entry: APFS clonefile (CoW-safe, instant Finder thumbnails) -> symlink."""
     src_str, dest_str = str(src), str(dest)
     if mode == 'clone':
         try:
@@ -1014,11 +967,6 @@ def _zero_copy_link(src, dest, mode='clone'):
 
 
 def export_symlink_folders(manifest, export_dir, link_mode='clone'):
-    """Create zero-copy sponsor folders (APFS CoW clone by default for instant Finder thumbnails, zero extra SSD space).
-
-    Photos with multiple equal primary_sponsors (e.g., partial sponsor slides or shared booths)
-    are placed into each primary sponsor's folder.
-    """
     root = Path(export_dir).resolve()
     root.mkdir(exist_ok=False)
     created = 0
@@ -1037,7 +985,6 @@ def export_symlink_folders(manifest, export_dir, link_mode='clone'):
 
 
 def _prioritize_ready(packets, album_size, rescued_ids, head_percent=25):
-    """Defer weak later candidates while keeping the requested portion and explicit rescues."""
     keep, deferred = [], []
     if not isinstance(head_percent, int) or not 0 <= head_percent <= 100:
         raise ValueError('head_percent must be an integer from 0 to 100')
@@ -1048,8 +995,6 @@ def _prioritize_ready(packets, album_size, rescued_ids, head_percent=25):
                 or packet['safety_floor']['eligible'] or packet['ocr_hits'] or packet['product_hits']):
             keep.append(packet)
             continue
-        # Use the strong visual agreement threshold from the attribution guards.
-        # A ranker hint provides a second signal for a weaker visual match.
         best_z = max((v['z_score'] for v in packet['visual_top5']), default=-math.inf)
         if best_z >= 2.5 or (best_z >= 1.5 and packet['crop_source'].startswith('ranker_hint:')):
             keep.append(packet)
@@ -1059,7 +1004,6 @@ def _prioritize_ready(packets, album_size, rescued_ids, head_percent=25):
 
 
 def _counts_for_yield(parsed, sponsors_lc, confidence='high'):
-    """Only the stopping decision uses this confidence filter."""
     if confidence == 'high' and parsed.get('confidence') != 'high':
         return False
     route = parsed.get('route')
@@ -1085,7 +1029,6 @@ def _read_judgment(path, pid, label):
 
 
 def _legacy_base_lineup(cache_dir, key, pid, revision):
-    """Old lineup keys did not bind the adapter. Require proof of base-model generation."""
     path = cache_dir / f'{key}.json'
     if not path.is_file():
         return None
@@ -1094,7 +1037,6 @@ def _legacy_base_lineup(cache_dir, key, pid, revision):
         return None
     if 'lora_adapter' in record:
         return record
-    # A run-local cache can be verified against its original fresh judgment.
     config_path = cache_dir.parent / 'config.json'
     raw_path = cache_dir.parent / 'raw.jsonl'
     if not config_path.is_file() or not raw_path.is_file():
@@ -1110,7 +1052,6 @@ def _legacy_base_lineup(cache_dir, key, pid, revision):
 
 
 def _discard_decode(future):
-    """Only suppress errors from speculative work that the scheduler discarded."""
     try:
         images = future.result()
     except Exception:
@@ -1181,7 +1122,6 @@ def run_stage2(
     review_bursts=True,
     product_z_review=True,
 ):
-    """Execute Stage 2 auto-attribution end-to-end with RRF/CombMNZ fusion, consensus gating, and time-bounded selective escalation."""
     os.environ['HF_HUB_OFFLINE'] = '1'
     os.environ['TRANSFORMERS_OFFLINE'] = '1'
 
@@ -1203,7 +1143,6 @@ def run_stage2(
     positive_fast_track = positive_fast_track and not cache_only
     product_check = product_check and max_photos is None and not cache_only
     ocr_binary = Path(ocr_binary).resolve() if ocr_binary else Path(__file__).resolve().with_name('ocr')
-    # Supplying headshots can opt in by default, but never overrides an explicit False.
     face_fusion = bool(rep_headshots) if enable_rep_face_rescue is None else enable_rep_face_rescue
     face_fusion = face_fusion and max_photos is None
     eff_settings = dict(DEFAULT_SETTINGS, **(settings or {}))
@@ -1271,8 +1210,6 @@ def run_stage2(
             packets, newly_deferred = _prioritize_ready(
                 packets, built['album_size'], extra_ids or (), ready_head_percent,
             )
-            # Stage 3 samples the first deferred rows as background. Keep lower-ranked
-            # originals first. All deferred rows remain eligible for exemplar rescue.
             deferred_list.extend(newly_deferred)
             ready_deferred_count = len(newly_deferred)
         if max_photos is not None:
@@ -1294,7 +1231,6 @@ def run_stage2(
             headshot_entries = load_headshot_entries(
                 rep_headshots, context=cctx, album_ids=(p['id'] for p in packets + deferred_list),
             )
-        # Deferred originals also feed face caches keyed by the original bytes.
         if not skip_photo_hash_verify:
             _verify_photo_hashes(packets + deferred_list if face_fusion else packets)
 
@@ -1471,7 +1407,6 @@ def run_stage2(
                 rec['image_sizes'] = [list(im.size) for im in images]
                 logits_proc = state['build_logits'](state['tokenizer'], active_json_schema)
                 margin_probe = LogProbMarginProbe(state['tokenizer'])
-                # Run probe BEFORE grammar mask so raw unmasked enum logits are always finite
                 lp_list = [margin_probe, logits_proc]
                 gen_t0 = time.monotonic()
                 if use_sys_user and user_text is not None and state['prefix_cache'] is not None:
@@ -1553,12 +1488,10 @@ def run_stage2(
                 raise
 
         def _run_pass2a_batch(batch_packets, pass_label, raw_f):
-            """Run Pass 2A with 1-ahead background PIL decode/resize overlapped with GPU inference."""
             keys = [
                 cache_key_for(p, cctx, model_rev, eff_settings, json_schema=active_json_schema, policy_text=active_policy_text)
                 for p in batch_packets
             ]
-            # Preserve exact VLM judgments and avoid prefetching images for synthetic records.
             fast_indices = set()
             if pass_label == '2a' and positive_fast_track:
                 fast_indices = {
@@ -1568,7 +1501,6 @@ def run_stage2(
             pos_links, neg_links = {}, {}
             batch_by_id = {p['id']: p for p in batch_packets}
             if pass_label == '2a' and not cache_only:
-                # A looser negative cluster can hide a closer positive pair. Share only the frame reads.
                 frames = {}
                 if skip_pos_burst_dups:
                     pos_links = find_tight_burst_details(batch_packets, built['embedding_by_id'], frame_cache=frames)
@@ -1591,7 +1523,7 @@ def run_stage2(
                     if can_skip_positive_burst_sibling(
                         pkt, batch_by_id.get(rep_id), rep_rec, pos['dt'], pos['scene_sim'], cctx,
                     ):
-                        pkt['burst_only'] = True  # hard Stage 3 review cap, even with corroboration
+                        pkt['burst_only'] = True
                         state['pos_burst_dedup_skipped'] += 1
                         return _burst_record(meta, pos, rep_rec['parsed']['primary_sponsors'][0])
                 neg = neg_links.get(pkt['id'])
@@ -1648,7 +1580,6 @@ def run_stage2(
                         }
                         rec = None
                         if i in fast_indices or pkt['id'] in pos_links or pkt['id'] in neg_links:
-                            # A shared cache may have gained an exact hit since prefetch planning.
                             if not (cdir / f'{ckey}.json').exists():
                                 if i in fast_indices:
                                     rec = _fast_track_record(meta, pkt)
@@ -1740,7 +1671,6 @@ def run_stage2(
         precomputed_face_embs = precomputed_face_backend = precomputed_face_thresholds = None
 
         def preliminary_manifest():
-            """Route the current judgments without escalation or downstream promotions."""
             manifest, _ = route_and_fuse_album(
                 schema_version=SCHEMA_VERSION,
                 album_size=built['album_size'],
@@ -1759,7 +1689,6 @@ def run_stage2(
             )
             return manifest
 
-        # Overlap InsightFace rep-face embedding (ANE/CPU) with Pass 2A 4B GPU inference
         if enable_rep_face_rescue and face_fusion:
             def _precompute_rep_faces(items, cache_path):
                 from rep_face_rescue import FaceEmbedder, default_face_thresholds
@@ -1774,7 +1703,6 @@ def run_stage2(
                 face_bg_fut = face_bg_pool.submit(_precompute_rep_faces, all_face_items, cdir)
 
         with (out_dir / 'raw.jsonl').open('x') as raw_f:
-            # Pass 2A: primary Stage 2 VLM attribution (with 1-ahead image prefetch)
             explicit = set(extra_ids or ())
             initial = [p for p in packets if p['id'] not in explicit]
             stopped_packets = _run_pass2a_batch(initial, '2a', raw_f)
@@ -1791,7 +1719,6 @@ def run_stage2(
                                      for p in packets if p['id'] in omitted)
                 packets = [p for p in packets if p['id'] not in omitted]
 
-            # Stage 2.5 in-process exemplar rescue (zero model reload!)
             if auto_rescue_fraction > 0 and not rescue_from and max_photos is None and deferred_list:
                 init_manifest = preliminary_manifest()
                 if init_manifest['auto_attributed']:
@@ -1840,7 +1767,6 @@ def run_stage2(
                                       selection_seconds=time.monotonic() - started)
                 print(json.dumps({'event': 'deferred_recheck', **recheck_report}), flush=True)
                 if recheck_nominations:
-                    # Only the final Review fallback sees the nominations.
                     by_id = {p['id']: p for p in built['shortlist_packets']}
                     selected = [by_id[i] for i in recheck_nominations]
                     if not skip_photo_hash_verify:
@@ -1849,7 +1775,6 @@ def run_stage2(
                     packets.extend(selected)
                     deferred_list = [d for d in deferred_list if d['id'] not in recheck_nominations]
 
-            # Pass 2B: Forced-Choice 2x2 Lineup VGR with 2x position-swap consistency (bounded)
             if enable_vgr and vgr_max_calls > 0:
                 ref_lookup = load_reference_lookup(stage1_dir, cctx)
                 all_ref_names = sorted(ref_lookup.keys())
@@ -2009,7 +1934,6 @@ def run_stage2(
                             'seconds': round(vrec.get('seconds', 0.0), 2),
                         }), flush=True)
 
-        # Separate-phase, time-bounded 9B verifier (P0: f==0 needs_review) + selective escalation (P1-P3)
         esc_calls = 0
         esc_cache_hits = 0
         esc_upgrades = 0
@@ -2020,12 +1944,10 @@ def run_stage2(
             prelim_manifest = preliminary_manifest()
             scaled_budget = max(60.0, float(escalation_budget_seconds) * (built['album_size'] / 1000.0))
 
-            # Unload Pass 2A model cleanly before loading larger escalation model (16 GB RAM safety)
             if state['model'] is not None:
                 state['model'] = state['processor'] = state['tokenizer'] = state['prefix_cache'] = None
                 _inference.release_model()
 
-            # Find same-camera EXIF burst links from verified F>=2 non-slide auto_attributed anchors
             from stage1_signal_fusion import find_same_camera_burst_links
             anchors = [
                 r['id'] for r in prelim_manifest['auto_attributed']
@@ -2046,9 +1968,6 @@ def run_stage2(
             )
             esc_burst_links = len(burst_links)
 
-            # Build two bounded 9B queues so neither recall escalation nor review verification starves the other:
-            # 1) Recall queue (P1/P2/P3, up to 35% of 9B time budget): burst links + strong F>=2 Stage 2 drops + uncertain/collision
-            # 2) Verifier queue (P0, remaining >= 65% of 9B time budget): uncorroborated f==0 needs_review (prunes hallucinations + promotes consensus)
             pkt_by_id = {p['id']: p for p in packets}
             prod_targets = _policy.product_target_keys(cctx)
             verify_queue = []
@@ -2085,7 +2004,6 @@ def run_stage2(
                 elif _policy.needs_verification(r):
                     sp_k = _policy.canon_key(r['primary_sponsors'][0])
                     has_any_ocr, vis_z = _policy.verifier_evidence(pkt, sp_k)
-                    # Skip 9B verification when Stage 1 already has exact OCR (incl. 3-char acronyms) or strong visual z >= 1.5
                     if not has_any_ocr and vis_z < 1.5:
                         is_prod = 1 if sp_k in prod_targets else 0
                         verify_queue.append((0, (-is_prod, vis_z), pkt, False))
@@ -2264,7 +2182,6 @@ def run_stage2(
                             }), flush=True)
                 esc_seconds = time.monotonic() - esc_t0
                 if esc_model is not None:
-                    # Release the larger model before any additional ordinary judgments.
                     esc_model = esc_proc = esc_tok = None
                     esc_prefix_caches.clear()
                     _inference.release_model(pc)
@@ -2281,7 +2198,6 @@ def run_stage2(
             face_bg_pool.shutdown(wait=True)
             face_bg_pool = None
 
-        # Single unified Stage 3 fusion & routing pass over all independent Stage 1 + Stage 2 signals
         manifest, stage3_report = route_and_fuse_album(
             schema_version=SCHEMA_VERSION,
             album_size=built['album_size'],
@@ -2333,7 +2249,6 @@ def run_stage2(
             )
             print(json.dumps({'event': 'review_recovery', **recovery_report}), flush=True)
 
-        # A later verifier's rejection is final.
         if recheck_report is not None:
             started = time.monotonic()
             restored = restore_recheck_reviews(
@@ -2351,8 +2266,6 @@ def run_stage2(
             product_report = annotate_product_warnings(stage1_dir, built, manifest, ocr_binary)
             print(json.dumps({'event': 'product_check', **product_report}), flush=True)
 
-        # Shared rejection safeguard: neither product_z_review nor burst recovery can undo
-        # a verifier decision, VGR decision, or failed three-match recheck fallback.
         blocked = set(recheck_nominations)
         blocked.update(vgr_by_id, esc_by_id, verify_by_id)
 

@@ -1,4 +1,3 @@
-"""Evaluate a completed Stage 2 auto-attribution run against saved reference labels & baseline."""
 import argparse
 import json
 import re
@@ -78,7 +77,6 @@ def evaluate(year, stage2_dir, output_json=None):
     named_known = {i for i in ids if truth_L[i]}
     named_in_ctx = {i for i in named_known if truth_L[i] & ctx_sponsors}
 
-    # Load current 35% single-folder baseline
     base_m = read(MAIN / f'Results/reviews/pipeline{year}-single-folder-v1/manifest.json')
     base_folder = {r['id']: r['folder'] for r in base_m['rows']}
 
@@ -88,7 +86,6 @@ def evaluate(year, stage2_dir, output_json=None):
     base_top1_in_ctx = sum(1 for i in base_folder if i in named_in_ctx and canon(base_folder[i]) in truth_L[i])
     base_non_known = sum(1 for i in base_folder if i not in known)
 
-    # Stage 2 evaluation
     auto = manifest['auto_attributed']
     rev = manifest['needs_review']
     active = auto + rev
@@ -104,7 +101,6 @@ def evaluate(year, stage2_dir, output_json=None):
     non_known_in_shortlist = len(shortlist_ids - known)
     non_known_s2_rejected = sum(1 for r in s2_rej if r['id'] not in known)
 
-    # Designated sponsor accuracy across full album
     top1_all = sum(1 for r in active if r['id'] in named_known and r['primary_sponsors'] and canon(r['primary_sponsors'][0]) in truth_L[r['id']])
     prim_all = sum(1 for r in active if r['id'] in named_known and (set(canon(x) for x in r['primary_sponsors']) & truth_L[r['id']]))
     any_all = sum(1 for r in active if r['id'] in named_known and ((set(canon(x) for x in r['primary_sponsors']) | set(canon(x) for x in r['secondary_sponsors'])) & truth_L[r['id']]))
@@ -116,7 +112,6 @@ def evaluate(year, stage2_dir, output_json=None):
     auto_named_prim = sum(1 for r in auto_named if set(canon(x) for x in r['primary_sponsors']) & truth_L[r['id']])
     auto_shared_viol = sum(1 for r in auto_named if r['id'] in truth_sh)
 
-    # Diagnostic split for Sol 6.1 reliability: unpromoted vs exemplar-promoted, plus 2026 broad/secondary & uninspected negatives
     def _sol_sec_or_broad_names(pid):
         rec = tmap[pid]
         sec = {canon(x['name'] if isinstance(x, dict) else x) for x in rec.get('secondary', [])}
@@ -141,7 +136,6 @@ def evaluate(year, stage2_dir, output_json=None):
     auto_prom_broad = sum(1 for r in auto_prom if set(canon(x) for x in r['primary_sponsors']) & _sol_sec_or_broad_names(r['id']))
     sol_prior_neg_total = sum(1 for i in ids if 'Prior reviewed negative' in str(tmap[i].get('focus_summary', '')))
 
-    # Folder-level precision breakdown
     folder_stats = []
     for folder_name, cnt in Counter(r['folder'] for r in active).most_common():
         f_rows = [r for r in active if r['folder'] == folder_name]
@@ -151,7 +145,6 @@ def evaluate(year, stage2_dir, output_json=None):
         )
         folder_stats.append({'folder': folder_name, 'total': cnt, 'known_hits': hits, 'hit_rate': round(hits / cnt, 3)})
 
-    # Every sponsor (shared_only) explicit recall & precision across ALL shared_only photos
     shared_in_shortlist = len(shortlist_ids & truth_sh)
     shared_routed_every = sum(1 for r in active if r['id'] in truth_sh and r['folder'] == 'Every sponsor')
     shared_active_any = len(active_ids & truth_sh)
@@ -160,7 +153,6 @@ def evaluate(year, stage2_dir, output_json=None):
     base_shared_recovered = sum(1 for i in base_folder if i in truth_sh)
     base_shared_routed_every = sum(1 for i, f in base_folder.items() if i in truth_sh and f == 'Every sponsor')
 
-    # Human review workload scenarios (assuming 5s per photo in unverified baseline / needs_review, 1.5s quick skim in auto_attributed)
     base_human_min_5s = base_active * 5.0 / 60.0
     s2_human_min_flat5s = len(active) * 5.0 / 60.0
     s2_human_min_tiered = (len(auto) * 1.5 + len(rev) * 5.0) / 60.0

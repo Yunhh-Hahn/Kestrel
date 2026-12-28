@@ -1,4 +1,3 @@
-"""Nominate skipped photos for independent inspection and keep the trigger for Review."""
 from pathlib import Path
 
 import numpy as np
@@ -8,7 +7,6 @@ from stage2_inference import read_json, sha256_file
 
 
 def verified_products(stage1_dir, embeddings, context):
-    """Return aligned verified reference vectors, owners and variant labels shared by both Review checks."""
     path = Path(stage1_dir) / 'product-candidates.json'
     if not path.is_file():
         return [], [], []
@@ -36,7 +34,6 @@ def verified_products(stage1_dir, embeddings, context):
 
 
 def product_matches(stage1_dir, embeddings, deferred_ids, context, *, with_support=False):
-    """Return owner and z-score, optionally followed by the winning reference's local crop count."""
     if len(deferred_ids) < 50:
         return {}
     from stage25_exemplar_rescue import load_crop_features
@@ -45,7 +42,6 @@ def product_matches(stage1_dir, embeddings, deferred_ids, context, *, with_suppo
     if not refs:
         return {}
     gallery = np.stack(refs).T
-    # The full photo can nominate a recheck but cannot count as a supporting crop.
     support = {}
 
     def maxima(i):
@@ -68,11 +64,6 @@ def product_matches(stage1_dir, embeddings, deferred_ids, context, *, with_suppo
 
 
 def _repeat_matches(eligible, packets, raw, faces, thresholds, context, guard, embeddings=None):
-    """Find repeat appearances for rechecks and low-confidence Review suggestions.
-
-    This temporary index can include high-confidence Review photos. It must never
-    enter Stage 3, which builds its own stricter bank from automatic anchors.
-    """
     from rep_face_rescue import build_scoped_bank, capture_metadata, flatten_rep_bank, score_face_against_rep_bank
 
     anchors, others, auto, review = [], [], [], []
@@ -100,7 +91,6 @@ def _repeat_matches(eligible, packets, raw, faces, thresholds, context, guard, e
     bank = build_scoped_bank(anchors, others, faces, thresholds, raw, metadata, 2, nomination=True)
     if not bank:
         return {}
-    # Don't spend the VLM budget on faces the regular three-anchor pass can already route.
     regular = build_scoped_bank(auto, review, faces, thresholds, raw, metadata, 3)
     verified = flatten_rep_bank(regular) if regular else None
     flat = flatten_rep_bank(bank)
@@ -120,7 +110,6 @@ def _repeat_matches(eligible, packets, raw, faces, thresholds, context, guard, e
 
 
 def select_rechecks(stage1_dir, built, packets, deferred, raw, guard, faces=None, thresholds=None):
-    """Keep nominations in selection order, separate from prompts and fusion inputs."""
     deferred_ids = [r['id'] for r in deferred]
     pending = set(deferred_ids)
     eligible = [p['id'] for p in built['shortlist_packets'] if p['id'] in pending]
@@ -131,7 +120,6 @@ def select_rechecks(stage1_dir, built, packets, deferred, raw, guard, faces=None
     products = product_matches(stage1_dir, built['embedding_by_id'], deferred_ids, ctx, with_support=True)
     repeats = (_repeat_matches(eligible, packets, raw, faces, thresholds, ctx, guard, built['embedding_by_id'])
                if faces else {})
-    # Support only matters after an unsuccessful recheck. Preserve the original order and budget.
     ids = sorted((i for i in eligible if i in products or i in repeats),
                  key=lambda i: (products[i][1] if i in products else 0,
                                 repeats[i][1] if i in repeats else 0), reverse=True)[:budget]

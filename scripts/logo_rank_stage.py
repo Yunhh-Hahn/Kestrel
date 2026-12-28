@@ -1,4 +1,3 @@
-"""Optional possible-only logo ranking stage over existing feature caches."""
 from pathlib import Path
 import time
 import numpy as np
@@ -118,7 +117,6 @@ def run_stage(report,rankings,context,folder,config):
     else:
         save_json(bound,binding);skip=set();baseline={}
         for row in report['images']:
-            # All saved decisions reserve their owner, including explicit NO.
             names={normalized(canonical(c['name'])or c['name'])for collection in ['candidates','discoveries']for c in row['final'].get(collection,[])if c.get('name')}
             baseline[row['id']]=dict(names=sorted(names),queued=bool(row['review_destinations']))
             if row.get('reviewed')is not False or any('everysponsor'in normalized(route)for route in row['review_destinations']):skip.add(row['id'])
@@ -133,7 +131,6 @@ def run_stage(report,rankings,context,folder,config):
                 if values.dtype!=np.float32:raise ValueError('Logo-score cache must contain float32 features.')
                 vectors.append(values[0])
             vectors = np.stack(vectors)
-            # Displays retain the reference order. The score columns use sorted owners.
             ref_index = {owner: j for j, owner in enumerate(displays)}
             order = [ref_index[owner] for owner in owners]
             raw, margin = [], []

@@ -1,4 +1,3 @@
-"""Check that optional ranking preserves decisions and binds cache inputs."""
 import copy
 import json
 from pathlib import Path

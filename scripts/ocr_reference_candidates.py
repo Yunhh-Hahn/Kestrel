@@ -1,4 +1,4 @@
-"""Propose UNCERTAIN names from raw OCR; never promote memory or use score labels."""
+"""Match Apple Vision OCR output against event sponsors."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import copy
@@ -101,7 +101,6 @@ def validate_custom_words(value):
 
 
 def runtime_custom_words(context):
-    """Build a generic Vision lexicon from canonical names and unique name/product aliases."""
     sponsors=context.get('sponsors',[])
     if not isinstance(sponsors,list) or any(not isinstance(row,dict) or not isinstance(row.get('name'),str)
                                              for row in sponsors):
@@ -136,7 +135,6 @@ def ocr_settings(max_edge=2400, language_correction=False, custom_words=None, up
     if custom_words is not None and not language_correction:
         raise ValueError('OCR custom words require language correction')
     settings=dict(SETTINGS,max_edge=validate_max_edge(max_edge))
-    # Keep the historical default settings and cache identity unchanged.
     if upright_first:
         settings['upright_first']=True
     if language_correction:
@@ -179,7 +177,6 @@ def candidate_count_argument(value):
 
 def validate_ocr_settings(artifact, max_edge=2400, candidates=False, candidate_count=1,
                           language_correction=None, custom_words=None, upright_first=False):
-    """Missing settings are compatible only with the historical 2400 default."""
     if language_correction is None:
         expected=ocr_settings(max_edge,upright_first=upright_first)
         if custom_words is not None:
@@ -246,11 +243,9 @@ OCR_REQUEST_SECONDS = 120
 
 
 def _daemon_line(proc, timeout):
-    # select + readline alone can hang on a partial JSON line. The daemon
-    # emits exactly one line per request, with no pipelining.
     try:
         fd = proc.stdout.fileno()
-    except OSError:  # In-memory streams have no file descriptor.
+    except OSError:
         return proc.stdout.readline()
     deadline = time.monotonic() + timeout
     data = bytearray()
@@ -310,7 +305,7 @@ def _write_ocr_cache(cache_path, evidence):
         try:
             os.link(tmp, cache_path)
         except FileExistsError:
-            pass  # Another worker published this key first.
+            pass
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -351,7 +346,6 @@ def _ocr_image(source, path, cache_key, evidence, *, cache_hit):
 def run_ocr(inputs, cache=None, binary=None, max_edge=2400, candidate_count=1,
             language_correction=False, custom_words=None, observer=None, use_daemon=True,
             verify_source_hashes=True, workers=None, upright_first=False):
-    """Read source files only; ignore all manifest fields except id and file."""
     settings=ocr_settings(max_edge,language_correction,custom_words,upright_first)
     candidate_count=validate_candidate_count(candidate_count)
     if candidate_count>1:
@@ -364,8 +358,6 @@ def run_ocr(inputs, cache=None, binary=None, max_edge=2400, candidate_count=1,
         resolved_workers = max(1, int(workers))
 
     def cache_entry(binding, *, native):
-        # Preserve the original key for Vision's native thumbnail decode. PIL
-        # resizes and re-encodes the pixels before Vision sees them.
         if not native:
             binding = dict(binding, preprocessing_backend='pil-jpeg-v1')
         cache_key = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
@@ -416,7 +408,6 @@ def run_ocr(inputs, cache=None, binary=None, max_edge=2400, candidate_count=1,
             readings=[]
             with tempfile.TemporaryDirectory(prefix='surge-ocr-rotations-') as temporary:
                 files={}
-                # In adaptive mode Swift owns the fallback, even without a daemon.
                 for angle in ([0] if upright_first else settings['rotations_clockwise']):
                     target=Path(temporary)/f'r{angle:03d}.jpg'
                     with image.rotate(-angle,expand=True) as rotated:
@@ -533,7 +524,6 @@ def alias_map(context):
         for name in names:
             parts=tokens(name)
             if parts:first_tokens.setdefault(parts[0],set()).add(name)
-            # Keep the original case but use the same word boundaries as tokens().
             words=re.findall(r'[^\W_]+',unicodedata.normalize('NFKC',name))
             if (not name.isascii() or len(words)<4 or not words[0].isupper()
                     or not all(word.isalpha()for word in words)):
@@ -541,7 +531,6 @@ def alias_map(context):
             acronym=normalized(''.join(word[0]for word in words[1:]))
             if len(acronym)>=3:suffixes.setdefault(acronym,set()).add(name)
         for acronym,matches in suffixes.items():
-            # Preserve even ambiguous declared keys; never replace an existing alias.
             if (acronym not in aliases and len(matches)==1
                     and first_tokens.get(acronym,set())<=matches):
                 aliases[acronym]=matches
@@ -549,7 +538,6 @@ def alias_map(context):
 
 
 def _complete_token_span(parts, target):
-    """Join adjacent whole tokens without matching inside the first or last one."""
     for first in range(len(parts)):
         span = ''
         for last in range(first, len(parts)):
@@ -562,12 +550,10 @@ def _complete_token_span(parts, target):
 
 
 def complete_project_alias(text,literal):
-    """Match a whole contiguous token span, permitting punctuation or token joins."""
     return _complete_token_span(tokens(text), normalized(literal))
 
 
 def inverse_bbox(box,rotation):
-    """Map rotated top-left normalized xywh to original EXIF-oriented xyxy."""
     if (not isinstance(box,list) or len(box)!=4 or any(type(v) not in (int,float) for v in box)
             or rotation not in (0,90,180,270)):
         return None
@@ -584,7 +570,6 @@ def inverse_bbox(box,rotation):
 
 
 def company_ocr_options(context):
-    """Validate optional candidate guards before examining OCR evidence."""
     minimum=context.get('company_ocr_min_chars',6)
     if type(minimum)is not int or minimum not in(5,6):
         raise ValueError('company_ocr_min_chars must be an integer of 5 or 6.')
@@ -597,7 +582,6 @@ def company_ocr_options(context):
 
 
 def company_one_edit_matches(image,context):
-    """Yield possible canonical company corrections over complete OCR token spans."""
     minimum,_=company_ocr_options(context)
     canonical={}
     for row in context.get('sponsors',[]):
@@ -625,8 +609,6 @@ def company_one_edit_matches(image,context):
                     span+=parts[last]
                     if len(span)>maximum:break
                     matches={name:literal for literal,owners in canonical.items()if distance(span,literal)<=1 for name in owners}
-                    # Exact supplied spelling takes precedence; otherwise retain
-                    # all plausible owners for review instead of discarding a tie.
                     if any(span==literal for literal in matches.values()):continue
                     for name,literal in sorted(matches.items()):
                         box=row.get('box_in_region')
@@ -641,7 +623,6 @@ def company_one_edit_matches(image,context):
 
 
 def short_company_consensus(image,context):
-    """Corroborate one trailing-character reading across rotations and the same region."""
     _,same_reading=company_ocr_options(context)
     aliases=alias_map(context);short={}
     for row in context.get('sponsors',[]):
@@ -681,7 +662,6 @@ def short_company_consensus(image,context):
 
 
 def multiline_company_matches(image,context):
-    """Read complete runtime names across nearby lines; never repair their text."""
     names=[r['name'] for r in context.get('sponsors',[])]
     owners={};eligible=set()
     forms=[(name,name) for name in names]
@@ -773,7 +753,6 @@ def proposals(image,context):
                     if len(alias) == 5 and alias in joined:
                         if _complete_token_span(segment, alias) or any(alias in h for h in handles):
                             return True
-                        # Allow exact single-character duplicate OCR artifact (e.g., "Figmaa" -> "figma")
                         for tok in segment:
                             if len(tok) == len(alias) + 1:
                                 for idx in range(len(tok) - 1):
@@ -808,7 +787,6 @@ def proposals(image,context):
                         prefix_spans.setdefault(alias,[]).append((span,[first,last+1]))
                 selected.update({alias:'ocr_project_prefix'for alias in prefix_spans})
             box=row.get('box_in_region')
-            # Existing Swift output uses Vision's bottom-left normalized xywh.
             top=[box[0],1-box[1]-box[3],box[2],box[3]] if isinstance(box,list) and len(box)==4 and all(type(v) in (int,float) for v in box) else None
             original=inverse_bbox(top,angle) if row.get('region_index',0)==0 else None
             for alias,basis in selected.items():
@@ -834,8 +812,6 @@ def proposals(image,context):
                         candidate['sources'].append(dict(source,normalized_span=span,token_span=indices))
                 else:
                     candidate['sources'].append(source)
-            # Lower-ranked Vision alternatives may add review proposals only when
-            # they exactly match a unique runtime alias. They never repair text.
             alternatives=row.get('candidates',[])
             top_confidence=alternatives[0]['confidence'] if alternatives else row.get('confidence')
             for alternative in alternatives[1:]:

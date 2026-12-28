@@ -1,4 +1,3 @@
-"""Candidate export tests use temporary byte fixtures, never the photo archive."""
 import hashlib
 import contextlib
 import io

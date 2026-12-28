@@ -54,7 +54,6 @@ class RetrievalTests(unittest.TestCase):
             encoder = FakeEncoder()
             result = retrieve(gallery, targets, base / 'rank.json', base / 'cache', encoder, scales=(0.5,))
             self.assertEqual(result['images'][0]['ranking'][0]['name'], 'A')
-            # Fresh consumers must see the same configuration as cached JSON consumers.
             self.assertEqual(result['crop_settings'], {'scales': [0.5], 'overlap': 0.25})
             self.assertEqual(result['crop_settings'], json.loads((base / 'rank.json').read_text())['crop_settings'])
             index = json.loads((base / 'embedding-index.json').read_text())
@@ -70,7 +69,6 @@ class RetrievalTests(unittest.TestCase):
             self.assertEqual(encoder.calls, calls)
             embeddings(included[0], [(0, 0, 2, 2)], encoder, base / 'cache')
             self.assertEqual(encoder.calls, calls + 1)
-            # Growing visual memory reranks old targets and only encodes the new reference.
             gallery.write_text(json.dumps(dict(references=[
                 dict(name='A', file='ref.png', kind='logo', source_id='source'),
                 dict(name='B', file='source.png', kind='booth', source_id='source')])))

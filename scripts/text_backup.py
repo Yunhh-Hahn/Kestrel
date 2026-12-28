@@ -1,4 +1,4 @@
-"""Optional neutral text-ranked backup. Required budget, cached images only."""
+"""Run local text-backup attribution over OCR candidates."""
 import argparse
 import fcntl
 import gc

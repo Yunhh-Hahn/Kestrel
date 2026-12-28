@@ -1,4 +1,3 @@
-// Run with node --experimental-strip-types --test tests/vendorReferences.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { referenceBatches } from '../src/referenceFiles.ts';

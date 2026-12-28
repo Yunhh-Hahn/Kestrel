@@ -1,4 +1,3 @@
-"""Synthetic fixtures and read-only probes. No model or OCR execution."""
 import json
 import subprocess
 import unittest
@@ -12,7 +11,6 @@ class ProcessObservations(unittest.TestCase):
         return guard.inspect_snapshot(rows, resolve=(paths or {}).get, **kwargs)
 
     def test_truncated_comm_cannot_hide_real_python_path(self):
-        # Legacy comm would be /opt/homebrew/Ce. It is not a classifier input.
         exe = '/opt/homebrew/Cellar/python@3.12/3.12.8/bin/python3.12'
         row = f'123 1 {exe} scripts/system1_vision_benchmark.py --model secret'
         receipt = self.inspect(row, {123: exe})
@@ -35,7 +33,6 @@ class ProcessObservations(unittest.TestCase):
         self.assertEqual([p['pid'] for p in receipt['unknown_observations']], [10])
 
     def test_actual_ocr_workers_with_truncated_comm(self):
-        # Verified entry points in the OCR worktree. Legacy comm was /opt/homebrew/Ce.
         exe = '/opt/homebrew/Cellar/python@3.12/3.12.8/bin/python3.12'
         stages = ('ocr_native_crop_check.py', 'ocr_ctc_model_comparison.py',
                   'ocr_alternative_pilot.py')
@@ -55,7 +52,7 @@ class ProcessObservations(unittest.TestCase):
         self.assertEqual(receipt['unknown_observations'][0]['pid'], 13)
 
     def test_owned_tree_excludes_descendants_not_foreign_sibling(self):
-        receipt = self.inspect('5 1 /bin/codex\n10 5 python local_reference_sort.py\n'
+        receipt = self.inspect('5 1 /usr/local/bin/other-tool\n10 5 python local_reference_sort.py\n'
                                '11 10 python -m mlx_vlm.generate\n12 11 /tmp/ocr\n'
                                '20 5 python d1_vision_benchmark.py', owned_roots=[10])
         self.assertEqual(receipt['excluded_pids'], [10, 11, 12])

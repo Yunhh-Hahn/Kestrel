@@ -1,4 +1,3 @@
-"""Possible shared-item review from supplied crop references and cached target features."""
 import json
 from pathlib import Path
 import re
@@ -78,7 +77,6 @@ def features(row,runtime=None,reference=False):
 
 
 def prepare(references,cache,model_path=None,device='auto'):
-    """Reuse explicit vectors, or encode only missing shared reference crops."""
     prepared=[];encoder=None;encoded=0;cache_hits=0
     for source in references:
         row=dict(source)

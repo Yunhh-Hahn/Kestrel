@@ -15,7 +15,6 @@ class ProductConflictsTests(unittest.TestCase):
                         primary_sponsors=['Snack', 'Audio'], evidence='The Audio logo is on a box. A Snack cup.',
                         review_evidence=dict(reason='verified_product'))
         self.packet = dict(ocr_hits=[], product_hits=[], shared_hits=[], visual_top5=[], ocr_lines=['blurry'])
-        # The two overlapping tiles show the same logo and model in the same place.
         self.hits = [dict(region_index=r, confidence=1., text=t, box_in_region=[x, .3, .02, .03])
                      for r, base in [(1, .75), (2, .75 - 2/3)]
                      for t, x in [('ABC', base), ('MODEL123', base+.06)]]

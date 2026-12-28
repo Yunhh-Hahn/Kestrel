@@ -1,4 +1,3 @@
-"""Regression checks for the Pass 2A stopping policy."""
 import json
 from pathlib import Path
 import tempfile
@@ -82,7 +81,6 @@ class AdaptiveYieldTests(unittest.TestCase):
                 self.assertEqual(stats['adaptive_stop_triggered'], name == 'adaptive')
                 self.assertEqual(stats['fresh_calls'], 0)
 
-            # The seventh visual lead is speculatively decoded but deferred after six misses.
             for pkt in packets:
                 pkt['visual_top5'] = [dict(owner='Acme', z_score=2.6)]
             (root / '6.json').unlink()

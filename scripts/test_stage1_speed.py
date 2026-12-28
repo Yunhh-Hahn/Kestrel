@@ -1,4 +1,3 @@
-"""Synthetic Stage 1 regressions. Only --benchmark reads local event photos."""
 import hashlib
 import io
 import json
@@ -374,7 +373,6 @@ class OcrSpeedTests(unittest.TestCase):
             def run(**options):
                 return ocr.run_ocr(inputs, cache=cache, binary=binary, **options)['images'][0]
 
-            # Startup failure must write and subsequently read the PIL entry only.
             fallback = run()
             self.assertFalse(fallback['cache_hit'])
             self.assertTrue(run()['cache_hit'])
@@ -460,7 +458,6 @@ class OcrSpeedTests(unittest.TestCase):
 
 
 def benchmark_sample(run):
-    """Six photos with prior OCR proposals and six without, in SHA order."""
     context = pipeline.read(run / 'context.json')
     excluded = {ref.get(key) for gallery in run.glob('*gallery.json')
                 for ref in pipeline.read(gallery)['references']
@@ -481,7 +478,6 @@ def benchmark_sample(run):
 
 
 def benchmark():
-    """Time cold OCR only. Reverse the order for the second event to balance startup effects."""
     base = SCRIPTS.parent / 'Results/system1'
     samples = [benchmark_sample(base / ('organizer-pipeline' + year)) for year in ('2024-v1', '2025-v2')]
     photos = [row for sample, _ in samples for row in sample]
@@ -494,7 +490,6 @@ def benchmark():
         cache = Path(folder)
         for (sample, context), order in zip(samples, [(False, True), (True, False)]):
             for fast in order:
-                # Fail if a daemon cannot start. Never prepare temporary JPEGs for this benchmark.
                 with patch.object(ocr, 'open_rgb', side_effect=AssertionError('Expected native daemon')):
                     start = time.perf_counter()
                     result = ocr.run_ocr({'images': sample}, cache=cache, upright_first=fast,

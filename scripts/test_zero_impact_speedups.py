@@ -1,4 +1,3 @@
-"""Equivalence and regression tests for zero-accuracy-impact speed optimizations."""
 import hashlib
 import json
 from pathlib import Path
@@ -18,7 +17,6 @@ from stage3_unified_router import route_and_fuse_album
 
 
 class _MockPreparedEncoder:
-    """Mock encoder supporting both encode() and prepare_batches()/encode_prepared()."""
 
     def __init__(self):
         self.cache_signature = {'mock': '1.0'}
@@ -67,7 +65,6 @@ class _FakeRecModel:
 
     def get(self, img, face):
         self.call_count += 1
-        # Deterministic embedding derived from bbox coordinates (matches ArcFaceONNX setting face.embedding)
         vec = np.zeros(512, dtype=np.float32)
         vec[:4] = np.asarray(face.bbox, dtype=np.float32)
         vec[4] = float(face.det_score)
@@ -131,7 +128,6 @@ class ZeroImpactSpeedupsTests(unittest.TestCase):
             self.assertGreaterEqual(enc1.prepare_calls, 1)
             self.assertFalse(cold['images'][0]['embedding_cache_hit'])
 
-            # Warm run must NOT call open_rgb for the cached target and must produce identical rankings.
             enc2 = _MockPreparedEncoder()
             real_open_rgb = open_rgb
             decoded_paths = []
@@ -148,12 +144,11 @@ class ZeroImpactSpeedupsTests(unittest.TestCase):
             self.assertEqual(cold['images'][0]['ranking'], warm['images'][0]['ranking'])
 
     def test_face_embedder_prefilters_before_arcface_bit_identically(self):
-        # 4 detections: 1 kept, 1 low prob, 1 too small, 1 kept
         bboxes = np.array([
-            [10.0, 10.0, 110.0, 110.0, 0.92],  # kept (area=10000 / 40000 = 0.25)
-            [20.0, 20.0, 120.0, 120.0, 0.40],  # dropped: det_score < 0.65
-            [5.0, 5.0, 10.0, 10.0, 0.95],      # dropped: area=25 / 40000 < 0.0025
-            [90.0, 80.0, 170.0, 160.0, 0.88],  # kept (area=6400 / 40000 = 0.16)
+            [10.0, 10.0, 110.0, 110.0, 0.92],
+            [20.0, 20.0, 120.0, 120.0, 0.40],
+            [5.0, 5.0, 10.0, 10.0, 0.95],
+            [90.0, 80.0, 170.0, 160.0, 0.88],
         ], dtype=np.float32)
         kpss = np.zeros((4, 5, 2), dtype=np.float32)
 
@@ -164,12 +159,10 @@ class ZeroImpactSpeedupsTests(unittest.TestCase):
         emb._app = app
 
         vecs_new, boxes_new = emb._embed_pil(im)
-        # Only the 2 surviving faces should have invoked ArcFace recognition.
         self.assertEqual(app.rec_model.call_count, 2)
 
-        # Compare against fallback full app.get() path
         app_ref = _FakeFaceApp(bboxes, kpss)
-        app_ref.models = {}  # forces fallback to app.get()
+        app_ref.models = {}
         emb_ref = FaceEmbedder(backend='insightface')
         emb_ref.backend = 'insightface_buffalo_l'
         emb_ref._app = app_ref
@@ -192,7 +185,6 @@ class ZeroImpactSpeedupsTests(unittest.TestCase):
             self.assertTrue(np.array_equal(out['photo_1'], expected))
 
     def test_stage3_skips_face_embedding_when_no_sponsor_has_min_anchors(self):
-        # Only 2 auto anchors for Acme (< rep_face_min_anchors=3), so zero photos should be embedded.
         packets = [
             {'id': 'p1', 'file': '/tmp/p1.jpg', 'stage1_rank': 1, 'crop_source': 'none', 'ocr_hits': [], 'visual_top5': [], 'product_hits': []},
             {'id': 'p2', 'file': '/tmp/p2.jpg', 'stage1_rank': 2, 'crop_source': 'none', 'ocr_hits': [], 'visual_top5': [], 'product_hits': []},
@@ -284,7 +276,6 @@ class ZeroImpactSpeedupsTests(unittest.TestCase):
             self.assertEqual(len(res['images']), 2)
             self.assertEqual(len(spawn_log.read_text().splitlines()), 1)
 
-            # Compiled native binary must emit daemon_ready handshake and exit cleanly on EOF
             native_bin = Path(__file__).resolve().parent / 'ocr'
             if native_bin.exists():
                 proc = subprocess.run(
@@ -356,7 +347,6 @@ class ZeroImpactSpeedupsTests(unittest.TestCase):
         probs = {r['id']: r['meta_prob'] for r in man['auto_attributed'] + man['needs_review'] + man['rejected']}
         self.assertGreater(probs['hi_m'], probs['lo_m'])
 
-        # Legacy 11-feature custom model must still work seamlessly
         legacy_model = {
             'name': 'legacy_11f',
             'feature_names': list(FEATURE_NAMES[:11]),
@@ -434,14 +424,12 @@ class ZeroImpactSpeedupsTests(unittest.TestCase):
             ['Huawei', 'AMD', s2.ENUM_ESCAPE_TOKEN],
         )
         pkt = {'ocr_hits': [], 'product_hits': [], 'visual_top5': [], 'safety_floor': {'eligible': False, 'sponsors': []}}
-        # Only OTHER_NON_SPONSOR -> cleanly rejected as off_list_rejected
         dec_off = s2.apply_guardrails(
             {'evidence': 'Apple MacBook logo.', 'route': 'sponsor', 'primary_sponsors': [s2.ENUM_ESCAPE_TOKEN], 'secondary_sponsors': [], 'confidence': 'high'},
             pkt, cctx,
         )
         self.assertEqual(dec_off['tier'], 'rejected')
         self.assertTrue(dec_off['off_list_rejected'])
-        # Mixed [Huawei, OTHER_NON_SPONSOR] -> keeps Huawei, strips OTHER_NON_SPONSOR
         dec_mix = s2.apply_guardrails(
             {'evidence': 'Huawei booth next to Apple laptop.', 'route': 'sponsor', 'primary_sponsors': ['Huawei', s2.ENUM_ESCAPE_TOKEN], 'secondary_sponsors': [], 'confidence': 'high'},
             pkt, cctx,
@@ -455,7 +443,6 @@ class ZeroImpactSpeedupsTests(unittest.TestCase):
 
         cctx = s2.compact_context({'event': 'Test', 'sponsors': ["Domino's Pizza", 'Huawei']})
         resolve = s2.make_resolver(cctx)
-        # Smart quotes normalized, route=none forced to high confidence & empty sponsors
         norm_none = v3.normalize_target_json(
             {
                 'evidence': 'Plain \u201cStormHacks\u201d sign only.',
@@ -470,7 +457,6 @@ class ZeroImpactSpeedupsTests(unittest.TestCase):
         self.assertEqual(norm_none['confidence'], 'high')
         self.assertEqual(norm_none['primary_sponsors'], [])
 
-        # Verify 2024 n=40 subset is stratified (20 pos + 20 neg) and 0% overlaps ORPO v3 dataset if present
         if v3.DEFAULT_SOURCES[2024]['labels_path'].exists():
             _, _, gt24, eval_pkts = v3.select_2024_n40_subset()
             self.assertEqual(len(eval_pkts), 40)

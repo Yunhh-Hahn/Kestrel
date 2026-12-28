@@ -1,4 +1,3 @@
-"""Runtime evidence adapter for an arbitrary supplied event; no reference labels."""
 import numpy as np
 from fast_reference_sort import assemble, canonicalizer
 from ocr_reference_candidates import proposals
@@ -36,7 +35,6 @@ def build(rankings,readings,context,queries,texts,text_vectors):
     for row in rows:
         a = _features(row)
         assert a.dtype == np.float32 and a.shape == (len(row['boxes']), 768) and np.isfinite(a).all()
-        # Compete against other owners on each tile, never another variant of the same logo.
         tiles = a @ rv.T
         if len(groups) != len(refs):
             tiles = np.column_stack([tiles[:, indices].max(1) for indices in groups.values()])

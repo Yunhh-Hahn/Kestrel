@@ -1,4 +1,3 @@
-"""Deterministic logo preprocessing contracts; synthetic pixels only."""
 import hashlib,json,tempfile,unittest
 from pathlib import Path
 from PIL import Image,ImageDraw

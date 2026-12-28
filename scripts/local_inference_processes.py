@@ -1,8 +1,3 @@
-"""Read-only process observations for future runs. No lock or launch policy.
-
-Arguments stay in memory. Receipts contain only PIDs, fixed labels, and counts.
-Supply only owned job roots, never a Codex or terminal ancestor as a shortcut.
-"""
 import ctypes
 import os
 from pathlib import Path
@@ -28,10 +23,8 @@ PYTHON = re.compile(r'python(?:\d+(?:\.\d+)*)?\Z', re.I)
 
 
 def executable_path(pid):
-    """Best effort native lookup. None includes denied and disappeared processes."""
     try:
         if sys.platform == 'darwin':
-            # Local SDK libproc.h: proc_pidpath(int, void *, uint32_t).
             library = ctypes.CDLL('/usr/lib/libproc.dylib')
             probe = library.proc_pidpath
             probe.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32)
@@ -46,7 +39,6 @@ def executable_path(pid):
 
 
 def _command(args, executable):
-    """ps flattens argv. Prefer a verified executable prefix, including spaces."""
     if executable and (args == executable or args.startswith(executable + ' ')):
         return executable, args[len(executable):].strip()
     try:
@@ -55,7 +47,6 @@ def _command(args, executable):
         return '', ''
     if not words:
         return '', ''
-    # Python launch paths can differ from proc_pidpath because of symlinks.
     return words[0], args[len(words[0]):].strip() if args.startswith(words[0]) else ' '.join(words[1:])
 
 
@@ -64,7 +55,6 @@ def _classify(args, executable):
     name = Path(executable or command).name
     python = bool(PYTHON.fullmatch(name) or PYTHON.fullmatch(Path(command).name))
     if python:
-        # Recognize only the entry point, never a marker inside -c code or data.
         try:
             words = shlex.split(tail)
         except ValueError:
@@ -77,7 +67,6 @@ def _classify(args, executable):
                 if module == known or module.startswith(known + '.'):
                     return 'python', known
         if words and not words[0].startswith('-'):
-            # Unquoted paths with spaces lose argv boundaries in ps. Read through .py.
             script = re.match(r'(.+?\.py)(?:\s|$)', ' '.join(words))
             stage = Path(script[1]).name if script else ''
             if stage in STAGES:
@@ -95,11 +84,6 @@ def _classify(args, executable):
 
 
 def inspect_snapshot(text, *, owned_roots=(), resolve=executable_path):
-    """Classify a full `ps -ww -axo pid=,ppid=,args=` snapshot in memory.
-
-    Unknown observations do not imply idle. The caller decides their policy.
-    A malformed/empty snapshot is incomplete, never a successful empty check.
-    """
     roots = set(owned_roots)
     if any(type(pid) is not int or pid <= 0 for pid in roots):
         raise ValueError('Owned roots must be positive integer PIDs.')
@@ -152,7 +136,6 @@ def inspect_snapshot(text, *, owned_roots=(), resolve=executable_path):
 
 
 def snapshot(*, owned_roots=()):
-    """Collect full arguments without logging them. Never raise raw ps errors."""
     started = time.time()
     try:
         result = subprocess.run(['/bin/ps', '-ww', '-axo', 'pid=,ppid=,args='],

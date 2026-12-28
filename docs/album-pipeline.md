@@ -144,7 +144,7 @@ fi
 ### Backtracking flags (to test generalization on fresh data)
 - `--fusion-mode rules`: disables learned meta-classifier weights and uses deterministic consensus gating.
 - Omit `--enable-rep-face-rescue`: disables face clustering/matching.
-- Omit `--escalation-model` to disable the optional 9B verifier in the historical command. All three studio modes already omit it.
+- Omit `--escalation-model` to disable the optional 9B verifier in the historical command. Both studio modes already omit it.
 - `--review-threshold 0.25` (or `--named-only`): cuts review workload/clutter without retraining.
 
 ## Historical Leave-One-Year-Out (LOYO) scoreboard

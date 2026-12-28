@@ -29,7 +29,6 @@ export function useReferenceDrag(rows: SponsorRow[], onMove: (from: ReferencePos
     function pointAtRow(): ReferenceTarget | undefined {
       const hit = document.elementFromPoint(x, y);
       let zone = hit?.closest<HTMLElement>('[data-vendor-id]') ?? null;
-      // Preserve kind when dropping onto another collapsed vendor row's Logos cell.
       if (zone?.tagName === 'TD' && zone.dataset.vendorId !== from.rowId) {
         zone = zone.closest<HTMLElement>('tr[data-vendor-id]') ?? zone;
       }

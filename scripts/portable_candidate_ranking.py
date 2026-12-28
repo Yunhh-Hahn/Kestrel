@@ -1,4 +1,3 @@
-"""Event-independent frozen ranking math. No filesystem, labels, or model calls."""
 import math
 import numpy as np
 from logo_score_ranker import (ENCODER, MIN_BANK_STD, additional_candidates,
@@ -17,7 +16,6 @@ def percentile(a):
 
 
 def _fuse_orders(baseline, hints):
-    """Combine reciprocal ranks. Photos without a hint keep their baseline score."""
     scores = {i: 1 / (60 + rank) for rank, i in enumerate(baseline, 1)}
     for rank, i in enumerate(hints, 1):
         scores[i] += 1 / (60 + rank)
@@ -32,7 +30,6 @@ def evidence_features(ids,raw,margin,text_cosines,queries,ocr_ids):
     v = np.column_stack([z[:, [j for j,q in enumerate(queries) if q['owner']==owner]].max(1)
                          for owner in owners])
     std = v.std(0)
-    # Float32 accumulation alone can give constant columns a non-zero std.
     active = (std > 1e-8) & (v.std(0, dtype=np.float64) > 1e-8)
     text = ((v[:,active]-v[:,active].mean(0))/std[active]).max(1) if active.any() else np.zeros(len(ids))
     x=np.column_stack([percentile(raw.max(1)),percentile(margin.max(1)),percentile(text),[int(i in ocr_ids) for i in ids]])/2/np.sqrt(2)
@@ -46,8 +43,6 @@ def initial_order(ids,owners,raw,margin,text_cosines,queries,core,ocr_ids,logo_m
     if raw.shape != (n, len(owners)) or np.abs(raw).max() > 1.00001 or np.abs(margin).max() > 2.00002:
         raise ValueError('Invalid logo evidence')
     x, text = evidence_features(ids, raw, margin, text_cosines, queries, ocr_ids)
-    # A z-score needs a nonconstant bank and margins need a competing owner.
-    # Keep direct evidence and the ridge ordering when calibration is undefined.
     if n < 2 or len(owners) < 2 or (raw.std(0) <= MIN_BANK_STD).any():
         learned = None
         add = core
@@ -67,7 +62,6 @@ def initial_order(ids,owners,raw,margin,text_cosines,queries,core,ocr_ids,logo_m
         for i in text_selected:
             base[i] = {'names': [text_hints[axis[i]]['owner']], 'queued': True}
 
-    # Text hints only fill unqueued photos, so these two pools are disjoint.
     pools = [(text_selected, text)]
     if learned is not None:
         learned_pool = [i for i in ids if add[i]['queued'] and i not in protected]

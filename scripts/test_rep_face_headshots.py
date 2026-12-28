@@ -1,4 +1,3 @@
-"""Unit tests for optional user-supplied rep/speaker headshot seeding."""
 import json
 from pathlib import Path
 import sys
@@ -51,7 +50,6 @@ class TestHeadshotSeeds(unittest.TestCase):
             self.assertEqual(added, 1)
             self.assertIn('Acme Corp', bank)
             self.assertEqual(bank['Acme Corp'][0]['anchor_count'], 1)
-            # A supplied portrait is trusted at the regular threshold, unlike a discovered small bank.
             face = np.stack([.55 * vec_large])
             self.assertTrue(rfr.score_face_against_rep_bank(face, *rfr.flatten_rep_bank(bank), .45, .08)[4])
             with self.assertRaisesRegex(ValueError, 'Album contains'):

@@ -1,4 +1,3 @@
-"""CPU-only tests for the default SigLIP2 runtime and its MPS fallback."""
 import io
 import json
 from pathlib import Path

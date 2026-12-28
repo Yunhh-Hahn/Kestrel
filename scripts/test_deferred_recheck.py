@@ -1,4 +1,3 @@
-"""Synthetic tests for bounded reinspection. No photos or model downloads."""
 import hashlib
 import json
 from pathlib import Path
@@ -32,7 +31,6 @@ class DeferredRecheckTests(unittest.TestCase):
             self.assertEqual(recheck.product_matches(*args), {})
             ctx['product_mappings'] = {'Snack': 'Acme'}
             self.assertEqual(set(recheck.product_matches(*args)), {'candidate'})
-            # A global match contributes to nomination only. Two matching local tiles are still two.
             self.assertEqual(recheck.product_matches(*args, with_support=True)['candidate'][2], 0)
             np.savez(files['candidate'], features=[[.6, .8], [.6, .8], [0, 1], [.6, .8]])
             self.assertEqual(recheck.product_matches(*args, with_support=True)['candidate'][2], 2)
@@ -127,7 +125,6 @@ class DeferredRecheckTests(unittest.TestCase):
                 (root / (p['id'] + '.json')).write_text(json.dumps(
                     dict(id=p['id'], cache_key=p['id'], raw='judgment', parsed=dict(route='none',
                          primary_sponsors=[], secondary_sponsors=[], confidence='high', evidence='No branding'))))
-            # Index 13 is in the 25% buffer but outside the protected 17%. Index 42 is in neither.
             for pid in ('13', '42'):
                 for support in (2, 3):
                     products.return_value = {pid: ('Acme', 8., support)}

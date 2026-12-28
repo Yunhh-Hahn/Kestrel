@@ -1,4 +1,3 @@
-"""Synthetic owner math and cache contracts. No model or OCR inference."""
 import copy
 import contextlib
 import hashlib
@@ -237,8 +236,6 @@ class OwnerSortIntegrationTests(unittest.TestCase):
                 run(**dict(options, text_owner_budget_percent=35))
             feature = Path(self.ranked['images'][0]['embedding_file']); feature.write_bytes(b'changed')
             with self.assertRaisesRegex(ValueError, 'source binding changed'): run(**options)
-
-
 
 
 if __name__ == '__main__': unittest.main()

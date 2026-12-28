@@ -1,4 +1,3 @@
-"""Check the ranking contract and the selection boundaries that affect recovery."""
 import copy
 from pathlib import Path
 import unittest

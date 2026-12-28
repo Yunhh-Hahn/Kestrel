@@ -1,4 +1,3 @@
-"""Optional native scene OCR evidence. No roles, exports or learned references."""
 import copy
 import hashlib
 import importlib.metadata
@@ -77,7 +76,6 @@ def map_bbox(local, pixel_box, dimensions):
 
 
 def map_views(photo, views, context, prior_every=False):
-    """Map raw readings only. Per-view consensus precedes photo-owner union."""
     mapped = []
     for view in views:
         proposal = ocr.proposals(view['raw_ocr']['images'][0], context)
@@ -113,7 +111,6 @@ def map_views(photo, views, context, prior_every=False):
 
 
 def map_contexts(photos, contexts, prior_every_by_context=None):
-    """Reuse identical raw photos under any explicitly supplied contexts."""
     prior_every_by_context = prior_every_by_context or {}
     return dict(status='complete', contexts={key: dict(photos=[map_views(p, p['views'], context,
         p['id'] in prior_every_by_context.get(key, set())) for p in photos]) for key, context in contexts.items()},
@@ -132,7 +129,6 @@ def configuration(binary=None):
 
 
 def merge_photo(row, prediction, provenance):
-    """Keep independent OCR uncertain, including conflicts with older machine NO."""
     arm = prediction['arms']['full_plus_tiles']
     evidence = {name: [] for name in arm['all_tier_names']}
     for view in prediction['mapped_views']:
@@ -141,7 +137,6 @@ def merge_photo(row, prediction, provenance):
                 view_id=view['id'], native_binding_sha256=provenance))
     conflicts = []
     parsed = row['final']
-    # Prior shared routes stay intact; printed brand names are raw metadata only.
     if parsed.get('shared_event_branding') is not True:
         for name in arm['all_tier_names']:
             if name not in arm['yes_names']:
@@ -167,9 +162,7 @@ def merge_photo(row, prediction, provenance):
     row['requires_manual_shared_check'] = bool(row['review_destinations'])
 
 
-
 def load_bound_import(receipt_path, config):
-    """Read old raw views only through an explicit approved source-equivalence receipt."""
     receipt = json.loads(Path(receipt_path).read_text())
     def bound(key):
         item = receipt[key]
@@ -224,7 +217,6 @@ def load_bound_import(receipt_path, config):
 
 
 def run_stage(report, context, output, config=None, cache=None, import_receipts=()):
-    """Recognize four native tiles only for the final cheap-stage unqueued set."""
     started = time.perf_counter(); output = Path(output); output.mkdir(parents=True, exist_ok=True)
     current_config = configuration((config or {}).get('recognizer', {}).get('path'))
     if config is not None and config != current_config: raise ValueError('Native runtime/source identity changed.')

@@ -1,4 +1,3 @@
-"""OCR candidate tests use raw synthetic observations only, never score labels."""
 import json
 from argparse import ArgumentTypeError
 from pathlib import Path
@@ -258,7 +257,6 @@ class OcrProposalTests(unittest.TestCase):
         invalid += [dict(short_company_same_reading_consensus=value)for value in(0,1,None,'true',[],{})]
         invalid += [dict(short_company_same_reading_consensus=True),
                     dict(short_company_same_reading_consensus=True,short_company_ocr_consensus=False)]
-        # Invalid settings must fail before the malformed observation can be examined.
         image=dict(rotations=[{}])
         for settings in invalid:
             with self.subTest(settings=settings),self.assertRaises(ValueError):
@@ -314,7 +312,6 @@ class OcrProposalTests(unittest.TestCase):
         for owner in ('Huawei','Other'):
             ambiguous=dict(context,project_mappings={'Fetching Reality':'Huawei','Fetching Really':owner})
             self.assertEqual(proposals(self.image('Fetching Re'),ambiguous)['candidates'],[])
-        # Uniqueness precedes coverage, and includes aliases equal to the span.
         for mappings in (
             {'Fetching Reality':'Huawei','Fetching Remarkably Long Project Title':'Huawei'},
             {'Fetching Re':'Other','Fetching Reality':'Huawei'},
@@ -862,7 +859,6 @@ class SourceOcrTests(unittest.TestCase):
         self.assertEqual([r['rotations'][0]['text'][0]['text'] for r in res['images']],
                          ['p0', 'p1', 'p2', 'p3'])
         self.assertEqual(len(list(cache_dir.glob('*.json'))), 4)
-        # Re-run hits cache without starting any daemons
         with patch('ocr_reference_candidates._start_ocr_daemon', side_effect=AssertionError('should not start')):
             res2 = run_ocr({'images': photos}, cache_dir, self.binary, workers=2)
         self.assertTrue(all(r['cache_hit'] for r in res2['images']))

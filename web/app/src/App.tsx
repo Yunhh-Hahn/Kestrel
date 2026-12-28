@@ -37,7 +37,6 @@ export function App() {
     try {
       localStorage.setItem(themeKey, theme);
     } catch {
-      // The in-memory theme still works when storage is disabled.
     }
   }, [theme]);
 
@@ -66,7 +65,6 @@ export function App() {
   }, [revision, tab]);
 
   const activeId = health?.active_run_id ?? runs.find((run) => run.status === 'running')?.run_id;
-  // An external process occupies the pipeline but has no run detail or stream.
   const externalPipelineRunning = activeId?.startsWith('external-') ?? false;
   const activeRunId = externalPipelineRunning ? undefined : activeId;
   const chosen = runs.find((run) => run.run_id === chosenId);
@@ -75,7 +73,6 @@ export function App() {
     ? reviewId ?? completed?.run_id
     : chosenId ?? activeRunId ?? completed?.run_id ?? runs[0]?.run_id;
 
-  // Keep the contact sheet on the same album even if a newer run finishes.
   useEffect(() => {
     if (tab === 'review' && runId) setReviewId(runId);
   }, [tab, runId]);

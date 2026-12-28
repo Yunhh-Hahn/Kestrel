@@ -44,7 +44,6 @@ type Operation = (id: string) => Promise<TakedownSession>;
 type Decide = (photo: TakedownMatch, decision: Decision) => void;
 
 function message(reason: unknown, fallback: string) {
-  // Fetch reports network failures as TypeErrors with no action-specific detail.
   return reason instanceof TypeError ? fallback : errorMessage(reason, fallback) || fallback;
 }
 
@@ -109,8 +108,6 @@ export function TakedownMode({ runs, activeRunId, onRunUpdated }: TakedownModePr
     try {
       const people = await listTakedownSessions();
       if (signal?.aborted) return;
-      // The server lists sessions by modification time. Keep the queue stable
-      // when refreshing file availability after a move or restore.
       const ids = new Set(people.map(person => person.session_id));
       setSessions(previous => {
         const fresh = new Map(people.map(person => [person.session_id, person]));
@@ -141,8 +138,6 @@ export function TakedownMode({ runs, activeRunId, onRunUpdated }: TakedownModePr
     return () => controller.abort();
   }, [reload]);
 
-  // Polling and writes can finish after a person switch. Merge by session ID
-  // and keep unsaved form fields separate from server snapshots.
   const replaceSession = useCallback((next: TakedownSession) => {
     setSessions(people => people.map(person => person.session_id === next.session_id ? next : person));
   }, []);
@@ -446,8 +441,6 @@ interface SearchProps extends Pick<TakedownModeProps, 'runs'> {
   changeDraft: ChangeDraft;
 }
 
-// The session exposes face crops only. Preview the user's local file while
-// its reference is present, without storing an additional copy on the server.
 function ReferencePreview({ file }: { file?: File }) {
   const [url, setUrl] = useState('');
   useEffect(() => {
@@ -487,7 +480,6 @@ function SearchFields({
       const added = next.references.filter(ref => !references.some(old => old.ref_id === ref.ref_id));
       const updated = new Map(previews);
       for (const ref of added) {
-        // Some uploads may have been skipped, so never pair previews by position.
         const candidates = files.filter(file => file.name === ref.filename);
         if (candidates.length === 1) updated.set(ref.ref_id, candidates[0]);
       }
@@ -510,8 +502,6 @@ function SearchFields({
   }
 
   function scan(expand = false) {
-    // Additional angles belong to the confirmed photos' original search, even
-    // when the user has since typed another folder into the form.
     const kind = expand && session ? session.source_kind : source;
     const directory = expand ? session?.album_dir : album.trim();
     const run = expand ? session?.run_id : runId;
@@ -663,7 +653,6 @@ function Results({
   const photos = session?.status === 'scanning' ? [] : lists[tab];
   const high = tab === 'pending' ? photos.filter(photo => photo.similarity >= highSimilarity) : [];
   const found = viewing ? photos.findIndex(photo => photo.photo_id === viewing.id) : -1;
-  // Saving a decision removes that photo from this queue. Keep its position.
   const index = found >= 0 ? found : Math.min(viewing?.index ?? 0, photos.length - 1);
   const current = viewing ? photos[index] : undefined;
   const source = session?.source_kind === 'run' ? session.run_id : session?.album_dir;
@@ -902,7 +891,7 @@ function TakedownLightbox({
       case '2':
         if (!event.repeat && !disabled) onDecide(photo, 'flagged');
         break;
-      default: return; // Escape uses native dialog dismissal.
+      default: return;
     }
     event.preventDefault();
   }
@@ -965,7 +954,6 @@ function TakedownLightbox({
 const fitView = { scale: 1, x: 0, y: 0 };
 function boundedView(scale: number, x: number, y: number) {
   if (scale <= 1) return fitView;
-  // Allow even a face at the edge of the image to reach the center.
   const limit = scale / 2;
   return { scale, x: Math.max(-limit, Math.min(limit, x)), y: Math.max(-limit, Math.min(limit, y)) };
 }
@@ -999,8 +987,6 @@ function FaceCanvas({ photo, showFaceBox }: Pick<MatchProps, 'photo' | 'showFace
     };
   }, [unavailable]);
 
-  // All offsets are fractions of the *fitted* photo, never the letterboxed
-  // viewport. This also preserves the point of interest across resizes.
   const { width, height } = fit;
   const confidence = matchConfidence(photo.similarity);
   const [x1, y1, x2, y2] = photo.face_bbox;
@@ -1091,8 +1077,6 @@ interface RestoreProps {
   onFilesChanged: () => Promise<void>;
 }
 
-// Keep both entry points in sync. A restored photo can belong to several
-// sessions, including people outside the scope of the original action.
 function useQuarantineRestore(onFilesChanged: RestoreProps['onFilesChanged']) {
   const [restoring, setRestoring] = useState(false);
   const [restored, setRestored] = useState<TakedownRestoreQuarantineResponse | null>(null);

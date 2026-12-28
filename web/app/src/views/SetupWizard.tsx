@@ -120,7 +120,6 @@ function serialize(fields: Fields, draftId: string): EventContextDraft {
       products: row.products,
       opt_out: !row.wantFolder,
     })),
-    // Keep unassigned rows in validation, but only send images with a confirmed owner.
     references: fields.sponsors.filter(row => row.name.trim()).flatMap(row =>
       row.assets.map(({ logo_text: _text, source_sha256: _source, ...asset }) => ({ ...asset, name: row.name.trim() }))),
     project_mappings: {},
@@ -135,14 +134,12 @@ function useIntake(fields: Fields, preset?: RunPreset) {
   const [check, setCheck] = useState<{ draft: EventContextDraft; preset: RunPreset; result: LintResponse }>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
-  // Leave manual rows editable, but give preflight and launch one canonical vendor per name.
   const mergedRows = useMemo(() => mergeRows([], fields.sponsors), [fields.sponsors]);
   const draft = useMemo(() => serialize({ ...fields, sponsors: mergedRows }, draftId), [fields, mergedRows, draftId]);
 
   useEffect(() => {
     if (draftId) return;
     let current = true;
-    // Strict Mode can remount the effect while the first POST is in flight.
     request.current ??= createDraft();
     request.current.then(({ draft_id }) => {
       if (current) setDraftId(draft_id);
@@ -178,7 +175,6 @@ function useIntake(fields: Fields, preset?: RunPreset) {
     setAttempt((value) => value + 1);
   }
 
-  // Invalidate a successful check synchronously, including during the debounce.
   const checking = check?.draft !== draft || check.preset !== preset;
   return { draft, mergedRows, lint: check?.result, checking, error, retry };
 }
@@ -814,7 +810,6 @@ function ModelDownload({ onRefreshHealth }: Pick<SetupWizardProps, 'onRefreshHea
       }
     }
 
-    // Reconnect after a reload without ever starting a download from an effect.
     if (!status) void checkStatus();
     const timer = status === 'running' ? window.setInterval(checkStatus, 2000) : undefined;
     return () => {
@@ -824,7 +819,6 @@ function ModelDownload({ onRefreshHealth }: Pick<SetupWizardProps, 'onRefreshHea
   }, [starting, status]);
 
   useEffect(() => {
-    // A failed setup can still have installed some of the required tools.
     if (status === 'complete' || status === 'failed') onRefreshHealth();
   }, [status, onRefreshHealth]);
 
@@ -967,7 +961,6 @@ export function SetupWizard({
         onChange={() => setLaunchError('')}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.key !== 'Enter') return;
-          // Only an explicit action should launch an album from a text field.
           if (e.target instanceof HTMLInputElement && e.target.type === 'text') e.preventDefault();
         }}
       >

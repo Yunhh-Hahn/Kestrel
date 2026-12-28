@@ -1,4 +1,3 @@
-"""Synthetic pixels and mocked recognizer only; no original-photo access."""
 import copy
 import json
 from pathlib import Path

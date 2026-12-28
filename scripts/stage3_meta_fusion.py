@@ -1,21 +1,3 @@
-"""Level-2 Late-Fusion Meta-Classifier for Stage 3 sponsor routing.
-
-Replaces stacked post-hoc correction cascades (Sculley et al., NeurIPS 2015) with a
-single regularized late-fusion scorer (Snoek et al., ACM MM 2005; Wolpert, 1992)
-producing one calibrated score p(sponsor | evidence) with two Conformal Risk Control
-thresholds (t_auto, t_review) (Geifman & El-Yaniv, NeurIPS 2017; Angelopoulos et al.,
-ICLR 2024).
-
-Hard policy invariants from AGENTS.md are enforced strictly OUTSIDE the classifier:
-  1) Face-only / non-visible matches (no VLM visible confirmation) are ALWAYS capped
-     at needs_review and NEVER auto_attributed.
-  2) Background/tiny/blurry/sticker incidental mentions, multi-brand collisions, and
-     burst-only rows are ALWAYS capped at needs_review.
-  3) Opt-out sponsors and host/shared-prefix false attributions are filtered before scoring.
-  4) Resolve shared merchandise before scoring individual candidates.
-  5) All 12 features are universal, event-agnostic numeric signals derived strictly from
-     the current album and user-supplied context.json (zero hardcoded event facts).
-"""
 from collections import Counter, defaultdict
 from pathlib import Path
 import time
@@ -32,40 +14,36 @@ from stage3_unified_router import (
 
 
 FEATURE_NAMES = (
-    'v4_score',            # monotonic: 1.0 4B high primary, 0.65 med/low/override, 0.45 secondary, 0.0 none
-    'v9_agree',            # 1.0 if 9B high primary == S, 0.5 if med/low, 0.0 else
-    'v9_uncorrob_reject',  # 1.0 if 9B rejected S AND Stage 1 has ocr==0, vis_z<1.5, prod_sim<0.55
-    'ocr_hit_norm',        # min(alnum_len, 8) / 8.0 for exact OCR hit on S (incl. 3-char acronyms)
-    'vis_z_pos',           # max(0, min(6, vis_z)) / 6.0
-    'vis_margin_pos',      # max(0, min(4, vis_z - second_vis_z)) / 4.0
-    'prod_sim_pos',        # max(0, (prod_sim - 0.50) / 0.35)
-    'ex_z_pos',            # max(0, min(6, ex_z)) / 6.0 (1-hop vs >=2 original verified anchors)
-    'ex_margin_pos',       # max(0, min(4, ex_margin)) / 4.0
-    'rep_face_pos',        # max(0, (face_sim - 0.35) / 0.50) when verified rep face matches S
-    'is_prod_uncorrob',    # 1.0 if S is a product_mappings target with ocr==0, prod_sim<0.55, vis_z<1.5
-    'v4_conf_margin',      # clip(conf_high_vs_medium, 0, 8) / 8.0 when v4_score > 0 (legacy fallback: 0.5 if v4_score>=1 else 0)
+    'v4_score',
+    'v9_agree',
+    'v9_uncorrob_reject',
+    'ocr_hit_norm',
+    'vis_z_pos',
+    'vis_margin_pos',
+    'prod_sim_pos',
+    'ex_z_pos',
+    'ex_margin_pos',
+    'rep_face_pos',
+    'is_prod_uncorrob',
+    'v4_conf_margin',
 )
 
-# Universal L2-regularized (lambda=2.0) production model calibrated jointly with PU-masking
-# across 2024+2025+2026 (base 4B+9B + ORPO v2) on fixed deferred-background, all-crop
-# exemplar features plus continuous LogProbMarginProbe conf_high_vs_medium (12/12
-# sign-consistent across all 3 strict LOYO folds; v4_conf_margin: +1.0508 / +1.4789 / +1.0992).
 DEFAULT_META_MODEL = {
     'name': 'l2_logreg_12f_v7_pooled',
     'feature_names': list(FEATURE_NAMES),
     'weights': [
-        1.5458,   # v4_score
-        0.3919,   # v9_agree
-        -1.3108,  # v9_uncorrob_reject
-        1.2470,   # ocr_hit_norm
-        0.9107,   # vis_z_pos
-        0.7202,   # vis_margin_pos
-        1.5939,   # prod_sim_pos
-        1.1328,   # ex_z_pos
-        0.5489,   # ex_margin_pos
-        2.0660,   # rep_face_pos
-        -0.4045,  # is_prod_uncorrob
-        1.2790,   # v4_conf_margin
+        1.5458,
+        0.3919,
+        -1.3108,
+        1.2470,
+        0.9107,
+        0.7202,
+        1.5939,
+        1.1328,
+        0.5489,
+        2.0660,
+        -0.4045,
+        1.2790,
     ],
     'bias': -2.2149,
     't_auto': 0.7300,
@@ -79,17 +57,13 @@ def _sigmoid(z):
 
 
 def fit_l2_logreg(X, y, l2_reg=2.0, max_iter=50, tol=1e-7):
-    """Fit L2-regularized binary logistic regression via damped Newton-IRLS (pure NumPy).
-
-    Regularizes weights w (not intercept b). Returns (w [D,], b float).
-    """
     X = np.asarray(X, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
     n, d = X.shape
     Xa = np.hstack([X, np.ones((n, 1), dtype=np.float64)])
     theta = np.zeros(d + 1, dtype=np.float64)
     reg = np.eye(d + 1, dtype=np.float64) * float(l2_reg)
-    reg[d, d] = 1e-6  # unpenalized intercept
+    reg[d, d] = 1e-6
 
     for _ in range(max_iter):
         p = _sigmoid(Xa @ theta)
@@ -119,13 +93,6 @@ def calibrate_conformal_thresholds(
     min_auto_count=10,
     target_review_precision=0.30,
 ):
-    """Choose (t_auto, t_review) on calibration data (Conformal Risk Control style).
-
-    - t_auto: lowest threshold on auto-eligible candidates whose conservative finite-sample
-      precision (+1 pseudo-FP Laplace correction) meets target_auto_precision.
-    - t_review: recall-prioritized threshold below t_auto maximizing F2 score while keeping
-      marginal review-band precision above target_review_precision * 0.5.
-    """
     probs = np.asarray(probs, dtype=np.float64)
     y_true = np.asarray(y_true, dtype=np.int64)
     can_auto_gate = np.asarray(can_auto_gate, dtype=bool)
@@ -195,11 +162,6 @@ def extract_candidate_features(
     apply_guardrails_fn=None,
     canon_key_fn=None,
 ):
-    """Extract universal feature rows for every plausible (photo_id, sponsor) candidate.
-
-    Returns (candidates_list, aux_dict) where aux_dict contains rep_face_report,
-    every_sponsor_by_id, invalid_ids, dec4_by_id, dec9_by_id, and orig_auto_ids.
-    """
     apply_guardrails_fn = apply_guardrails_fn or apply_guardrails
     canon_key_fn = canon_key_fn or canon_key
     resolve = make_resolver(cctx)
@@ -211,7 +173,6 @@ def extract_candidate_features(
     def_by_id = {d['id']: d for d in deferred_list}
     all_ids = [p['id'] for p in packets] + [d['id'] for d in deferred_list]
 
-    # Step 1: Collect guardrail-checked 4B, 9B, and optional VGR outputs per shortlisted photo
     dec4_by_id, dec9_by_id = {}, {}
     vgr_pick_by_id = {}
     every_sponsor_by_id = {}
@@ -233,7 +194,6 @@ def extract_candidate_features(
             d9 = apply_guardrails_fn(r9['parsed'], pkt, cctx)
             dec9_by_id[pid] = (d9, r9['parsed'])
 
-        # A later guarded grid decision supersedes earlier names, including safety-floor overrides.
         effective = dec9_by_id.get(pid) or dec4_by_id.get(pid)
         if effective and effective[0]['route'] == 'every_sponsor':
             every_sponsor_by_id[pid] = effective
@@ -257,13 +217,10 @@ def extract_candidate_features(
             else:
                 orig_rev_rows.append(row)
 
-    # Step 2: 1-hop regional exemplar z-scores strictly against >=2 original auto anchors
     ex_z_by_id = {}
     if enable_exemplar_signal and stage1_dir is not None and len(orig_auto_rows) >= 2:
         from stage25_exemplar_rescue import compute_exemplar_zscores
         auto_set = {r['id'] for r in orig_auto_rows}
-        # Use low-ranked deferred (typical non-sponsor) photos as the background distribution
-        # rather than top-ranked shortlist photos (which deflate z-scores).
         bg_pool = []
         seen = set(auto_set)
         for stream in ((d['id'] for d in deferred_list), reversed(all_ids)):
@@ -286,7 +243,6 @@ def extract_candidate_features(
             fallback_bg_ids=list(reversed(all_ids))[:150],
         )
 
-    # Step 3: Scoped rep-face similarity signal (independent modality; never feeds VLM prompt)
     face_hit_by_id = {}
     rep_face_report = None
     if enable_rep_face_signal:
@@ -297,7 +253,6 @@ def extract_candidate_features(
             face_embs_by_id, face_backend, face_thresholds, face_cache_dir, rep_headshots_path,
         )
 
-    # Step 4: Assemble candidate (photo_id, sponsor) feature rows
     candidates = []
     for pid in all_ids:
         pkt = pkt_by_id.get(pid)
@@ -330,13 +285,11 @@ def extract_candidate_features(
         if pkt and pkt.get('safety_floor', {}).get('eligible'):
             sf_sp = pkt['safety_floor'].get('sponsors', [])
             cand_sponsors.update(sf_sp)
-        # High-signal 1-hop exemplar candidate (transductive booth/merch recovery)
         if zmap:
             ranked_ex = sorted(zmap.items(), key=lambda x: -x[1])
             sec_ex = ranked_ex[1][1] if len(ranked_ex) > 1 else 0.0
             if ranked_ex[0][1] >= 3.0 and (ranked_ex[0][1] - sec_ex) >= 1.2:
                 cand_sponsors.add(ranked_ex[0][0])
-        # Very high visual-logo candidate (catches graphic-only icons like Arc'teryx/CDM)
         if pkt:
             vtop = pkt.get('visual_top5', [])
             if vtop and float(vtop[0].get('z_score', 0.0)) >= 4.0:
@@ -350,7 +303,6 @@ def extract_candidate_features(
         for sp in cand_sponsors:
             sp_k = canon_key_fn(sp)
 
-            # Feature 1: monotonic v4_score
             v4_sc = 0.0
             if d4:
                 p4_list = [canon_key_fn(x) for x in d4.get('primary_sponsors', [])]
@@ -367,7 +319,6 @@ def extract_candidate_features(
             if v4_sc == 0.0 and pid in vgr_pick_by_id and canon_key_fn(vgr_pick_by_id[pid][0]) == sp_k:
                 v4_sc = 0.65
 
-            # Stage 1 OCR, visual z & margin, product similarity
             ocr_len = 0
             vis_z = -2.0
             vis_margin = 0.0
@@ -383,7 +334,6 @@ def extract_candidate_features(
                         break
                 prod_sim = max((float(p.get('similarity', 0.0)) for p in pkt.get('product_hits', []) if canon_key_fn(p['owner']) == sp_k), default=0.0)
 
-            # Features 2-3: v9_agree & v9_uncorrob_reject (never penalize corroborated OCR/vis>=1.5!)
             v9_ag = 0.0
             v9_uncorr_rej = 0.0
             if d9:
@@ -395,21 +345,17 @@ def extract_candidate_features(
                     if ocr_len == 0 and vis_z < 1.5 and prod_sim < 0.55:
                         v9_uncorr_rej = 1.0
 
-            # Features 8-9: 1-hop exemplar z-score & margin
             ez = zmap.get(sp, 0.0)
             emargin = ez - max((v for k, v in zmap.items() if k != sp), default=0.0) if sp in zmap else 0.0
 
-            # Feature 10: verified rep face similarity
             fsim = 0.0
             fanc = 0
             if pid in face_hit_by_id and canon_key_fn(face_hit_by_id[pid][0]) == sp_k:
                 fsim = face_hit_by_id[pid][1]
                 fanc = face_hit_by_id[pid][2]
 
-            # Feature 11: uncorroborated product-mapping target penalty
             prod_uncorrob = 1.0 if (sp_k in prod_targets and ocr_len == 0 and prod_sim < 0.55 and vis_z < 1.5) else 0.0
 
-            # Evidence text & hard AGENTS.md guardrail flags
             if d9 and v9_ag > 0:
                 ev_txt = str(p9.get('evidence') or '')
                 conf_txt = d9.get('confidence') or p9.get('confidence') or 'medium'
@@ -442,7 +388,6 @@ def extract_candidate_features(
                 if cm_raw is not None:
                     v4_conf_margin = max(0.0, min(8.0, float(cm_raw))) / 8.0
                 else:
-                    # Legacy cache fallback without LogProbMarginProbe
                     v4_conf_margin = 0.5 if v4_sc >= 1.0 else 0.0
             else:
                 v4_conf_margin = 0.0
@@ -461,7 +406,6 @@ def extract_candidate_features(
                 prod_uncorrob,
                 v4_conf_margin,
             ]
-            # Strict AGENTS.md visible-evidence & auto-attribution gates
             has_visible = (v4_sc > 0.0) or (v9_ag > 0.0) or (ocr_len >= 4) or (prod_sim >= 0.70)
             can_auto_gate = (
                 has_visible
@@ -517,7 +461,6 @@ def extract_candidate_features(
 
 
 def _emeans_cosine(X, k=6, epochs=3, seed=42):
-    """Spherical e-means (Meta FAIR, arXiv:2611.09501): mini-batch EMA centroid updates."""
     n, d = X.shape
     if n == 0:
         return np.zeros((0, d), dtype=np.float32)
@@ -567,11 +510,6 @@ def emeans_rescue_rejected(
     sim_min=0.85,
     max_rescues=5,
 ):
-    """Pure-CPU spherical e-means + z-score hubness rescue of unbranded booth/merch shots into needs_review.
-
-    Uses only Pass-1 auto_attributed tile embeddings from stage1_dir/embedding-index.json.
-    Rescued items are ALWAYS capped at needs_review (never auto_attributed).
-    """
     if not auto_rows or not rejected_rows or not stage1_dir:
         return [], rejected_rows, {'rescued_count': 0, 'seconds': 0.0}
     idx_path = Path(stage1_dir) / 'embedding-index.json'
@@ -696,11 +634,6 @@ def route_album_with_meta_fusion(
     apply_guardrails_fn=None,
     canon_key_fn=None,
 ):
-    """Single-pass Level-2 Late-Fusion router with Conformal Risk Control thresholds.
-
-    Replaces sequential Stage 3 rule cascades with ONE calibrated score + hard AGENTS.md
-    invariants. Returns (manifest_dict, report_dict).
-    """
     t0 = time.monotonic()
     canon_key_fn = canon_key_fn or canon_key
 
@@ -743,8 +676,6 @@ def route_album_with_meta_fusion(
             X = X[:, :11]
         probs = predict_proba(X, w, b)
         if independent_merch_anchors and enable_rep_face_fusion:
-            # A face can corroborate a visible mark without making the whole scene
-            # a good example of the product. Test each primary without the face term.
             visual = X.copy()
             visual[:, model_feats.index('rep_face_pos')] = 0
             face_dependent = {
@@ -831,7 +762,6 @@ def route_album_with_meta_fusion(
             meets_auto = top_c is not None and top_c['can_auto_gate'] and top_p >= t_auto
             ready = meets_auto and not lp_low_margin
             if top_c is not None and (ready or top_p >= t_review):
-                # Additional primaries must be named by a model and clear the same tier's gate.
                 vlm_prim_k = {
                     canon_key_fn(name) for decision in (d4, d9) if decision
                     for name in (decision.get('primary_sponsors') or [])
@@ -894,7 +824,6 @@ def route_album_with_meta_fusion(
                 verify_stats['pruned'] += 1
 
         verified_none = bool(pid in verify_by_id and scored and scored[0][1].get('v9_uncorrob_reject'))
-        # Preserve sponsorless uncertain VLM judgments in needs_review instead of silently rejecting
         if (
             not is_def
             and d4
@@ -918,7 +847,6 @@ def route_album_with_meta_fusion(
             })
             continue
 
-        # Rejected / deferred
         rej_route = (
             def_by_id[pid].get('route', 'stage1_filtered') if is_def
             else 'verified_none' if verified_none

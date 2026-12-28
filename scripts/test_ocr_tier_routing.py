@@ -1,4 +1,3 @@
-"""Weak OCR must retain evidence without authorizing primary review."""
 import copy
 import unittest
 

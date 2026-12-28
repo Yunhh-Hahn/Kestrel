@@ -1,4 +1,3 @@
-"""Opt-in shortlist experiments. No labels, reference images in prompts or new Ready decisions."""
 from collections import Counter, defaultdict, deque
 import math
 import time
@@ -33,7 +32,6 @@ def validate_options(sponsor_yield, prioritize_ready, fraction, max_unresolved_f
 
 
 class SponsorYield:
-    """Keep strong evidence and burst anchors. Defer weak visual tails after six observations."""
 
     def __init__(self, protected):
         self.protected = set(protected)
@@ -76,7 +74,6 @@ class SponsorYield:
 
 
 def _ready_matches(built, candidates, anchors):
-    """Return the best matching Ready sponsor for each target, never an assignment."""
     if not candidates or not anchors:
         return {}
     from stage1_signal_fusion import _read_exif_meta
@@ -86,7 +83,6 @@ def _ready_matches(built, candidates, anchors):
     features = {i: load_crop_features(built['embedding_by_id'][i]) for i in ids}
     if any(len(x) < 2 for x in features.values()):
         return {}
-    # Remove the event's common background. The first vector represents the entire image.
     mean = np.concatenate([x[1:] for x in features.values()]).mean(axis=0)
     for x in features.values():
         x -= mean
@@ -98,7 +94,6 @@ def _ready_matches(built, candidates, anchors):
     owners = list(anchors.values())
     matches = {}
     for i in candidates:
-        # Score a single target at a time to bound the temporary similarity matrix.
         x = features[i]
         local = np.maximum.reduceat(x[1:] @ tiles, offsets[:-1], axis=1)
         scores = .6 * np.sort(local, axis=0)[-3:].mean(axis=0) + .2 * (scenes @ x[0])
@@ -113,7 +108,6 @@ def _ready_matches(built, candidates, anchors):
 
 
 def nominate(stage1_dir, built, candidates, ready, raw, budget):
-    """Use the verified package owner first, then visual/Ready agreement in shortlist order."""
     if not budget or not candidates:
         return {}
     from deferred_recheck import product_matches
@@ -159,7 +153,6 @@ def confirmed(record, packet, ctx, owner, guard):
 
 
 def restore_recheck_reviews(manifest, raw, buffer, context, nominations):
-    """Restore nominated misses with three local product crops or three sponsor photos."""
     if not nominations:
         return 0
     allowed = allowed_sponsor_names(context)
@@ -171,7 +164,6 @@ def restore_recheck_reviews(manifest, raw, buffer, context, nominations):
             continue
         record = raw.get(i, {})
         parsed = record.get('parsed') or {}
-        # A guard can turn a named answer into 'none'. Require an actual unnamed answer, too.
         if ('raw' not in record or record.get('error') or parsed.get('route') != 'none'
                 or parsed.get('primary_sponsors') or parsed.get('secondary_sponsors')
                 or has_guard_flags(row, 'primary_sponsors', 'secondary_sponsors', 'burst_only',
@@ -182,8 +174,6 @@ def restore_recheck_reviews(manifest, raw, buffer, context, nominations):
         item = dict(row, tier='needs_review', route='sponsor', confidence='low',
                     primary_sponsors=[], secondary_sponsors=[], meta_source='recheck_review',
                     review_reason=buffer.get(i, 'recheck'), review_evidence=trace)
-        # The product z-score and face cosine are independent, incomparable signals.
-        # Keep both destinations when they differ, with just one Review decision.
         hints = []
         for kind, (owner, score, support) in nominations[i].items():
             if owner not in allowed or support < 3:
@@ -212,7 +202,6 @@ def restore_recheck_reviews(manifest, raw, buffer, context, nominations):
 
 def extend_review(stage1_dir, built, manifest, raw, buffer, fraction, reference, judge, guard,
                   max_unresolved_fraction=0.05):
-    """Freeze fusion first. Only unjudged, still-filtered shortlist rows can spend extra slots."""
     started = time.monotonic()
     pending = {r['id']: r for r in manifest['rejected']
                if r['route'] == 'stage1_filtered' and r['id'] not in raw}

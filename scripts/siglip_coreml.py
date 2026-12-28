@@ -1,4 +1,4 @@
-"""Default batch-one SigLIP2 vision tower. Export once from the pinned local weights."""
+"""Export SigLIP2 image encoder to Core ML."""
 import argparse
 from importlib.metadata import version
 import json
@@ -15,7 +15,7 @@ CONTRACT = {'format': 'kestrel-siglip2-coreml/v1', 'model': MODEL, 'revision': R
 
 
 class CoreMLUnavailable(RuntimeError):
-    """Only backend failures allow the caller to retry the entire retrieval on MPS."""
+    pass
 
 
 def manifest_path(package):
@@ -28,7 +28,6 @@ def package_hashes(package):
 
 
 def bind_package(package):
-    """Bind the full package and external manifest to the same run as the other inputs."""
     package = Path(package).resolve(strict=True)
     manifest = manifest_path(package)
     data = json.loads(manifest.read_text())
@@ -41,7 +40,6 @@ def bind_package(package):
 
 
 class CoreMLEncoder(Encoder):
-    """Use the same uint8 RGB preparation as Encoder for targets and all galleries."""
 
     def __init__(self, package, manifest_sha256):
         try:
@@ -50,13 +48,13 @@ class CoreMLEncoder(Encoder):
             raise CoreMLUnavailable(f'Core ML load failed: {error}') from error
         try:
             self.model = ct.models.MLModel(str(package), compute_units=ct.ComputeUnit.CPU_AND_NE)
-        except Exception as error:  # Core ML Tools 9 also throws plain Exception.
+        except Exception as error:
             raise CoreMLUnavailable(f'Core ML load failed: {error}') from error
         self.cache_signature = dict(CONTRACT, backend='coreml', unit='CPU_AND_NE',
                                     coremltools=ct.__version__, macos=platform.mac_ver()[0],
                                     numpy=np.__version__, pillow=version('Pillow'),
                                     manifest_sha256=manifest_sha256)
-        self.batch_size = 64  # CPU preparation only. The ML Program predicts one crop at a time.
+        self.batch_size = 64
         self.lut = np.arange(256, dtype=np.float16) * np.float16(2 / 255) - np.float16(1)
 
     def encode_prepared(self, batches):
@@ -83,7 +81,6 @@ class CoreMLEncoder(Encoder):
 
 
 def export(package):
-    """Convert only the vision tower. Event data is never needed for conversion."""
     if package.suffix != '.mlpackage' or package.exists() or manifest_path(package).exists():
         raise ValueError('Specify a new .mlpackage path')
     import torch
@@ -110,8 +107,6 @@ def export(package):
     from contextlib import nullcontext
     workaround = nullcontext()
     if ct.__version__ == '9.0' and np.lib.NumpyVersion(np.__version__) >= '2.4.0':
-        # Core ML Tools 9 casts single-element arrays directly to int, removed in NumPy 2.4.
-        # Scope the workaround to this offline conversion, never to inference.
         from unittest.mock import patch
         from coremltools.converters.mil.frontend.torch import ops
         original_cast = ops._cast

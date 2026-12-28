@@ -1,4 +1,3 @@
-"""Stage 2 speed tests. Use --benchmark explicitly to run the local MLX comparison."""
 import json
 from pathlib import Path
 import sys
@@ -157,7 +156,6 @@ class Stage2SpeedTests(unittest.TestCase):
         self.assertFalse(s2.can_skip_burst_sibling({}, self.rep, dict(parsed={'route': 'none'}, burst_dedup_skipped=True)))
 
     def test_burst_measurements_are_direct_to_ranked_representative(self):
-        # The middle frame is closest in time to both ends. Only a direct link may qualify.
         times = {'first': 0, 'middle': 10, 'last': 20, 'other': 4, 'loose': 6, 'unknown': 2}
         packets = [dict(id=k, file=k) for k in times]
         def exif(k):
@@ -467,7 +465,6 @@ class Stage2SpeedTests(unittest.TestCase):
 
 
 def _benchmark_sample(stage1_dir, packets):
-    """Choose 12 distinct non-reference photos or explain which stratum is short."""
     galleries = [stage1_dir / 'gallery.json']
     products = stage1_dir / 'product-gallery.json'
     if products.is_file():
@@ -490,7 +487,6 @@ def _benchmark_sample(stage1_dir, packets):
 
 
 def benchmark():
-    """Interleave the variants on a fixed stratified sample without using the VLM cache."""
     import argparse
     import copy
     import os

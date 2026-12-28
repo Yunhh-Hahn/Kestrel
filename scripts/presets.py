@@ -1,4 +1,3 @@
-"""CLI preset descriptors, supported inputs and offline SigLIP2 readiness."""
 from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
@@ -10,13 +9,11 @@ DEFAULT_PRESET_ID = 'balanced'
 DEFAULT_AUTO_RESCUE = 0.03
 DEFAULT_SHORTLIST_FRACTION = 0.52
 
-# Match reference_retrieval without loading the image decoder or model libraries.
 SIGLIP_MODEL = 'google/siglip2-base-patch16-224'
 SIGLIP_REVISION = '75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2'
 
 
 def pinned_siglip_snapshot(snapshots_dir: Path | str) -> Path | None:
-    """Return the complete pinned revision under a local HF snapshots directory."""
     path = Path(snapshots_dir) / SIGLIP_REVISION
     if not all((path / name).is_file() for name in ('config.json', 'tokenizer.json')):
         return None
@@ -42,7 +39,6 @@ class _Preset:
     shortlist_fraction: float
     ready_head_fraction: float
     sponsor_yield: bool
-    # CLI request. Stage 2 suppresses album-wide stopping under --prioritize-ready.
     adaptive_stop: bool
     recheck_deferred: bool = False
     auto_rescue_fraction: float = DEFAULT_AUTO_RESCUE
@@ -75,7 +71,6 @@ def _preset(preset_id: str) -> _Preset:
 
 
 def get_preset(preset_id: str) -> dict:
-    """Return an independent JSON-compatible descriptor."""
     return asdict(_preset(preset_id))
 
 
@@ -85,7 +80,6 @@ def list_presets() -> list[dict]:
 
 def build_preset_argv(preset_id: str, *, named_only: bool = False,
                       enable_rep_face_rescue: bool = False, rep_headshots: Path | str | None = None) -> list[str]:
-    """Build the mode and optional routing flags after common model, gallery and cache arguments."""
     p = _preset(preset_id)
     argv = []
     if p.ready_head_fraction:

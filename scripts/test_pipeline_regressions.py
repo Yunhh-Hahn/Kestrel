@@ -1,4 +1,3 @@
-"""Regression tests for the 6 audit-report bug fixes."""
 import json
 from pathlib import Path
 import subprocess
@@ -18,7 +17,7 @@ from stage3_meta_fusion import extract_candidate_features
 SCRIPTS_DIR = Path(__file__).resolve().parent
 
 
-class AuditBugfixesTests(unittest.TestCase):
+class PipelineRegressionTests(unittest.TestCase):
     def test_bug1_heic_exif_read_returns_timestamp_and_camera(self):
         exif = Image.Exif()
         exif[271], exif[272] = 'Example', 'Model 1'
@@ -38,13 +37,11 @@ class AuditBugfixesTests(unittest.TestCase):
             self.assertEqual(stage1_signal_fusion._read_exif_meta('synthetic.heic'), (None, ''))
 
     def test_bug2_exemplar_crops_retain_quarter_scale_crops(self):
-        # 50 crops: 1 full (0), 9 half-scale (1..9), 40 quarter-scale (10..49)
         feats = np.arange(50 * 4, dtype=np.float32).reshape(50, 4)
         all_selected = _select_exemplar_crops(feats, max_exemplar_crops=None)
         self.assertEqual(all_selected.shape[0], 50)
         capped = _select_exemplar_crops(feats, max_exemplar_crops=10)
         self.assertEqual(capped.shape[0], 10)
-        # Last selected crop must reach the quarter-scale range (index 49), not stop at index 9.
         self.assertTrue(np.array_equal(capped[-1], feats[-1]))
 
         manifest = {'auto_attributed': [{'id': 'a1', 'route': 'sponsor', 'primary_sponsors': ['Acme']}]}
@@ -132,7 +129,6 @@ class AuditBugfixesTests(unittest.TestCase):
         import stage2_sponsor_attribution
         self.assertEqual(export_reference_candidates.safe_name('MLH'), 'MLH')
         self.assertEqual(export_reference_candidates.destinations({'shared_event_branding': False, 'food_indomie': 'YES', 'candidates': []}), [])
-        # Verify optional generic_ocr_stop flows from context.json into build_safety_floor
         cctx = stage2_sponsor_attribution.compact_context({'event': 'Test', 'sponsors': [{'name': 'Cloud'}], 'generic_ocr_stop': ['Cloud']})
         self.assertEqual(cctx['generic_ocr_stop'], ['cloud'])
         sf_blocked = stage2_sponsor_attribution.build_safety_floor(
@@ -150,7 +146,6 @@ class AuditBugfixesTests(unittest.TestCase):
             ref_img = td / 'ref.png'
             Image.new('RGB', (32, 32), color=(100, 100, 100)).save(ref_img)
 
-            # Reference unit vector = e0
             ref_vec = np.zeros((1, 768), dtype=np.float32)
             ref_vec[0, 0] = 1.0
 
@@ -159,8 +154,6 @@ class AuditBugfixesTests(unittest.TestCase):
                 def encode(self, _imgs):
                     return ref_vec
 
-            # 10 low-similarity photos (sim=0.10), 1 outlier noise photo (sim=0.40 -> high z, below 0.55 floor),
-            # and 1 genuine match (sim=0.60 -> high z and >= 0.55 floor).
             sims = [0.10] * 10 + [0.40, 0.60]
             rows = []
             for idx, s in enumerate(sims):
@@ -183,9 +176,7 @@ class AuditBugfixesTests(unittest.TestCase):
                 z_sim_floor=0.55,
             )
             by_id = {im['id']: im['candidates'] for im in report['images']}
-            # p10 has sim=0.40 (below 0.55 floor) -> must NOT be admitted even with high z
             self.assertEqual(by_id['p10'], [])
-            # p11 has sim=0.60 (>= 0.55 floor and high z) -> MUST be admitted
             self.assertEqual(len(by_id['p11']), 1)
 
 

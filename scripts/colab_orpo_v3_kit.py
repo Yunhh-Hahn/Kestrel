@@ -1,12 +1,4 @@
-"""Colab ORPO v3 bundle packager, PyTorch PEFT -> MLX LoRA converter, and notebook generator.
-
-Usage:
-  # Package a local-only event training bundle and generate a notebook with a synthetic cloud fixture:
-  .venv/bin/python scripts/colab_orpo_v3_kit.py --package-zip --write-notebook
-
-  # Standalone conversion of a local PEFT adapter dir -> MLX safetensors + json:
-  .venv/bin/python scripts/colab_orpo_v3_kit.py --convert-peft path/to/peft_dir --out Results/distill-orpo-v3/lora-orpo-v3-colab.safetensors
-"""
+"""Colab kit for Qwen3.5-4B ORPO v3 training."""
 import argparse
 import json
 import re
@@ -48,7 +40,6 @@ def convert_peft_adapter_to_mlx(
     pairs_count=None,
     extra_meta=None,
 ):
-    """Convert a PyTorch PEFT LoRA adapter directory into MLX safetensors + companion JSON."""
     out_path = Path(out_safetensors).absolute()
     meta_path = out_path.with_suffix('.json')
     orpo3.require_fresh(out_path, meta_path)
@@ -71,7 +62,6 @@ def convert_peft_adapter_to_mlx(
             arr = f.get_tensor(key).astype(np.float32)
             if arr.ndim != 2:
                 raise ValueError(f'Expected 2D LoRA tensor for {key}, got {arr.shape}')
-            # PyTorch PEFT: lora_A=(r, in), lora_B=(out, r) -> MLX LoRALinear: lora_a=(in, r), lora_b=(r, out)
             mlx_key = convert_peft_key_to_mlx(key)
             mlx_tensors[mlx_key] = np.ascontiguousarray(arr.T)
 
@@ -115,7 +105,6 @@ def convert_peft_adapter_to_mlx(
 
 
 def package_colab_bundle(pairs_path=DEFAULT_PAIRS_PATH, zip_path=DEFAULT_ZIP_PATH, jpeg_quality=92):
-    """Pack verified training examples with production prompts for local use only."""
     zpath, = orpo3.require_fresh(zip_path)
     pairs = orpo3.read_training_rows(pairs_path)
     result, _ = _write_bundle(zpath, {ORPO_BUNDLE_FILE: pairs}, jpeg_quality, False)

@@ -1,5 +1,3 @@
-"""End-to-end local takedown tests. No real face model, album or network needed."""
-
 import csv
 import hashlib
 from io import BytesIO
@@ -27,7 +25,6 @@ def unit(*coords):
     return vector / np.linalg.norm(vector)
 
 
-# The bridge matches the reference. The next face only matches the bridge.
 REFERENCE = unit(1)
 BRIDGE = unit(0.6, 0.8)
 NEXT = unit(0, 0.6, 0.8)
@@ -47,7 +44,6 @@ class FakeEmbedder:
         pass
 
     def _embed_pil(self, image):
-        # Different solid gray levels select fixtures, including for lossy JPEG and HEIC.
         level = round(image.getpixel((0, 0))[0] / 20)
         self.images.append((level, image.size))
         vectors = {
@@ -65,7 +61,6 @@ def picture(level, fmt="PNG", orientation=1, size=(120, 80)):
     exif = Image.Exif()
     exif[274] = orientation
     with Image.new("RGB", size, (level * 20,) * 3) as image:
-        # The HEIF encoder reads orientation from serialized EXIF when building the container.
         image.save(data, format=fmt, exif=exif.tobytes())
     return data.getvalue()
 
@@ -198,7 +193,6 @@ class TakedownTests(unittest.TestCase):
         old, old_url = self.root, self.url
         prior = self.get()
         self.create()
-        # Deliberately invert creation order. The queue reads directory mtimes.
         os.utime(old, (200, 200))
         os.utime(self.root, (100, 100))
         corrupt = self.store / ("b" * 32)
@@ -216,7 +210,6 @@ class TakedownTests(unittest.TestCase):
         self.assertEqual(sessions, [self.get(), prior])
         for invalid in (alias.name, linked.name, "index", "%2E%2E"):
             self.assertEqual(self.client.delete("/api/takedown/sessions/" + invalid).status_code, 404)
-        # Decoded slashes do not match the single-segment session route.
         self.assertIn(self.client.delete("/api/takedown/sessions/..%2Findex").status_code, (404, 405))
         self.assertEqual(self.client.get(prior["matches"][0]["full_url"]).status_code, 200)
         self.assertEqual(self.client.delete(old_url).json(), {"deleted": True})
@@ -835,13 +828,11 @@ class TakedownTests(unittest.TestCase):
         self.assertTrue(annotated.is_file())
         with Image.open(photo) as orig_img, Image.open(annotated) as ann_img:
             self.assertEqual(orig_img.size, ann_img.size)
-            # Sample the top edge, above the caption. Allow for JPEG compression.
             x0, y0, x1, _ = item["face_bbox"]
             edge = ann_img.getpixel((round((x0 + x1) * ann_img.width / 2), round(y0 * ann_img.height)))
             np.testing.assert_allclose(edge, (239, 68, 68), atol=30)
 
     def test_batch_annotated_export_handles_shared_photo_and_collisions(self):
-        # The original names differ only by extension. Both previews use JPEG.
         collision = self.photo("first.jpg", 1, "JPEG")
         ids, paths = self.two_people()
         out = self.temp / "batch-annotated"

@@ -3,7 +3,7 @@
   "generated_utc": "2026-12-22T21:14:37Z",
   "status": "SETTLED_PRODUCTION_BACKEND",
   "architecture": {
-    "overview": "2 compute stages (Retrieve -> Judge) + 1 single-pass Level-2 Late-Fusion Meta-Classifier with Conformal Risk Control thresholds and hard AGENTS.md policy invariants.",
+    "overview": "2 compute stages (Retrieve -> Judge) + 1 single-pass Level-2 Late-Fusion Meta-Classifier with Conformal Risk Control thresholds and hard attribution policy invariants.",
     "research_grounding": [
       "Wang et al. (SIGIR 2011) & Chen et al. (2023, FrugalGPT): 2-stage Retrieve -> Judge cascade maximizes recall under a fixed compute cap (<= 7h / 1,000 photos).",
       "Sculley et al. (NeurIPS 2015, Hidden Technical Debt in ML Systems): replaces stacked post-hoc correction cascades with a single unified Stage 3 decision layer.",
@@ -536,7 +536,7 @@
     "date_utc": "2026-11-27",
     "status": "evaluated_not_integrated",
     "teacher_dataset": {
-      "model": "gpt-6.2-astra (codex exec, model_reasoning_effort=medium)",
+      "model": "gpt-6.2-astra (medium reasoning)",
       "scope": "120 high-signal photos from StormHacks 2025 (60) + 2026 (60); StormHacks 2024 strictly held out",
       "label_distribution": {
         "sponsor": 67,
@@ -4869,8 +4869,8 @@
     },
     "mm_audit_artifacts": "Results/mountain-madness-20261226/label-audit-20261226/mm-audited-labels.json"
   },
-  "opus_audit_generalized_improvements_2026_12_26": {
-    "name": "opus_audit_generalized_improvements_2026_12_26",
+  "generalized_improvements_2026_12_26": {
+    "name": "generalized_improvements_2026_12_26",
     "date": "2026-12-26",
     "changes": [
       "web/server.py _gallery() sets visually_verified=True on product uploads; SetupWizard.tsx adds multi-word description guidance.",
@@ -4994,10 +4994,10 @@
       "invalid": 0
     }
   },
-  "opus_codex_audit_cleanup_3modes_2026_12_27": {
-    "name": "opus_codex_audit_cleanup_3modes_2026_12_27",
+  "cleanup_and_presets_2026_12_27": {
+    "name": "cleanup_and_presets_2026_12_27",
     "date": "2026-12-27",
-    "summary": "Fixed P0/P1 audit bugs, removed broken/no-op prewarm & early-none code, hardened Stage 3 right-folder routing across all 3 modes, unified preset ETA registry, and shipped Fast (17%/35%) / Balanced (25%/52%) / High Recall (52%/no-stop).",
+    "summary": "Fixed pipeline bugs, removed unused prewarm and early-none code, hardened Stage 3 right-folder routing, unified preset ETA registry, and updated preset modes.",
     "changes": [
       "Deleted prewarm_ocr_vlm_cache, _clone_cache_list, _order_protected_head_evidence_first, Stage 1 prewarm thread, --no-ocr-prewarm, and --early-none-margin.",
       "Fixed --rescue-from unbound built crash, select_context_review_queue >35% protected crash, Stage 2.5 shared_reserve_fraction=0 under sponsor_yield, sponsor_folders/ReviewStudio multi-primary rep_face_match expansion, and headshot source_sha256 overlap check.",

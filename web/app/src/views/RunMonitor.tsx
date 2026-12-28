@@ -22,7 +22,6 @@ function stageIndex({ stage }: StageState) {
   if (name.startsWith('export')) return 3;
   if (name.startsWith('stage3') || name.includes('fusion')) return 2;
   if (name.startsWith('stage2') || name.includes('attribution')) return 1;
-  // The CLI records evidence, ranking, queue and boundary as separate steps.
   return 0;
 }
 
@@ -37,7 +36,6 @@ function stageStatus(run: RunDetail, index: number) {
   if (steps.length) {
     return steps.every((step) => step.status === 'complete') ? 'Complete' : 'Pending';
   }
-  // Fusion may run inside attribution. A manifest makes export available, not complete.
   if (run.status === 'complete' && run.has_manifest && index === 3) return 'Ready in review';
   if (run.status === 'complete') {
     const nestedFusion = index === 2 && run.has_manifest
@@ -148,7 +146,6 @@ export function RunMonitor({ runId, onJumpToSetup, onUpdate, onReview }: RunMoni
       if (!live) return;
       revision.current++;
       setStreamError('');
-      // Each event contains the current tail, including lines seen in earlier events.
       setRun((prev) => prev?.status === 'running' ? { ...prev, ...event } : prev);
       if (event.status !== 'running') source.close();
     }, () => {

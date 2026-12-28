@@ -1,4 +1,4 @@
-"""Plan adaptive candidate review; create image files only with an explicit mode."""
+"""Export reference-ranked candidate images into sponsor folders."""
 import argparse
 import hashlib
 import json
@@ -6,7 +6,6 @@ from pathlib import Path
 import re
 import shutil
 
-# Only the event-agnostic shared-merchandise folder name is built in; sponsor names come from event context.
 DISPLAY = {
     'everysponsor': 'Every sponsor',
 }
@@ -52,11 +51,9 @@ def destinations(parsed):
             folders.append('Review shared conflicts')
         return advisory(folders)
     if shared is not False and shared is not None:
-        # Invalid flags cannot authorize a sponsor-specific destination.
         return advisory(['Review shared conflicts'] if names or parsed.get('unresolved_claims') else [])
     folders = [str(Path('Candidates') / name) for name in sorted(names)]
     if shared is None and (names or parsed.get('unresolved_claims')):
-        # Unknown shared status needs review, but is not evidence of a shared grid.
         folders.append('Review shared conflicts')
     if shared is False and parsed.get('unresolved_claims'):
         folders.append('Review unresolved claims')
@@ -64,7 +61,6 @@ def destinations(parsed):
 
 
 def human_reviewed(row, predictions):
-    """Recognize a saved local human decision, not a legacy model review flag."""
     local = predictions.get('local_review')
     return (isinstance(local, dict) and local.get('format') == LOCAL_REVIEW_FORMAT
             and isinstance(local.get('binding'), dict)
@@ -74,7 +70,6 @@ def human_reviewed(row, predictions):
 
 
 def accepted_destinations(row, reviewed):
-    """Route saved YES decisions only. Fail before output on unresolved shared state."""
     if not reviewed:
         return [], 'no_explicit_human_review'
     parsed = row.get('final')

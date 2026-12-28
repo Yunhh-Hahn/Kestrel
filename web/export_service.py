@@ -1,5 +1,3 @@
-"""Project persisted decisions for review, coverage and private, atomic exports."""
-
 from collections import Counter, defaultdict
 import csv
 from dataclasses import dataclass
@@ -27,7 +25,6 @@ TIERS = ("auto_attributed", "needs_review", "rejected")
 DECISIONS = {"approved": "auto_attributed", "needs_review": "needs_review", "rejected": "rejected"}
 TAKEDOWN_NOTE = "Photo release takedown"
 
-# Serialize takedown writes and override commits with the final publication check.
 review_lock = threading.RLock()
 
 
@@ -112,7 +109,6 @@ ROUTES = {"sponsor", "every_sponsor", "none", "uncertain", "rep_face_match", "sp
 
 @lru_cache(maxsize=32)
 def _index(path, _mtime_ns, _size):
-    # Cached objects are read-only. Overrides and export always build fresh dictionaries.
     data = runs._read_json(path)
     if not isinstance(data, dict) or not any(tier in data for tier in TIERS):
         raise HTTPException(409, "Invalid attribution manifest")
@@ -183,7 +179,6 @@ def _sponsor_key(name):
 
 
 def _sponsor_policy(run):
-    """Keep opt-outs from both the captured pipeline configuration and the event context."""
     config = runs._read_json(run.manifest.with_name("config.json"), {})
     contexts = [config.get("compact_context") or {}]
     paths = {root / "context.json" for root in (run.root, run.output, run.manifest.parent)}
@@ -207,7 +202,6 @@ def _check_sponsors(excluded, folder, primary):
 
 
 def _review_stack(row):
-    # Every flagged package needs its own decision, even within a burst.
     return None if row.get("product_warning") else row.get("review_stack_id")
 
 
@@ -257,7 +251,6 @@ def _photo_item(run_id, row, override):
         "primary_scores": {s: scores[s] for s in sponsors if s in scores},
         "product_match_z": product_z,
         "secondary_sponsors": row.get("secondary_sponsors") or [],
-        # Older manifests contain only a count, not anchor identifiers.
         "rep_face_anchors": anchors if isinstance(anchors, list) else None,
         "effective_tier": _effective_tier(row, override), "effective_folder": folder,
         "effective_sponsors": sponsors, "override": override,
@@ -288,7 +281,6 @@ def _applied(record):
         if not isinstance(ids, list) or not all(isinstance(pid, str) for pid in ids):
             raise HTTPException(409, "Invalid exclusion record")
         return set(ids)
-    # Migrate historical takedown markers on first write. New notes are never authority.
     return {pid for pid, edit in record.get("overrides", {}).items()
             if edit["decision"] == "rejected" and
             re.fullmatch(re.escape(TAKEDOWN_NOTE) + r"(?: \(.*\))?", edit.get("note") or "", re.S)}
@@ -520,8 +512,6 @@ def export_run(run_id: str, request: Export):
     merged, held_unresolved = _prepare_export(plan, request)
     mode = request.link_mode
     try:
-        # The CLI creates its own output directory. Give it a fresh child of a
-        # private sibling so cleanup can never remove the caller's destination.
         with tempfile.TemporaryDirectory(dir=target.parent, prefix=".surge-export-") as staging:
             staged = Path(staging) / "folders"
             links = stage2.export_symlink_folders(merged, staged, link_mode=mode)

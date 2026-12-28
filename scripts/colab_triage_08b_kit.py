@@ -1,12 +1,4 @@
-"""Phase 2 Google Colab distillation kit for Qwen3.5-0.8B (or Qwen3.5-2B) triage student.
-
-Builds a strict zero-leakage 2025+2026 SFT + ORPO dataset (0 photos from 2024 holdout),
-packages images for local training, and generates a notebook with a synthetic cloud fixture.
-Keep all event data and trained event adapters on the local machine.
-
-Usage:
-  .venv/bin/python scripts/colab_triage_08b_kit.py --build-dataset --package-zip --write-notebook
-"""
+"""Colab kit for Qwen3.5-0.8B triage fine-tuning."""
 import argparse
 import hashlib
 import inspect
@@ -48,7 +40,6 @@ def build_triage_datasets(
     seed=42,
     max_neg_ratio=2.0,
 ):
-    """Build zero-leakage 2025+2026 SFT JSONL + ORPO contrast pairs JSONL."""
     sft_path, pairs_path = orpo3.require_fresh(sft_out, pairs_out)
     holdout_2024_ids = orpo3.holdout_ids()
     positives = []
@@ -78,7 +69,6 @@ def build_triage_datasets(
                                ocr_lines=pkt.get('ocr_lines') or [], compact_context=cctx,
                                source=source, target=target))
 
-    # Use only inspected gt_neg & teacher_neg (exclude uninspected migrated negatives)
     rng = random.Random(seed)
     max_negs = max(len(positives), int(round(len(positives) * max_neg_ratio)))
     gt_negs = [n for n in negatives if n['source'] == 'gt_neg']
@@ -110,7 +100,6 @@ def build_triage_datasets(
 
 
 def _pack_image_pair(zf, seen_files, rec, jpeg_quality=90):
-    """Deduplicate and pack pre-resized overview + optional detail crop into zip."""
     crop = rec.get('evidence_crop')
     key = (rec['year'], rec['id'], tuple(crop) if crop is not None else None)
     if key in seen_files:
@@ -173,7 +162,6 @@ def package_colab_bundle(
     jpeg_quality=90,
     use_enum_escape_policy=True,
 ):
-    """Create a local-only event archive with production-rendered prompt turns."""
     zpath, = orpo3.require_fresh(zip_path)
     sft_rows = orpo3.read_training_rows(sft_path, sft=True)
     pairs_rows = orpo3.read_training_rows(pairs_path)
@@ -208,7 +196,6 @@ def _basename(name):
 
 
 def _notebook_data(bundle_name, *, triage, enum_escape=False):
-    # No event content is included in the notebook or used by its cloud example.
     fixture = dict(compact_context={'event': 'Synthetic fixture', 'sponsors': ['Example']},
                    ocr_lines=[], evidence_crop=None)
     prompt = orpo3.training_prompt(fixture, enum_escape)
@@ -251,14 +238,12 @@ else:
 
 
 def convert_peft_key_to_mlx(peft_key):
-    """Map HuggingFace PEFT Qwen3.5 LoRA tensor key -> MLX LoRALinear key (weight_scope='model')."""
     k = str(peft_key)
     if k.startswith('base_model.model.'):
         k = k[len('base_model.model.'):]
     if k.startswith('model.'):
         k = k[len('model.'):]
 
-    # Map top-level module prefixes to mlx_vlm qwen3_5 names
     if k.startswith('language_model.layers.'):
         k = 'language_model.model.' + k[len('language_model.'):]
     elif k.startswith('layers.'):
@@ -266,7 +251,6 @@ def convert_peft_key_to_mlx(peft_key):
     elif k.startswith('visual.'):
         k = 'vision_tower.' + k[len('visual.'):]
 
-    # Map PEFT lora_A / lora_B suffixes to MLX lora_a / lora_b
     k = re.sub(r'\.lora_A(?:\.[^.]+)?\.weight$', '.lora_a', k)
     k = re.sub(r'\.lora_B(?:\.[^.]+)?\.weight$', '.lora_b', k)
     return k

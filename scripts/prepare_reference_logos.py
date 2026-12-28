@@ -1,4 +1,4 @@
-"""Derive opaque neutral-gray logo references without changing supplied assets."""
+"""Normalize and validate sponsor reference logo images."""
 import argparse
 import copy
 import hashlib
@@ -57,7 +57,6 @@ def prepare(gallery,output):
                                 'source_bytes_sha256':sha,'output_sha256':derived,'dimensions':list(composited.size),
                                 'original_reference_identity':{k:copy.deepcopy(original[k])for k in ('name','kind','file','sha256','source_id')if k in original}}
                             row.update(file=relative,sha256=derived,logo_preparation=provenance)
-                            # Keep the original image excluded if it also appears among targets.
                             if not row.get('source_id'):row['source_id']=sha
                             record.update(transformed=True,**provenance)
                         finally:composited.close()
@@ -69,7 +68,6 @@ def prepare(gallery,output):
     report={'schema':'reference-logo-preparation-v1','input_gallery':str(gallery),'input_gallery_sha256':digest(gallery),
         'transform':TRANSFORM,'transformed_references':sum(r['transformed']for r in records),'references':records,
         'source_assets_modified':False,'original_photos_copied':False,'script_sha256':digest(__file__)}
-    # Validate all assets before creating the exclusively owned output or publishing a gallery.
     output.parent.mkdir(parents=True,exist_ok=True);output.mkdir()
     try:
         for relative,data in assets.items():

@@ -1,20 +1,3 @@
-"""Scoped representative face matching for recovering workshop & booth shots.
-
-Uses InsightFace buffalo_l (SCRFD detector + ArcFace w600k_r50 ONNX) with graceful
-fallback to facenet-pytorch (MTCNN + InceptionResnetV1) to:
-  1) Discover verified sponsor representatives automatically from Stage 2's
-     auto_attributed anchor photos: a face qualifies as a rep for sponsor S
-     ONLY when it appears in >= min_anchor_appearances (default 2) distinct
-     auto_attributed photos of S AND does NOT appear in any other sponsor's
-     auto_attributed or needs_review photos (auto-excluding event organizers
-     and cross-booth visitors).
-  2) Match rejected photos against the verified rep face bank and route
-     high-similarity matches (cosine >= match_sim, margin >= margin_min)
-     into needs_review/<Sponsor>/ (never auto_attributed, protecting
-     auto_attributed precision).
-
-Per-photo face embeddings are cached by original photo SHA256 + backend name.
-"""
 from collections import Counter, defaultdict, deque
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -34,15 +17,12 @@ from stage2_inference import read_json, sha256_file
 
 
 def default_face_thresholds(backend):
-    """Return canonical cosine thresholds for a face embedding backend."""
     if backend == 'insightface_buffalo_l':
-        # ArcFace w600k_r50 L2-normalized cosine thresholds (tighter separation than VGGFace2)
         return {'rep_cluster_sim': 0.48, 'cross_sponsor_reject_sim': 0.40, 'match_sim': 0.45, 'margin_min': 0.08}
     return {'rep_cluster_sim': 0.72, 'cross_sponsor_reject_sim': 0.70, 'match_sim': 0.74, 'margin_min': 0.08}
 
 
 def flatten_rep_bank(rep_bank):
-    """Flatten {sponsor: [{'anchor_count', 'centroid'}, ...]} into parallel lists + matrix."""
     rep_sponsors, rep_counts, rep_vecs, sources = [], [], [], []
     for sp, reps in rep_bank.items():
         for rep in reps:
@@ -54,7 +34,6 @@ def flatten_rep_bank(rep_bank):
 
 
 def score_face_against_rep_bank(vecs, rep_sponsors, rep_counts, rep_mat, sources, match_sim, margin_min):
-    """Return (top_sp, top_sim, second_sim, anchor_count, passed) or None if no faces."""
     if vecs is None or len(vecs) == 0:
         return None
     sims = vecs @ rep_mat.T
@@ -83,7 +62,6 @@ def _resize_max(im, max_edge=800):
 
 
 def _load_resized_rgb(photo_path, max_edge=800):
-    """Fast EXIF-oriented RGB decode+downscale using libjpeg DCT draft for JPEGs."""
     if is_heif(photo_path):
         with open_rgb(photo_path) as raw:
             return _resize_max(raw, max_edge)
@@ -104,7 +82,6 @@ def _load_resized_rgb(photo_path, max_edge=800):
 
 
 class FaceEmbedder:
-    """Lazy-loaded InsightFace buffalo_l (ArcFace ONNX) face detector/embedder with facenet fallback."""
 
     def __init__(self, backend='auto', max_edge=800, min_prob=0.65, min_area_frac=0.0025):
         self.requested_backend = backend
@@ -118,7 +95,6 @@ class FaceEmbedder:
         self._device = 'cpu'
 
     def _resolve_backend(self):
-        """Determine which face backend will be used without loading/compiling models."""
         if self.backend is not None:
             return self.backend
         if self.requested_backend in ('auto', 'insightface', 'insightface_buffalo_l'):
@@ -264,7 +240,6 @@ class FaceEmbedder:
             tmp.replace(cfile)
 
     def embed_photo(self, photo_path, photo_id, cache_dir=None):
-        """Return (embeddings [K, 512] float32, boxes [K, 4] float32) for prominent faces."""
         cfile = self._cache_file(cache_dir, photo_id)
         if cfile is not None and cfile.exists():
             with np.load(cfile, allow_pickle=False) as z:
@@ -294,10 +269,6 @@ class FaceEmbedder:
         return embs, out_boxes
 
     def embed_photos_batch(self, items, cache_dir=None, max_workers=4):
-        """Embed a sequence of (photo_path, photo_id) with background decode prefetch.
-
-        Returns {photo_id: embeddings [K, 512] float32}.
-        """
         items = list(items)
         results = {}
         uncached = []
@@ -319,7 +290,6 @@ class FaceEmbedder:
         prev_backend = self._resolve_backend()
         self._ensure_loaded()
         if self.backend != prev_backend:
-            # A cache-only hit from the speculative backend cannot join the fallback batch.
             return self.embed_photos_batch(items, cache_dir=cache_dir, max_workers=max_workers)
 
         def _decode(arg):
@@ -365,8 +335,6 @@ def _count_distinct_anchor_captures(
     burst_sim=0.70,
     near_dup_sim=0.90,
 ):
-    """Collapse rapid same-camera bursts and near-duplicate re-exports into distinct captures."""
-    # Missing vectors cannot establish independent captures.
     ids = [i for i in anchor_ids if i in anchor_meta_by_id]
     groups = capture_groups(ids, anchor_meta_by_id, max_burst_seconds=max_burst_seconds,
                             burst_sim=burst_sim, near_dup_sim=near_dup_sim)
@@ -374,7 +342,6 @@ def _count_distinct_anchor_captures(
 
 
 def capture_groups(ids, metadata, *, max_burst_seconds, burst_sim, near_dup_sim, destinations=None):
-    """Group near-duplicates and same-camera bursts, optionally within identical folder sets."""
     parent = {pid: pid for pid in ids}
 
     def find(pid):
@@ -419,15 +386,6 @@ def build_rep_face_bank(
     anchor_meta_by_id=None,
     min_distinct_anchors=2,
 ):
-    """Discover verified sponsor representative face centroids from auto_attributed anchors.
-
-    A face cluster is accepted as a verified rep for sponsor S iff:
-      1) It appears in >= min_anchor_appearances distinct auto_attributed photos of S.
-      2) Its centroid does NOT match (>= cross_sponsor_reject_sim) any face in another
-         sponsor's auto_attributed (or extra_cross_sponsor_rows) photos (auto-excludes
-         event organizers/execs and cross-booth participants).
-    Returns {sponsor: [{'centroid': np.ndarray(512,), 'anchor_count': int, 'anchor_ids': list}]}.
-    """
     faces_by_sp = defaultdict(list)
     for r in auto_rows:
         if r.get('route') != 'sponsor' or not r.get('primary_sponsors'):
@@ -439,10 +397,6 @@ def build_rep_face_bank(
         for v in vecs:
             faces_by_sp[sp].append((r['id'], v))
 
-    # Build cross-sponsor exclusion banks:
-    # - auto_attributed faces from another sponsor reject on >= 1 match (high-precision anchor)
-    # - unverified extra_cross_sponsor_rows (needs_review) reject on >= 2 distinct photos of
-    #   another sponsor so a single VLM needs_review hallucination cannot wipe out a verified rep.
     auto_mats = {
         sp: np.stack([v for _, v in items])
         for sp, items in faces_by_sp.items()
@@ -530,10 +484,6 @@ def filter_roaming_reps(
     cross_sponsor_reject_sim=0.40,
     max_negative_appearances=3,
 ):
-    """Drop auto-discovered rep centroids appearing in >= max_negative_appearances VLM-negative photos.
-
-    Preserves explicit user-supplied headshot seeds (source == 'user_headshot').
-    """
     if not rep_bank or not negative_face_ids:
         return rep_bank
     neg_ids = [nid for nid in dict.fromkeys(negative_face_ids) if embs_by_id.get(nid) is not None and len(embs_by_id.get(nid))]
@@ -561,7 +511,6 @@ def filter_roaming_reps(
 
 
 def load_headshot_entries(rep_headshots_path, *, context, album_ids):
-    """Validate every eligible source before any cache lookup or embedding."""
     p = Path(rep_headshots_path)
     data = read_json(p)
     if not isinstance(data, dict) or not isinstance(data.get('headshots'), list):
@@ -587,7 +536,6 @@ def load_headshot_entries(rep_headshots_path, *, context, album_ids):
 
 
 def merge_headshot_seeds(rep_bank, rep_headshots_path, embedder, cache_dir=None, *, context, album_ids):
-    """Only use the largest detected face per verified, eligible headshot."""
     entries = load_headshot_entries(rep_headshots_path, context=context, album_ids=album_ids)
     return _merge_entries(rep_bank, entries, embedder, cache_dir)
 
@@ -617,7 +565,6 @@ def _merge_entries(rep_bank, entries, embedder, cache_dir):
 
 
 def judged_negative_ids(raw):
-    """One vote per independently judged photo, never its synthetic burst copies."""
     return {pid for pid, rec in raw.items()
             if (rec.get('parsed') or {}).get('route') == 'none'
             and not rec.get('burst_dedup_skipped') and not rec.get('synthetic')
@@ -639,7 +586,6 @@ def capture_metadata(rows, embeddings):
 
 
 def build_scoped_bank(anchors, others, faces, thresholds, raw, metadata, minimum, *, nomination=False):
-    """Share capture and roaming checks while keeping nomination thresholds separate."""
     cluster = thresholds['rep_cluster_sim']
     bank = build_rep_face_bank(
         anchors, faces, min_anchor_appearances=minimum,
@@ -649,7 +595,6 @@ def build_scoped_bank(anchors, others, faces, thresholds, raw, metadata, minimum
         anchor_meta_by_id=metadata,
     )
     if nomination:
-        # A burst with three files but only two captures cannot provide three supports.
         for reps in bank.values():
             for rep in reps:
                 rep['anchor_count'] = rep['distinct_anchor_count']
@@ -658,7 +603,6 @@ def build_scoped_bank(anchors, others, faces, thresholds, raw, metadata, minimum
 
 def representative_matches(anchors, reviews, photos, raw, context, stage1_dir, minimum,
                            faces, backend, thresholds, cache_dir, headshots):
-    """Return verified photo matches and diagnostics for either fusion strategy."""
     start = time.monotonic()
     entries = load_headshot_entries(headshots, context=context, album_ids=photos) if headshots else []
     if not anchors and not entries:
@@ -674,8 +618,6 @@ def representative_matches(anchors, reviews, photos, raw, context, stage1_dir, m
         rows = read_json(path)['images'] if path.is_file() else []
         metadata = capture_metadata(anchors, {x['id']: x['embedding_file'] for x in rows})
 
-    # Precomputed vectors pin the backend for headshots too. Otherwise select once
-    # for the entire batch, including any cache hits, before building centroids.
     if faces is None:
         embedder = FaceEmbedder(backend=backend or 'auto')
         items = [(row['file'], pid) for pid, row in photos.items()]

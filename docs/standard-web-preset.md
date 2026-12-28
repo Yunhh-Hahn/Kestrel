@@ -1,6 +1,6 @@
-# Kestrel — Clean Standard Preset Specification
+# Kestrel Standard Preset Specification
 
-This document describes the cleaned 2-mode preset contract (**Balanced**, **High Recall**) as of December 27, 2026. Overfit post-Stage-3 patches, broken `prewarm_ocr_vlm_cache`, dead `_order_protected_head_evidence_first`, and speculative `--early-none-margin` were removed.
+Describes the two-mode preset contract (**Balanced**, **High Recall**) as of December 27, 2026.
 
 ## 1. Two-mode preset contract
 
@@ -31,7 +31,7 @@ Shared by both modes: Qwen3.5-4B MLX 4-bit, ORPO v2 LoRA (`0.5`), `--enum-escape
 | Burst folder assignment | UI assigns a chosen folder across the entire grouped burst |
 | Product contradiction OCR | Off by default, opt-in via `--product-check` |
 
-## 2. Measured true-cold performance (4 albums, 3,267 photos)
+## 3. Measured true-cold performance (4 albums, 3,267 photos)
 
 Measured sequentially on December 26–27, 2026 (`Results/cold-final-20261226/`, commit `38e1237`) with fresh empty embedding, OCR, and VLM caches (`0` cache hits, `0` invalid rows, every album under 1 hour). Run occurred before fixing the `infer_model_revision` `NameError` in `prewarm_ocr_vlm_cache`, so Stage 1 OCR GPU prewarm logged `prewarmed: 0`.
 
@@ -47,7 +47,7 @@ Measured sequentially on December 26–27, 2026 (`Results/cold-final-20261226/`,
 - `product_z_review` (`z >= 3.0`, `cos >= 0.65`) added `0` false positives across all 4 albums (`2025`: `0` added, `1` `also_check`; `2026`: `0` added, `0` `also_check`; `MM`: `0` added, `0` `also_check`).
 - `rep_face_rescue` rescued counts: `2024`: `20`, `2025`: `9`, `2026`: `10`, `MM`: `12` (`11/12` = **91.7%** audited).
 
-## 3. Validation
+## 4. Validation
 
 - `scripts` tests: `334/334` passed.
 - `web` tests: `65/65` passed.

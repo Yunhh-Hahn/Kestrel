@@ -82,7 +82,6 @@
 .review-alert button { margin-left: auto; flex: none; }
 .review-mobile { display: none; }
 
-/* Vendor navigation */
 .review-filters,
 .review-center,
 .review-drawer {
@@ -181,7 +180,6 @@
   padding: 16px;
 }
 
-/* Only the photos scroll. */
 .review-sheet-heading {
   flex: none;
   position: sticky;
@@ -410,7 +408,6 @@
   pointer-events: auto;
 }
 
-/* Shared Info drawer */
 .review-drawer {
   position: absolute;
   inset: 0 0 0 auto;
@@ -500,7 +497,6 @@
 .review-burst .review-strip { margin-block: 7px 10px; }
 .review-burst h3 + .review-batch { margin-top: 10px; }
 
-/* Native dialogs and the export form */
 dialog.review-dialog:modal {
   margin: auto;
   padding: 0;
@@ -547,7 +543,6 @@ dialog.review-export:modal {
   padding-block: var(--dialog-pad, 20px);
   padding-inline: var(--dialog-pad, 20px);
 }
-/* Let longer privacy checks scroll without moving the export action. */
 form.review-export-body {
   height: 528px;
   grid-template-rows: auto auto auto minmax(min-content, 1fr);
@@ -570,7 +565,6 @@ form.review-export-body {
   background: var(--bg-surface);
 }
 @media (height < 560px) {
-  /* Let the actions stick to the whole form when the checks start below the fold. */
   .review-export-checks { display: contents; }
 }
 .review-directory-row {
@@ -664,7 +658,6 @@ form.review-export-body {
   gap: 8px;
 }
 
-/* Keep the lightbox instant and dark in both system themes. */
 dialog.review-loupe,
 dialog.review-loupe::backdrop {
   background: var(--overlay-canvas);

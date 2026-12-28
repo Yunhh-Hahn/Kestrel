@@ -1,14 +1,3 @@
-"""Part 1: Parameter-free per-sponsor RRF/CombMNZ signal fusion & same-camera EXIF burst graph.
-
-Combines independent truncated signal families per (photo, sponsor):
-  - visual_logo:  SigLIP2 per-owner z-score >= visual_z_floor (1 vote)
-  - product:      public product reference cosine >= 0.70 (1 vote)
-  - ocr_exact:    exact context lexicon match len >= 4, non-generic (2 votes)
-  - shared_merch: shared-gallery reference match or >= 2 distinct OCR sponsors
-
-Also extracts same-camera EXIF timestamps (Make|Model|Serial + DateTimeOriginal) and global
-SigLIP2 scene embeddings to identify safe near-duplicates and same-camera burst escalation links.
-"""
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -33,15 +22,6 @@ def compute_family_evidence(
     rrf_k=RRF_K,
     generic_ocr_stop=None,
 ):
-    """Compute per-(photo, sponsor) CombMNZ family counts F(i, c) and fused RRF scores.
-
-    Returns dict with:
-      - family_counts: {(id, sponsor): int}  (visual>=z_floor: +1, product: +1, exact OCR>=4: +2)
-      - per_sponsor_ranked: {sponsor: [(fused_score, fam_count, id), ...]}
-      - fused_top1_by_id: {id: (sponsor, fused_score, fam_count) or None}
-      - multi_ocr_ids: set of ids with >=2 distinct strong OCR sponsors
-      - shared_ids: set of ids matching shared-merch references
-    """
     stop_terms = frozenset(generic_ocr_stop) if generic_ocr_stop else frozenset()
     vis_lists = defaultdict(list)
     prod_lists = defaultdict(list)
@@ -118,11 +98,6 @@ def compute_family_evidence(
 
 
 def build_fused_shortlist(order, fusion, shortlist_fraction=0.45, per_sponsor_quota=8, extra_ids=None):
-    """Prioritize multi-OCR and sponsor quotas, then capped shared matches and Ridge fill.
-
-    Sponsors with zero evidence-backed candidates receive zero quota slots so they never crowd out
-    real sponsors. Any explicit extra_ids are appended after the base shortlist.
-    """
     N = len(order)
     k_short = max(1, math.floor(N * shortlist_fraction)) if shortlist_fraction < 1.0 else N
     rank_of = {i: idx + 1 for idx, i in enumerate(order)}
@@ -141,7 +116,6 @@ def build_fused_shortlist(order, fusion, shortlist_fraction=0.45, per_sponsor_qu
                 break
             _add(i)
 
-    # 1. Multi-sponsor OCR photos and evidence-backed per-sponsor quotas first
     add_ranked(fusion['multi_ocr_ids'], k_short)
     if per_sponsor_quota > 0:
         sorted_owners = sorted(fusion['per_sponsor_ranked'])
@@ -155,17 +129,14 @@ def build_fused_shortlist(order, fusion, shortlist_fraction=0.45, per_sponsor_qu
                 if slot < len(items):
                     _add(items[slot][2])
 
-    # 2. Shared-merch photos fill up to 25% of the shortlist ceiling without starving sponsors
     shared_cap = max(1, k_short // 4)
     add_ranked(fusion['shared_ids'], min(k_short, len(selected) + shared_cap))
 
-    # 3. Fill remaining budget up to k_short from Stage 1's calibrated Ridge order
     for i in order:
         if len(selected) >= k_short:
             break
         _add(i)
 
-    # 4. Append any explicit extra_ids beyond base budget
     rescued = []
     for i in (extra_ids or []):
         if i in rank_of and i not in seen:
@@ -216,14 +187,6 @@ def find_same_camera_burst_links(
     top_k_per_anchor=3,
     max_window_fanout=8,
 ):
-    """Find safe 1-hop same-camera EXIF burst links from verified anchors to candidate photos.
-
-    Safety rules:
-      - Exact EXIF camera match (Make|Model|Serial) to eliminate cross-camera clock skew.
-      - Never propagates across unverified hops (caller supplies only F>=2 non-slide anchors).
-      - Fan-out cap: if an anchor has > max_window_fanout candidates in window, cap to top-2.
-    Returns {candidate_id: {'anchor_id': str, 'dt': float, 'scene_sim': float}}.
-    """
     needed = sorted(set(anchor_ids) | set(candidate_ids))
     if not anchor_ids or not candidate_ids:
         return {}
@@ -235,7 +198,6 @@ def find_same_camera_burst_links(
     meta = dict(zip(needed, exif_list))
     vecs = dict(zip(needed, vec_list))
 
-    # Group candidates by camera for fast lookup
     cands_by_cam = defaultdict(list)
     for cid in candidate_ids:
         ts_c, cam_c = meta[cid]

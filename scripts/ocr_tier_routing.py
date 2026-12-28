@@ -1,9 +1,7 @@
-"""Keep weak OCR evidence outside the primary review routes."""
 import copy
 
 
 def split(proposals):
-    """Validate tiers and partition proposals; missing tiers retain legacy routing."""
     positive, weak = [], []
     for proposal in proposals:
         if not isinstance(proposal, dict):
@@ -19,7 +17,6 @@ def split(proposals):
 
 
 def add_backup(parsed, name, evidence):
-    """Retain one optional entry per owner without authorizing a destination."""
     backups = parsed.setdefault('possible_no_candidates', [])
     saved = next((c for c in backups if c['name'] == name), None)
     if saved is None:
@@ -31,7 +28,6 @@ def add_backup(parsed, name, evidence):
 
 
 def attach_backups(parsed, primary, name):
-    """Carry optional evidence when independent support establishes a primary entry."""
     backups = parsed.get('possible_no_candidates', [])
     for backup in backups:
         if backup['name'] == name:
@@ -41,7 +37,6 @@ def attach_backups(parsed, primary, name):
 
 
 def weak_only(decision, max_depth=8, max_nodes=1000):
-    """Recognize old UNCERTAIN entries supported only by explicit weak OCR leaves."""
     remaining = max_nodes
 
     def consume():
@@ -79,6 +74,5 @@ def weak_only(decision, max_depth=8, max_nodes=1000):
 
 
 def backup_summary(images):
-    """Count standalone optional entries separately from primary review workload."""
     counts = [len((r.get('final') or {}).get('possible_no_candidates', [])) for r in images]
     return dict(possible_no_photos=sum(n > 0 for n in counts), possible_no_assignments=sum(counts))

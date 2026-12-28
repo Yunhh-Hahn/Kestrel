@@ -1,4 +1,3 @@
-"""Shared item advisory contracts over tiny temporary metadata and cached vectors."""
 import json
 from pathlib import Path
 import tempfile

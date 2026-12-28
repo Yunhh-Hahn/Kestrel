@@ -1,9 +1,3 @@
-"""Frozen local VLM evidence promotion within a preselected review boundary.
-
-Callers must bind model outputs to source images, prompt, context and settings.
-Missing or failed outputs preserve their original membership. Evidence names
-are hints only; this stage never changes company assignments or shared routing.
-"""
 from select_context_review_queue import extract, matches
 
 
@@ -33,10 +27,8 @@ def rerank_boundary(protected, tail_order, review_budget, band, context, outputs
         hints[image_id] = [entry['name'] for entry in entries if matches(parsed['evidence'], entry)]
     invalid = band_ids-set(hints)
     ordered_valid = sorted([i for i in band if i in hints], key=lambda i: not bool(hints[i]))
-    # Only valid decisions in the original review set free a slot for reranking.
     swappable = before.intersection(hints)
     selected = (before - swappable) | set(ordered_valid[:len(swappable)])
-    # Preserve protected and baseline ordering; promoted outsiders follow it.
     review = [i for i in baseline if i in selected] + [i for i in ordered_valid if i in selected and i not in before]
     promoted, displaced = selected - before, before - selected
     return {'review_order': review, 'deferred_order': [i for i in tail_order if i not in selected],

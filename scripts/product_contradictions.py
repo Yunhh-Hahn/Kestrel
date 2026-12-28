@@ -1,4 +1,4 @@
-"""Check package claims against tiled OCR. Only annotate, never change assignments."""
+"""Check OCR package text for conflicting product brands."""
 import argparse
 from collections import defaultdict
 import json
@@ -20,7 +20,6 @@ _PRINTED = re.compile(
 
 
 def _protected_terms(context):
-    # Include components of names, e.g. an acronym on a registered partner's packaging.
     terms = [e['term'] for e in build_lexicon(context)]
     for key in ('organizer_names', 'opt_out_sponsors', 'host_names'):
         terms.extend(context.get(key, []))
@@ -41,7 +40,6 @@ def _targets(row, packet):
 
 
 def should_read(row, packet):
-    """Check ambiguous primaries even if initial OCR missed every letter of the brand."""
     if not _checkable(row) or not _targets(row, packet):
         return False
     return len(row['primary_sponsors']) == 2 or (
@@ -51,14 +49,12 @@ def should_read(row, packet):
 
 
 def text_conflicts(row, protected):
-    """Conservative baseline. Require an explicit brand next to a model or product type."""
     if not _checkable(row):
         return []
     return [mark for mark in _PRINTED.findall(row.get('evidence') or '') if canon_key(mark) not in protected]
 
 
 def _locations(ocr):
-    # Invert Vision's lower-left coordinates and the four overlapping tiles in ocr.swift.
     for rotation in ocr['rotations']:
         if rotation['rotation_clockwise'] != 0:
             continue
@@ -83,7 +79,6 @@ def _repeated(groups):
 
 
 def packages(ocr, protected):
-    """Find stable model codes, plus any repeated unlisted mark in the same crop."""
     codes, marks = defaultdict(list), defaultdict(list)
     width, height = ocr['original_exif_oriented_size']
     for text, region, box in _locations(ocr):
@@ -108,7 +103,6 @@ def packages(ocr, protected):
 
 
 def disputed_owner(row, packet, verified_product=None):
-    """Only isolate a claim that ties one unsupported primary to this package."""
     if not _checkable(row):
         return None
     targets = _targets(row, packet)
@@ -157,7 +151,6 @@ def _read_ocr(binary, rows, output):
             readings[row['id']] = result
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError, UnicodeError, AttributeError) as exc:
         raise OCRUnavailable('OCR failed') from exc
-    # Only the standalone diagnostic persists the full text of the selected originals.
     if output is not None:
         with (output / 'ocr.jsonl').open('x') as log:
             for i, result in readings.items():
@@ -166,7 +159,6 @@ def _read_ocr(binary, rows, output):
 
 
 def review_proposals(checks, rows):
-    """Keep weak same-code links separate. Never let a linked photo support another one."""
     sources = defaultdict(lambda: defaultdict(list))
     for check in checks:
         for item in check['packages']:
@@ -190,7 +182,6 @@ def review_proposals(checks, rows):
             proposal['reason'] = 'mark_and_code'
             proposal['suggested_primaries'] = [s for s in row['primary_sponsors'] if s != owner]
         else:
-            # The same model number can occur on unrelated products. No removal on this basis.
             proposal['reason'] = 'same_code_only'
         proposals.append(proposal)
     return proposals
@@ -213,8 +204,6 @@ def audit(manifest, built, binary, output=None, *, stage1_dir=None):
             items = packages(readings[row['id']], protected)
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as exc:
             raise OCRUnavailable('Invalid OCR readings') from exc
-        # The default app doesn't run the experimental product reordering step.
-        # Verify a competing product only when a repeated code needs disambiguation.
         verified = None
         if stage1_dir is not None and len(items) == 1 and len(_targets(row, packet)) == 2:
             if products is None:
@@ -233,13 +222,10 @@ def audit(manifest, built, binary, output=None, *, stage1_dir=None):
 
 
 def annotate_product_warnings(stage1_dir, built, manifest, binary):
-    """Keep tiers and all export destinations intact, including genuine ties."""
     start = time.monotonic()
     try:
         result = audit(manifest, built, binary, stage1_dir=stage1_dir)
     except OCRUnavailable as exc:
-        # A failed optional OCR pass must not discard a completed attribution run.
-        # Source and reference integrity failures (ValueError) still stop the run.
         return dict(status='unavailable', error=type(exc).__name__, seconds=time.monotonic()-start)
     proposals = {p['id']: p for p in result['review_proposals']}
     for row in manifest['auto_attributed'] + manifest['needs_review']:

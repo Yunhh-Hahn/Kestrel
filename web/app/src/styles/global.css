@@ -246,7 +246,6 @@ dialog::backdrop {
   margin-top: 8px;
 }
 
-/* Workspace navigation */
 .studio-topbar {
   position: fixed;
   inset: 0 0 auto;
@@ -267,7 +266,6 @@ dialog::backdrop {
 .studio-wordmark {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
   line-height: 1;
   font-weight: 600;
   letter-spacing: -0.025em;
@@ -394,7 +392,6 @@ dialog::backdrop {
   .studio-run-picker select:enabled:hover { border-color: var(--border-strong); }
 }
 
-/* Setup */
 .setup-scroll, .run-monitor {
   min-height: 0;
   flex: 1;
@@ -586,7 +583,6 @@ dialog::backdrop {
   text-underline-offset: 3px;
 }
 
-/* The open part of the drop zone still opens the file picker. */
 .reference-browse label:first-child::before {
   content: '';
   position: absolute;
@@ -971,7 +967,6 @@ dialog::backdrop {
   .matrix-images { padding-inline: 0; }
 }
 
-/* Tag chip inputs */
 .tag-input {
   display: flex;
   flex-wrap: wrap;
@@ -1055,7 +1050,6 @@ dialog::backdrop {
 .tag-input-field:focus-visible { outline: none; }
 .matrix-aliases .tag-input { min-height: 34px; padding: 3px 5px; }
 
-/* Reserve room for both modes, including wrapped descriptions in narrow editors. */
 .setup-presets {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1101,7 +1095,6 @@ dialog::backdrop {
 }
 .setup-presets input:checked + .preset-copy .preset-rate { color: var(--text-primary); }
 
-/* Pre-flight rail */
 .setup-rail {
   position: sticky;
   top: 0;
@@ -1258,7 +1251,6 @@ dialog::backdrop {
   }
 }
 
-/* Run monitor */
 .run-workspace {
   display: flex;
   flex-direction: column;
@@ -1445,10 +1437,6 @@ dialog::backdrop {
   .album-picker button { padding-inline: 8px; gap: 6px; }
   .setup-presets { min-height: 352px; }
   .preset-title { flex-direction: column; }
-}
-
-@media (width < 400px) {
-  .studio-wordmark span { display: none; }
 }
 
 @media (width < 360px) {

@@ -1,4 +1,4 @@
-"""Fit/apply fixed reference-background centering from unlabeled retrieval metadata."""
+"""Calibrate background reference similarity scores."""
 import argparse
 import copy
 import hashlib
@@ -74,7 +74,6 @@ def validate(rankings):
                 if ident is None or ident[1]!=brand['name']or ident[2]!=match['kind']or path in found:
                     raise ValueError('Reference match identity or coverage differs.')
                 number(match.get('score'),True);found.add(path)
-        # The centering bank must cover every supplied reference for every image.
         if found!=set(refs):raise ValueError('Every calibration/apply row must cover every reference.')
     return refs
 
@@ -101,14 +100,12 @@ def fit(rankings,source_sha256=None,legacy=None,legacy_sha256=None):
 
 
 def content_sha256(value):
-    """Bind embedded JSON content independently of a source file's whitespace."""
     try:raw=json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
     except (TypeError,ValueError)as exc:raise ValueError('Calibration metadata must be finite JSON.')from exc
     return hashlib.sha256(raw).hexdigest()
 
 
 def validate_calibration(calibration):
-    """Pure validation for v1 calibrations and recursively bound fixed-anchor growth."""
     content_sha256(calibration)
     if (not isinstance(calibration,dict)or calibration.get('schema')not in {SCHEMA,EXTENSION_SCHEMA}
             or calibration.get('labels_used')is not False or calibration.get('clamping')is not False
@@ -192,7 +189,6 @@ def validate_calibration(calibration):
 
 
 def extend(rankings,calibration,source_sha256=None,parent_rankings=None,parent_rankings_sha256=None):
-    """Fit only new references on the same unlabeled cohort; keep all old offsets."""
     previous=validate_calibration(calibration);refs=validate(rankings)
     if {key:rankings[key]for key in SIGNATURE}!=calibration['signature']or rankings.get('runtime')!=calibration.get('runtime'):
         raise ValueError('Extension rankings signature or runtime differs from parent.')

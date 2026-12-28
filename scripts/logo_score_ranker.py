@@ -1,9 +1,3 @@
-"""Optional logo-score ranking. Scores are review evidence, not probabilities.
-
-The caller supplies public-logo cosine columns, canonical owner names and an
-explicit Every-sponsor skip set. This module does not encode images or export
-photos. It keeps all baseline candidates and adds at most three names per photo.
-"""
 import hashlib
 import json
 from pathlib import Path
@@ -15,8 +9,6 @@ ENCODER={'model':'google/siglip2-base-patch16-224',
          'model_revision':'75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2',
          'preprocess':'exif-rgb-siglip2-224-v1'}
 CROP_SETTINGS={'scales':[.5,.25],'overlap':.25}
-# The frozen two-scale coefficients also support pooling the fine tiles alone.
-# Both policies retain the full image and the same overlap.
 SUPPORTED_CROP_SETTINGS=(CROP_SETTINGS, {'scales':[.25],'overlap':.25})
 SCHEMA='sponsor-logo-score-v1'
 
@@ -61,11 +53,6 @@ def _matrix(value, name):
 
 
 def pool_logo_scores(tile_cosines):
-    """Pool float32 per-tile/per-owner public-logo cosines into raw and margin.
-
-    Margin subtracts each tile's best *other* owner before the tile maximum.
-    Subtracting pooled owner maxima is a different, unsupported computation.
-    """
     array=np.asarray(tile_cosines)
     if (array.dtype!=np.float32 or array.ndim!=2 or not array.shape[0]
             or array.shape[1]<2 or not np.isfinite(array).all()
@@ -79,7 +66,6 @@ def pool_logo_scores(tile_cosines):
 
 
 def make_features(raw, margin, bank_raw):
-    """Use float64 bank statistics, matching the frozen score experiment."""
     raw=_matrix(raw,'Raw scores');margin=_matrix(margin,'Local margins');bank=_matrix(bank_raw,'Bank scores')
     if raw.shape!=margin.shape or bank.shape[1]!=raw.shape[1]or len(bank)<2:
         raise ValueError('Logo-score query, margin and bank axes differ.')
@@ -106,7 +92,6 @@ def score(features, model, *, encoder, crop_settings):
 
 
 def additional_candidates(ids, owners, scores, baseline, skip_ids, *, assignment_budget, new_photo_budget):
-    """Apply the tested global pair budget, preserving all baseline evidence."""
     if any(type(v)is not int or v<0 for v in [assignment_budget,new_photo_budget]):
         raise ValueError('Logo-score budgets must be nonnegative integers.')
     if (len(set(ids))!=len(ids)or len(set(owners))!=len(owners)
@@ -137,5 +122,4 @@ def additional_candidates(ids, owners, scores, baseline, skip_ids, *, assignment
 
 
 def content_sha256(value):
-    """Bind model, source, owner order, bank, baseline and policy in callers."""
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()

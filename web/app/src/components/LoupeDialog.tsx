@@ -18,8 +18,6 @@ function usePhotoZoom(photoId: string, unavailable: boolean) {
   const [scale, setScale] = useState(1);
   const view = useRef({ scale: 1, offset: { x: 0, y: 0 } });
 
-  // Bound the visible image, excluding the letterboxing from object-fit: contain.
-  // Translate in screen pixels after scaling so a drag stays under the pointer.
   const apply = useCallback((nextScale: number, offset: Point) => {
     const pane = viewport.current;
     const img = image.current;
@@ -39,7 +37,6 @@ function usePhotoZoom(photoId: string, unavailable: boolean) {
 
   const zoomTo = useCallback((requested: number, pointer?: { clientX: number; clientY: number }) => {
     const pane = viewport.current;
-    // Accept a quick second click while the full-resolution image is still loading.
     if (!pane || !image.current) return;
     const next = clamp(requested, 1, 4);
     const rect = pane.getBoundingClientRect();
@@ -47,7 +44,6 @@ function usePhotoZoom(photoId: string, unavailable: boolean) {
     const y = pointer ? pointer.clientY - rect.top - rect.height / 2 : 0;
     const { offset, scale: previous } = view.current;
     const ratio = next / previous;
-    // Preserve the point under the cursor across wheel and click zooms.
     apply(next, {
       x: x + (offset.x - x) * ratio,
       y: y + (offset.y - y) * ratio,

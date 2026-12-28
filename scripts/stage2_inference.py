@@ -1,4 +1,3 @@
-"""Stage 2 MLX inference and judgment storage. Model dependencies load on demand."""
 import copy
 import gc
 import hashlib
@@ -72,12 +71,10 @@ def _publish_json(path, obj, *, replace):
 
 
 def write_json_excl(path, obj):
-    """Publish a complete result, raising FileExistsError if another writer won."""
     _publish_json(path, obj, replace=False)
 
 
 def write_json_atomic(path, obj):
-    """Publish a complete reusable cache entry, replacing any previous version."""
     _publish_json(path, obj, replace=True)
 
 
@@ -93,7 +90,6 @@ def _validate_text(value, field, rule):
 
 
 def _validate_response(parsed, schema):
-    """Check the flat text and string-array contracts used by the two decoders."""
     if not isinstance(parsed, dict) or parsed.keys() != schema['properties'].keys():
         raise ValueError('Judgment schema keys mismatch')
     for field, rule in schema['properties'].items():
@@ -108,7 +104,6 @@ def _validate_response(parsed, schema):
 
 
 def _validate_lineup(rec):
-    # Historical VGR caches contain two resolved picks, not individual raw answers.
     picks = rec.get('picks')
     if (not isinstance(picks, list) or len(picks) != 2
             or not all(isinstance(p, str) and p.strip() for p in picks)):
@@ -120,22 +115,14 @@ def _validate_lineup(rec):
 
 
 def _finite_number(value):
-    # A JSON integer may be too large to convert to a float.
     return type(value) in (int, float) and abs(value) <= sys.float_info.max
 
 
 def validate_judgment_record(rec, pass_label='2a', *, expected_id=None, expected_cache_key=None):
-    """Return the original record or raise ValueError without echoing untrusted output.
-
-    Pass the expected photo and actual lookup key on cache reads (including legacy
-    keys). Fresh responses use {'parsed': ...}. Use vgr_response for each tile
-    order and vgr_lineup for the resulting pair. Older 4B rows lack pass and margins.
-    """
     if not isinstance(rec, dict):
         raise ValueError('Expected a judgment record')
     if pass_label not in (*_JUDGMENT_PASSES, 'vgr_response', 'vgr_lineup'):
         raise ValueError('Unknown judgment pass')
-    # All ordinary 4B queues share a cache key and response contract.
     if rec.get('pass') is not None and rec['pass'] != pass_label:
         if pass_label not in _PASS_2A or rec['pass'] not in _PASS_2A:
             raise ValueError('Judgment pass mismatch')
@@ -164,11 +151,6 @@ def validate_judgment_record(rec, pass_label='2a', *, expected_id=None, expected
 
 
 def release_model(*objs):
-    """Detach lingering prefix caches, collect cycles and free idle MLX allocations.
-
-    Callers must drop their own model/processor references and cache dictionaries
-    first. A local prefix cache (e.g. the last 9B pc) may be passed here directly.
-    """
     for obj in objs:
         if isinstance(obj, StaticSystemPrefixCache):
             obj.model = obj.processor = obj.compiled_decode = None
@@ -182,7 +164,6 @@ def release_model(*objs):
 
 
 def _maybe_clear_mlx_cache(mx, call_count, every=25, soft_limit_bytes=10 << 30, force=False):
-    """Release MLX Metal allocator buffers periodically or under memory pressure."""
     if force or (every > 0 and call_count > 0 and call_count % every == 0):
         mx.clear_cache()
         return
@@ -193,11 +174,7 @@ def _maybe_clear_mlx_cache(mx, call_count, every=25, soft_limit_bytes=10 << 30, 
         pass
 
 
-# Benchmark only. On 12 interleaved 2024 photos (LoRA BF16, lowpowermode 0),
-# 8-bit vision matched 9/12 routes + primaries at 10.068 vs 9.972 s/photo.
-# Compiled decode matched 12/12 at 9.663 s/photo (+3.20%, below the 5% gate).
 def quantize_vision_tower_8bit(model, mx):
-    """Quantize only compatible dense vision projections, returning the number converted."""
     import mlx.nn as nn
 
     tower = getattr(model, 'vision_tower', None)
@@ -219,11 +196,6 @@ def quantize_vision_tower_8bit(model, mx):
 
 
 def _compile_single_token_decode(lm, mx, vlm_cache, base_cache):
-    """Experimental Qwen3.5 decode. Pass recurrent state and KV buffers through the graph.
-
-    Python mutations only run at trace time. Keep KV capacity fixed within a block,
-    mask unused slots, and pass the actual cursor and M-RoPE positions as arrays.
-    """
     if any(type(c) not in (vlm_cache.KVCache, vlm_cache.ArraysCache) for c in base_cache):
         raise ValueError('Compiled decode requires KVCache and ArraysCache')
     is_kv = [isinstance(c, vlm_cache.KVCache) for c in base_cache]
@@ -272,12 +244,6 @@ def _compile_single_token_decode(lm, mx, vlm_cache, base_cache):
 
 
 class StaticSystemPrefixCache:
-    """Prefill a static system prompt ONCE per album and clone its KV/recurrent state per photo.
-
-    Computes exact full-length M-RoPE position_ids ([sys_pos, user_pos + prefix_len]) so
-    output is mathematically identical to uncached full-prompt prefill while skipping ~630
-    static system tokens on every photo (~1.5-1.6x faster on Qwen3.5-4B and Qwen3.5-9B).
-    """
 
     USER_TURN_MARKER = '<|im_start|>user\n'
 
@@ -299,7 +265,6 @@ class StaticSystemPrefixCache:
 
     @classmethod
     def try_build(cls, model, processor, system_text, enable_thinking=False):
-        """Return a StaticSystemPrefixCache for supported M-RoPE VLMs, or None to fall back."""
         lm = getattr(model, 'language_model', None)
         if lm is None or not hasattr(lm, 'get_rope_index'):
             return None
@@ -401,14 +366,12 @@ class StaticSystemPrefixCache:
         )
 
     def _prefill_jump_forward(self, u_ids, inputs_embeds, full_pos, r_deltas):
-        """Return last-token logits and the matching, exactly-once prefilled cache."""
         lm = self.model.language_model
         kwargs = dict(inputs_embeds=inputs_embeds, position_ids=full_pos, rope_deltas=r_deltas)
         cache = self.clone_cache()
         try:
             out = lm(u_ids, cache=cache, skip_logits=True, return_hidden=True, **kwargs)
         except TypeError as exc:
-            # Only retry models that reject one of the optional prefill keywords.
             if not any(f"unexpected keyword argument '{key}'" in str(exc)
                        for key in ('skip_logits', 'return_hidden')):
                 raise
@@ -423,13 +386,11 @@ class StaticSystemPrefixCache:
                 if hasattr(lm, 'lm_head'):
                     return lm.lm_head(last_h)[:, 0, :], cache
 
-        # Even an unsuccessful call may have advanced KV and recurrent state.
         cache = self.clone_cache()
         out = lm(u_ids, cache=cache, **kwargs)
         return out.logits[:, -1, :], cache
 
     def _generate_jump_forward(self, u_ids, inputs, full_pos, r_deltas, *, max_tokens, llg_lp, probe=None):
-        """Greedy prefix-cached decode using llguidance compute_ff_tokens() multi-token extend."""
         from types import SimpleNamespace
         import llguidance as llg
         import llguidance.numpy
@@ -527,13 +488,6 @@ class StaticSystemPrefixCache:
 
 
 class LogProbMarginProbe:
-    """Zero-overhead read-only logits processor recording continuous route & confidence log-prob margins.
-
-    Inspects the raw unmasked logits at the exact decode step immediately after `"route": "` and
-    `"confidence": "`, computes softmax probabilities and log-odds margins (e.g.,
-    `log P("sponsor") - log P("none")` and `log P("high") - log P("medium")`), and returns `logits`
-    100% unmodified. Zero extra forward passes and zero effect on generated tokens.
-    """
 
     ROUTE_LABELS = ('sponsor', 'none', 'uncertain', 'every_sponsor')
     CONF_LABELS = ('high', 'medium', 'low')
@@ -620,7 +574,6 @@ class LogProbMarginProbe:
 
 
 def lora_adapter_provenance(lora_adapter_path, lora_alpha):
-    """Exact run metadata, kept separate from the legacy rounded cache settings."""
     path = Path(lora_adapter_path).resolve(strict=True)
     companion = path.with_suffix('.json').read_bytes()
     meta = json.loads(companion)
@@ -635,7 +588,6 @@ def lora_adapter_provenance(lora_adapter_path, lora_alpha):
 
 
 def attach_lora_adapter(model, lora_adapter_path, lora_alpha, mx):
-    """Apply WiSE-FT scaling and return the companion fields plus exact provenance."""
     adapter_path = Path(lora_adapter_path).resolve(strict=True)
     provenance = lora_adapter_provenance(adapter_path, lora_alpha)
     meta = provenance['metadata']

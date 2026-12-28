@@ -1,6 +1,5 @@
 import type { PhotoItem } from './types';
 
-// Regrouping can move surviving siblings to a different position in the new queue.
 export function nextLoupePhoto(previous: PhotoItem[], selectedId: string, current: PhotoItem[]) {
   const remaining = new Map(current.map(photo => [photo.id, photo]));
   const index = previous.findIndex(photo => photo.id === selectedId);

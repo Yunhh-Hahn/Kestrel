@@ -9,7 +9,6 @@ export interface TriageActions {
   onToggleInfo: () => void;
 }
 
-// The vendor lightbox shares photo navigation and zoom without review actions.
 export type PhotoActions = Pick<TriageActions, 'onStepPhoto'> & Partial<TriageActions>;
 
 interface Shortcuts extends PhotoActions {
@@ -37,7 +36,6 @@ export function useTriageKeyboard({
       const key = event.key.toLowerCase();
 
       if (key === 'enter' || key === ' ') {
-        // Keep one native activation for controls, even if triage moves focus.
         if (event.repeat) event.preventDefault();
         if (event.repeat || target?.closest('button, a, summary')) return;
         event.preventDefault();
@@ -82,7 +80,7 @@ export function useTriageKeyboard({
           onZoom(key === '0' ? 0 : key === '-' ? -1 : 1);
           break;
         case 'escape':
-          if (!onEscape) return; // Native modal dismissal.
+          if (!onEscape) return;
           onEscape();
           break;
         default: return;

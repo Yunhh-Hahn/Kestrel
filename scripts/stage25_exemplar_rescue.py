@@ -1,11 +1,3 @@
-"""Stage 2.5: rescue photos Stage 1 deferred, using this event's own verified exemplars.
-
-Stage 2 auto_attributed photos (named sponsor or Every sponsor) are verified evidence of how
-THIS event's booths, products and shared merchandise look in real photos. Deferred photos are
-scored by per-bank z-normalized mean-centered crop-to-crop cosine against that exemplar bank
-using the cached SigLIP2 crop embeddings, so this stage needs no image encoding and no model
-download. Uses parallel .npz loading and vectorized batch matmuls for sub-second execution.
-"""
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -39,7 +31,6 @@ def _load_features_parallel(ids, embedding_by_id, max_workers=8):
 
 
 def _select_exemplar_crops(feats, max_exemplar_crops=None):
-    """Keep all crops by default; when capped, sample evenly across all scales (full/half/quarter)."""
     if max_exemplar_crops is None or len(feats) <= max_exemplar_crops:
         return feats
     indices = np.linspace(0, len(feats) - 1, int(max_exemplar_crops), dtype=int)
@@ -62,7 +53,6 @@ def _box_iou_and_cover(box_a, box_b):
 
 
 def _filter_tiles_by_evidence_crop(feats, boxes, evidence_crop, min_iou=0.15, min_cover=0.40, fallback_top_k=4):
-    """Keep local tiles (excluding full-frame index 0) that overlap the anchor's evidence_crop."""
     if evidence_crop is None or not boxes or len(boxes) != len(feats) or len(feats) <= 1:
         return feats
     scored = []
@@ -89,7 +79,6 @@ def build_exemplar_bank(
     boxes_by_id=None,
     evidence_crops_by_id=None,
 ):
-    """Return {bank_name: (n, d) matrix}. Bank names are sponsors plus 'Every sponsor'."""
     bank = {}
     for row in manifest['auto_attributed']:
         rid = row['id']
@@ -117,14 +106,9 @@ def rank_deferred(
     budget=None,
     shared_reserve_fraction=0.35,
 ):
-    """Score deferred photos with vectorized per-bank z-scoring and dedicated Every sponsor reserve.
-
-    Returns a ranked list of dicts: {id, score, raw_cosine, bank, crop_box}.
-    """
     if not bank or not deferred_ids:
         return []
 
-    # Stack all deferred crop vectors into one contiguous matrix for a single BLAS matmul per bank
     parts = []
     offsets = np.empty(len(deferred_ids), dtype=np.int64)
     lengths = np.empty(len(deferred_ids), dtype=np.int64)
@@ -152,7 +136,6 @@ def rank_deferred(
             m = m - mean_f32
             m = m / np.maximum(np.linalg.norm(m, axis=1, keepdims=True), 1e-6)
 
-        # (total_crops, bank_crops) -> max per crop -> max per image via reduceat
         crop_max = (all_crops @ m.T).max(axis=1)
         raw_vals = np.maximum.reduceat(crop_max, offsets).astype(np.float64)
 
@@ -189,7 +172,6 @@ def rank_deferred(
     limit = max(1, int(budget))
     selected = []
     seen = set()
-    # Reserve a dedicated slice for Every sponsor when shared-merch exemplars exist
     if shared_ranked:
         shared_ranked.sort(key=lambda r: (-r['score'], -r['raw_cosine'], r['id']))
         shared_quota = max(1, int(round(limit * shared_reserve_fraction)))
@@ -216,11 +198,6 @@ def select_rescue_candidates(
     shared_reserve_fraction=0.35,
     evidence_crops_by_id=None,
 ):
-    """Pick the top rescue_fraction of the album from Stage 1 deferred photos.
-
-    stage2_manifest may be a path to a Stage 2 output directory, a path to an
-    attribution-manifest.json file, or an in-memory manifest dict.
-    """
     stage1_dir = Path(stage1_dir)
     if isinstance(stage2_manifest, dict):
         manifest = stage2_manifest
@@ -272,11 +249,6 @@ def compute_exemplar_zscores(
     max_bg=None,
     fallback_bg_ids=None,
 ):
-    """Compute 1-hop mean-centered regional exemplar z-scores for target_ids.
-
-    Builds per-sponsor anchor banks strictly from sponsors with >= min_anchors distinct
-    anchor_rows, normalizes against bg_ids, and returns {photo_id: {sponsor: z_score}}.
-    """
     rankings_path = Path(stage1_dir) / 'rankings.json'
     if not rankings_path.exists():
         return {}
@@ -338,7 +310,6 @@ def compute_exemplar_zscores(
     z_by_id = defaultdict(dict)
     for sp, mat in bank.items():
         n_anchors, ranges_by_pid = anchor_ranges[sp]
-        # Use the full bank for background statistics. Only targets use leave-one-out.
         bg_sim = bg_all @ mat.T
         bg_vals = np.maximum.reduceat(bg_sim.max(axis=1), bg_offsets_arr).astype(np.float64)
         del bg_sim
@@ -348,7 +319,6 @@ def compute_exemplar_zscores(
         vals = np.maximum.reduceat(tgt_sim.max(axis=1), tgt_offsets_arr).astype(np.float64)
         for idx_t, pid in enumerate(valid_targets):
             if pid in ranges_by_pid:
-                # Leave-one-photo-out: exclude this photo's own crops from the sponsor bank
                 if n_anchors - 1 < min_anchors:
                     continue
                 s0, s1 = int(tgt_offsets_arr[idx_t]), int(tgt_end_arr[idx_t])
@@ -376,15 +346,6 @@ def compute_exemplar_promotion_ids(
     min_anchors=2,
     max_exemplar_crops=None,
 ):
-    """Compute pure-CPU 1-hop exemplar promotions (needs_review -> auto_attributed).
-
-    Promotes a high-confidence, non-background, single-primary needs_review photo naming sponsor S
-    ONLY when S has >= min_anchors (default 2) original auto_attributed anchors AND this photo's
-    mean-centered crop-to-anchor z-score >= tau_z (default 2.2) with margin >= delta (default 0.8)
-    over every other sponsor's anchors (1-hop only; no 0-anchor cluster voting).
-
-    Returns sorted list of promoted photo IDs.
-    """
     cand_rev = [r for r in review_rows if can_promote_visible(r)]
     if not cand_rev:
         return []

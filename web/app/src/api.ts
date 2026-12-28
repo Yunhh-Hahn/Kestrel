@@ -68,7 +68,6 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
           detail = payload.message;
         }
       } catch {
-        // Keep the safe status message for unstructured server errors.
       }
     }
     throw new ApiError(response.status, detail);

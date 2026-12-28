@@ -1,7 +1,3 @@
-"""Unit tests for product z-score Review routing, evidence-crop exemplar banks,
-also_check suggestions, queue expansion, blocked-rejection safeguarding,
-multi-primary rep_face_match export, and recheck fallback without review_buffer.
-"""
 import hashlib
 import json
 import sys
@@ -132,10 +128,8 @@ class PipelineImprovementsTests(unittest.TestCase):
             self.assertEqual(manifest['needs_review'][1]['folder'], 'Acme')
             self.assertEqual(manifest['needs_review'][-1]['id'], 'p003')
             self.assertEqual(manifest['needs_review'][-1]['folder'], 'Acme')
-            # p005 was blocked (9B verified_none) and must stay rejected.
             self.assertEqual([r['id'] for r in manifest['rejected']], ['p005'])
 
-            # Every sponsor row with a verified product hit now gets an also_check chip too.
             hits['p006'] = [{'sponsor': 'Acme', 'z': 3.5, 'cos': 0.72, 'crop': [0, 0, 10, 10], 'variant': 'Acme bowl'}]
             ac = attach_also_check_suggestions(manifest, hits, {}, cctx)
             self.assertEqual(ac['annotated'], 3)
@@ -200,7 +194,6 @@ class PipelineImprovementsTests(unittest.TestCase):
         np.testing.assert_array_equal(bank_filtered['Acme'], feats[[1, 3]])
         bank_legacy = build_exemplar_bank(manifest, {'a1': feats})
         np.testing.assert_array_equal(bank_legacy['Acme'], feats)
-        # Disjoint, missing or mismatched crop metadata preserves the original bank.
         for evidence, bounds in [([120, 120, 150, 150], boxes), (None, boxes), ([0, 0, 10, 10], boxes[:-1])]:
             bank = build_exemplar_bank(manifest, {'a1': feats}, boxes_by_id={'a1': bounds},
                                        evidence_crops_by_id={'a1': evidence})
@@ -210,7 +203,7 @@ class PipelineImprovementsTests(unittest.TestCase):
 
     def test_select_review_queue_expands_budget_for_logo_dense_albums(self):
         ids = [f'i{k}' for k in range(10)]
-        protected = ids[:6]  # 60% > 35% requested fraction
+        protected = ids[:6]
         tail = ids[6:]
         ranking = {'ids': ids, 'protected': protected, 'graph_order': tail}
         ocr = {

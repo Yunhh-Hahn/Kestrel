@@ -1,4 +1,3 @@
-"""Synthetic contracts only. No model imports, inference, or original images."""
 import copy
 import hashlib
 import io

@@ -1,4 +1,3 @@
-"""Strict cached-feature contracts and frozen text-backup ranking math."""
 import hashlib
 import json
 import math

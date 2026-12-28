@@ -22,7 +22,7 @@ python3.12 -m venv .venv
 swiftc scripts/ocr.swift -o scripts/ocr
 ```
 
-The normal sorter runs locally and needs no GPT or Claude subscription.
+Everything runs locally with no cloud API keys or subscriptions.
 
 ## Supply the event data
 
@@ -44,9 +44,3 @@ On macOS 15 or later, prepare the default Core ML vision model once after cachin
 ```
 
 Keep the package and its adjacent JSON manifest together. The app and album CLI detect them automatically. If the default package is absent the sorter uses MPS.
-
-## Verification scope
-
-The setup audit checked these instructions and official package records.
-It does not prove installation on a clean Mac.
-The tested environment, model revisions and pipeline checks remain in the experiment records.

@@ -77,7 +77,6 @@ function countPhotosByFolder(items: PhotoItem[]) {
   const totals = new Map<string | null, Record<Tier, number>>();
   for (const photo of items) {
     const tier = tierOf(photo);
-    // Count individual photos before filtering or grouping bursts.
     for (const name of [...foldersOf(photo), null]) {
       let summary = totals.get(name);
       if (!summary) {
@@ -105,7 +104,6 @@ function filterPhotos(items: PhotoItem[], tier: Tier, folder: string | null, gro
     else stacks.set(photo.review_stack_id, [photo]);
   }
 
-  // The vendor chooses the visible representative, never the scope of the edit.
   const representatives = new Map<string, PhotoItem>();
   for (const [id, stack] of stacks) {
     const candidates = stack.filter(visible);
@@ -148,7 +146,6 @@ function useReviewPhotos(manifest: ManifestResponse) {
     setError('Could not confirm the save for ' + subject + '. Checking the manifest…');
     try {
       const fresh = await getManifest(manifest.run_id);
-      // A concurrent save on another photo may be newer than this snapshot.
       const affected = new Set(ids);
       const saved = new Map(fresh.items
         .filter(photo => affected.has(photo.id))
@@ -158,7 +155,6 @@ function useReviewPhotos(manifest: ManifestResponse) {
       setError('The save response for ' + subject + ' was lost. The studio reloaded the manifest and now shows the saved decisions.');
       finish(ids);
     } catch {
-      // Keep these rows pending until we can verify them. Retry only the read.
       setUnverified(previous => [...previous, ...ids]);
     }
   }, [manifest.run_id, finish]);
@@ -288,12 +284,10 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
     const vendors = [...roster].sort(byName.compare).map(name => ({
       name, counts: folderCounts.get(name) ?? emptyCounts,
     }));
-    // Shared merchandise is always assignable, even before a run contains any.
     const assignable = new Set([...manifest.sponsors, 'Every sponsor']);
     return { names: [...assignable].sort(byName.compare), vendors };
   }, [manifest, folderCounts]);
 
-  // Pick the starting queue once. Finishing a queue should never start editing a new vendor.
   const [folder, setFolder] = useState<string | null>(() =>
     vendors.find(vendor => vendor.counts.needs_review > 0)?.name ??
     vendors.find(vendor => vendor.counts.ready > 0)?.name ?? null);
@@ -456,7 +450,6 @@ function ContactSheet({ manifest }: { manifest: ManifestResponse }) {
     onToggleLightbox: () => { if (active) openLoupe(active); },
     onStepRow: direction => {
       if (!grid.current) return;
-      // Read the rendered tracks so mobile auto-fill moves by the right number of photos.
       const columns = getComputedStyle(grid.current).gridTemplateColumns.split(' ').length;
       stepTo(tiles[index + direction * columns]);
     },

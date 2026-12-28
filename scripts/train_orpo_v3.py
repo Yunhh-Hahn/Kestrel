@@ -1,23 +1,4 @@
-"""ORPO v3 scaled preference dataset builder, MLX LoRA+projector trainer, and 2024 n=40 evaluator.
-
-Upgrades ORPO v2 (65 pairs, r=8, top-8 language layers only) along three axes identified in audit:
-1. Scaled, balanced, leak-free preference dataset strictly from StormHacks 2025 + 2026
-   (StormHacks 2024 is 100% strictly held out and asserted to have 0% ID overlap).
-2. Higher-rank LoRA (default r=16, alpha=32) covering BOTH top-8 language layers (24..31)
-   AND the vision-to-language PatchMerger projector (`vision_tower.merger.linear_fc1/fc2`).
-3. Built-in stratified held-out StormHacks 2024 n=40 evaluator comparing base vs --enum-escape
-   vs ORPO v3 (alpha=0.5 / 1.0) vs ORPO v3 + --enum-escape.
-
-Usage:
-  # 1) Build scaled leak-free 2025+2026 preference pairs (CPU-only, fast):
-  .venv/bin/python scripts/train_orpo_v3.py --build-dataset
-
-  # 2) Train ORPO v3 on Apple Silicon GPU (run in Terminal.app, LPM off):
-  .venv/bin/python scripts/train_orpo_v3.py --train
-
-  # 3) Evaluate held-out StormHacks 2024 n=40 A/B matrix (run in Terminal.app):
-  .venv/bin/python scripts/train_orpo_v3.py --eval-2024-n40 --adapter Results/distill-orpo-v3/lora-orpo-v3-r16-proj-top8.safetensors
-"""
+"""Train the ORPO v3 LoRA adapter."""
 import argparse
 import gc
 from contextlib import ExitStack, contextmanager
@@ -103,7 +84,6 @@ def require_fresh(*paths):
 
 @contextmanager
 def new_outputs(*paths):
-    """Stage files beside their destinations, then link each finished file exclusively."""
     destinations = require_fresh(*paths)
     with ExitStack() as stack:
         staged = []
@@ -125,7 +105,6 @@ def new_outputs(*paths):
 
 
 def write_json(path, data):
-    """Write a UTF-8 JSON artifact to a fresh staging path."""
     with path.open('x', encoding='utf-8') as stream:
         json.dump(data, stream, indent=2, ensure_ascii=False)
         stream.write('\n')
@@ -152,7 +131,6 @@ def normalize_ascii_quotes(text):
 
 
 def normalize_target_json(obj, resolve):
-    """Canonicalize a Stage 2 JSON prediction/target strictly to JSON_SCHEMA."""
     route = str(obj.get('route') or 'none').strip()
     if route not in ('sponsor', 'every_sponsor', 'uncertain', 'none'):
         route = 'none'
@@ -199,7 +177,6 @@ def normalize_target_json(obj, resolve):
 
 
 def is_generic_fallback_evidence(text):
-    """Return True if evidence text is empty or a generic boilerplate fallback."""
     s = str(text or '').strip()
     if not s:
         return True
@@ -211,7 +188,6 @@ def is_generic_fallback_evidence(text):
 
 
 def load_ground_truth_by_id(labels_path, cctx):
-    """Load 2024/2025/2026 ground truth into unified {id: {route, primary, evidence, uninspected_migrated}} map."""
     resolve = make_resolver(cctx)
     ignored = {'', 'dev', 'shadysalley', 'microsoft'}
     def _canon_ignore(s):
@@ -356,7 +332,6 @@ def _teacher_records(index_path, years):
 
 
 def target_evidence(gt, prediction, resolve):
-    """Borrow text only on exact, fully resolved route and primary-set agreement."""
     evidence = gt.get('evidence') or ''
     if not is_generic_fallback_evidence(evidence) or prediction.get('route') != gt['route']:
         return evidence
@@ -429,7 +404,6 @@ def source_predictions(cfg):
 
 
 def validated_rows(rows, *, sft=False, importing=False, teacher_index=None):
-    """Bind rows to original album membership, current prompts and independent labels."""
     excluded = holdout_ids()
     teachers = _teacher_records(teacher_index or DEFAULT_TEACHER_INDEX, TRAIN_YEARS) if any(
         r.get('category') == 'teacher_correction' for r in rows) else {}
@@ -477,7 +451,6 @@ def read_training_rows(path, **options):
 
 
 def training_prompt(row, enum_escape=False):
-    """Render both chat turns locally with the same production filters and policy."""
     cctx = compact_context(row['compact_context'])
     return dict(system_prompt=build_system_prompt(cctx, addendum=ENUM_ESCAPE_ADDENDUM if enum_escape else None),
                 user_prompt=build_user_prompt(row['ocr_lines'], row.get('evidence_crop') is not None))
@@ -495,7 +468,6 @@ def build_orpo_v3_dataset(
     max_pos_anchors=90,
     seed=42,
 ):
-    """Curate a balanced, strictly leak-free ORPO v3 preference-pair dataset from 2025 + 2026."""
     rng = random.Random(seed)
     out_dir = Path(out_dir)
     pairs_path = out_dir / PAIRS_FILENAME
@@ -564,7 +536,6 @@ def build_orpo_v3_dataset(
                     'rejected': rj,
                 }
 
-            # 1) Teacher corrections (highest-fidelity evidence text)
             if trec and isinstance(trec.get('target'), dict):
                 t_norm = normalize_target_json(trec['target'], resolve)
                 if _route_sponsor_key(t_norm) != _route_sponsor_key(base_norm):
@@ -587,7 +558,6 @@ def build_orpo_v3_dataset(
             gt_key = _route_sponsor_key(gt_target)
             base_key = _route_sponsor_key(base_norm)
 
-            # 2) Ground-truth disagreements (prefer on-policy student mistake > base 4B > ORPO v2)
             wrong_pred = None
             wrong_src = None
             if stud_norm is not None and _route_sponsor_key(stud_norm) != gt_key:
@@ -616,7 +586,6 @@ def build_orpo_v3_dataset(
                     if rec:
                         buckets['wrong_sponsor'].append(rec)
             elif gt_target['route'] in ('sponsor', 'every_sponsor'):
-                # 3) Positive retention anchors: base 4B got it right; contrast against a false-negative rejection
                 synth_neg = {
                     'evidence': 'No listed sponsor branding or multi-sponsor grid is clearly visible in this photo.',
                     'route': 'none',
@@ -639,7 +608,6 @@ def build_orpo_v3_dataset(
         selected.extend(chosen_rows)
     rng.shuffle(selected)
 
-    # Final hard leak check
     train_ids = {r['id'] for r in selected}
     overlap = train_ids & excluded
     if overlap:
@@ -670,7 +638,6 @@ def build_orpo_v3_dataset(
 
 
 def resized_pair_images(decoded, crop, settings=DEFAULT_SETTINGS):
-    """Prepare the same overview and optional detail for local training and both bundles."""
     edge = settings['overview_max_edge']
     if crop is None:
         return [resize_max(decoded, edge)]
@@ -686,7 +653,6 @@ def _load_pair_images(rec, settings=DEFAULT_SETTINGS):
 
 
 def orpo_scalar_grads(lp_w, lp_l, orpo_lambda=0.15):
-    """Exact ORPO loss & scalar derivatives (dL/dlp_w, dL/dlp_l) for memory-halving split-pass backprop."""
     lp_w_c = min(float(lp_w), -1e-6)
     lp_l_c = min(float(lp_l), -1e-6)
     one_minus_pw = -math.expm1(lp_w_c)
@@ -723,7 +689,6 @@ def train_orpo_v3(
     grad_accum=4,
     seed=42,
 ):
-    """Run MLX ORPO v3 training (Hong et al., EMNLP 2024) on Qwen3.5-4B-MLX-4bit."""
     out_path = Path(output_adapter_path).absolute()
     meta_path = out_path.with_suffix('.json')
     require_fresh(out_path, meta_path)
@@ -775,8 +740,6 @@ def train_orpo_v3(
         )
         vision_proj_attached = True
 
-    # Keep frozen layers in eval mode (fast Metal CustomKernel) and only put trainable layers in train mode
-    # (differentiable gated_delta_chunked scan), cutting peak RAM ~4x on 16 GB M2 Air.
     if vision_proj_attached:
         model.train()
     else:
@@ -819,7 +782,6 @@ def train_orpo_v3(
         return None
 
     def _completion_mean_logprob_from_hidden(lm, h_norm, c_arr, p_len):
-        # Project ONLY the ~35-50 completion tokens through lm_head (saves ~1.2 GB peak RAM vs full prompt logits).
         c_len = int(c_arr.shape[1])
         h_comp = h_norm[:, p_len - 1 : p_len + c_len - 1, :]
         if lm.args.tie_word_embeddings:
@@ -921,7 +883,6 @@ def train_orpo_v3(
                 chosen_ids = tok.encode(chosen_txt, add_special_tokens=False) + ([eos_id] if isinstance(eos_id, int) else [])
                 rejected_ids = tok.encode(rejected_txt, add_special_tokens=False) + ([eos_id] if isinstance(eos_id, int) else [])
 
-                # Exact split-pass ORPO backprop: halves peak activation RAM on 16 GB M2 Air.
                 if vision_proj_attached:
                     lp_w, grad_w = lp_and_grad(model, prompt_inputs, chosen_ids)
                     mx.eval(lp_w, grad_w)
@@ -1013,8 +974,6 @@ def train_orpo_v3(
 
 
 def select_2024_n40_subset(seed=42):
-    """Deterministically select 20 diverse 2024 true positives + 20 hardest 2024 Stage 1 negatives."""
-    # Keep the public seed argument for compatibility. Selection follows shortlist order.
     cfg = DEFAULT_SOURCES[2024]
     built = build_stage1_packets(cfg['stage1_dir'], context_path=cfg['context_path'])
     cctx = built['compact_context']
@@ -1024,7 +983,6 @@ def select_2024_n40_subset(seed=42):
     pos_pkts = [p for p in packets if (gt_map.get(p['id']) or {}).get('route') in ('sponsor', 'every_sponsor')]
     neg_pkts = [p for p in packets if (gt_map.get(p['id']) or {}).get('route') == 'none']
 
-    # Spread positives across distinct sponsors first so rare sponsors (e.g. MLH) are always included
     by_sp = {}
     for p in pos_pkts:
         g = gt_map[p['id']]
@@ -1044,13 +1002,11 @@ def select_2024_n40_subset(seed=42):
             selected_pos.append(p)
             seen_pos.add(p['id'])
 
-    # Top-20 highest-ranked Stage 1 negatives are the hardest visual/OCR distractors
     selected_neg = neg_pkts[:20]
     return built, cctx, gt_map, selected_pos + selected_neg
 
 
 def eval_2024_n40(model_path, adapter_path=None, out_json=None, configs=None, *, enum_escape_only=False):
-    """Run clean held-out StormHacks 2024 n=40 evaluation across base, --enum-escape, and ORPO v3."""
     if out_json:
         report_path = Path(out_json)
         raw_path = report_path.with_suffix('.raw.jsonl')

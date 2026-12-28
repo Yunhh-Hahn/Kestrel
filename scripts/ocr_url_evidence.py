@@ -1,4 +1,3 @@
-"""Shared permissive URL matching with short-alias boundary evidence."""
 import re
 import unicodedata
 
@@ -10,13 +9,11 @@ def non_url_segments(text):
 
 
 def url_evidence(text, alias):
-    """Never join URL components. Keep internal coincidences at a weaker tier."""
     result = []
     for match in URL.finditer(text):
         url = unicodedata.normalize('NFKC', match.group()).casefold()
         url = re.sub(r'^https?://', '', url)
         for token in re.findall(r'[^\W_]+', url):
-            # Preserve letter/digit boundaries as well as URL punctuation.
             for part in re.split(r'(?<=\d)(?=[^\d])|(?<=[^\d])(?=\d)', token):
                 start = part.find(alias)
                 while start >= 0:

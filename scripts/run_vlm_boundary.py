@@ -1,4 +1,4 @@
-"""Optional local MiniCPM review-boundary stage, with exact per-photo caches."""
+"""Run a boundary VLM over candidate sponsor photos."""
 import argparse
 import hashlib
 import importlib.metadata
@@ -44,7 +44,6 @@ def select_band(queue, protected):
 
 
 def publish_cache(path, record):
-    # Exclusive atomic publication preserves completed entries on interruption.
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.pending-')
     try:
         with os.fdopen(fd, 'w') as stream:

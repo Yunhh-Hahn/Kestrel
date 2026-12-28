@@ -1,5 +1,3 @@
-"""Local Kestrel studio. Run with .venv/bin/python -m web.server."""
-
 from functools import lru_cache
 import hashlib
 from io import BytesIO
@@ -127,8 +125,6 @@ def _save_references(draft_id, kind, files, read_text):
             logger.exception("Reference upload failed")
             errors.append("Could not save a reference. Check available disk space.")
     if read_text and assets and runs._ocr_available():
-        # Text is an optional hint for exact matches to the organizer's list.
-        # A failed recognition must never discard an otherwise successful upload.
         try:
             _read_logo_text(assets)
         except Exception:
@@ -234,8 +230,6 @@ def _summary(run, meta):
         counts, _, unique = exports._counts(rows, exports._overrides(run))
         has_manifest = True
     except HTTPException:
-        # A partial write can persist after cancellation. Still deliver the
-        # terminal status and leave the direct manifest endpoint diagnostic.
         data, counts, unique, has_manifest = {}, {}, None, False
     event = data.get("event") or meta.get("event")
     event = event.strip() if isinstance(event, str) else ""
@@ -323,7 +317,6 @@ def list_takedown_sessions():
                 _, session = _session(root.name)
                 sessions.append((mtime, takedown.public_session(session)))
             except (HTTPException, OSError, KeyError, TypeError, ValueError):
-                # A broken or interrupted session must not hide the rest of the queue.
                 continue
         return [s for _, s in sorted(sessions, key=lambda entry: (entry[0], entry[1]["session_id"]))]
 
@@ -411,7 +404,6 @@ def _takedown_source(request):
             for path in sorted(album.rglob("*")):
                 if (path.suffix.lower() in presets.SUPPORTED_PHOTO_SUFFIXES and not path.is_relative_to(storage)
                         and not path.is_symlink() and path.is_file()):
-                    # Distinct paths can have identical bytes. Decisions belong to individual files.
                     paths[hashlib.sha256(os.fsencode(path)).hexdigest()] = path
     except (OSError, ValueError, RuntimeError, HTTPException) as exc:
         raise HTTPException(400, "Select a valid album or run with a readable manifest.") from exc
@@ -590,7 +582,6 @@ def clear_takedown_cache():
 
 @lru_cache(maxsize=8)
 def _takedown_allowlist(root, _inode, _mtime_ns):
-    # Read the album-sized session once per revision, not once per grid thumbnail.
     _, session = takedown.read_session(runs.RUNS, root.name)
     photos = {m["photo_id"]: session["_photos"][m["photo_id"]] for m in session["matches"]}
     crops = {f"{pid}.jpg": root / "crops" / f"{pid}.jpg" for pid in photos if runs.ID.fullmatch(pid)}

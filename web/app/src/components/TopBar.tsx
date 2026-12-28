@@ -27,14 +27,7 @@ export function TopBar({
 
   return (
     <header className="studio-topbar">
-      <div className="studio-wordmark">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-          {[0, 60, 120, 180, 240, 300].map((angle) => (
-            <path key={angle} transform={`rotate(${angle} 8 8)`} d="M1.1 5V4L6.5 0.9 8.85 5Z" />
-          ))}
-        </svg>
-        <span>Kestrel</span>
-      </div>
+      <div className="studio-wordmark">Kestrel</div>
       <nav className="studio-tabs" aria-label="Workspace">
         {tabs.map(([id, label]) => (
           <button

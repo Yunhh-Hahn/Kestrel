@@ -55,7 +55,6 @@ export function isUnassigned(row: SponsorRow) {
 }
 
 export function sourceKey(asset: ReferenceAsset) {
-  // Older servers include the original hash only in the stored asset path.
   return asset.source_sha256 ?? asset.file;
 }
 
@@ -80,8 +79,6 @@ export function rowsFromAssets(assets: ReferenceAsset[]) {
   return assets.map(asset => ({ ...newSponsor(), assets: [asset], pendingLogoMatch: true }));
 }
 
-// Only run on import, never while someone types or moves images between rows.
-// This works in either order, whether the logo or the vendor list arrived first.
 export function matchLogos(rows: SponsorRow[], start = 0) {
   const named = rows.filter(row => row.name.trim());
   if (!named.length) return rows;
@@ -125,7 +122,6 @@ export function mergeRows(existing: SponsorRow[], additions: SponsorRow[]) {
       ...current,
       aliases: appendValues(current.aliases, addition.aliases),
       products: appendValues(current.products, addition.products),
-      // Match the sorter's existing rule that any opt-out wins.
       wantFolder: current.wantFolder && addition.wantFolder,
       assets: mergeAssets(current.assets, addition.assets),
     };
@@ -177,7 +173,6 @@ export function removeReference(rows: SponsorRow[], from: ReferencePosition) {
   return rows.map(row => row === source ? { ...row, assets } : row);
 }
 
-// Move an asset to another vendor row or change its reference type without intra-row reordering.
 export function moveReference(rows: SponsorRow[], from: ReferencePosition, to: ReferenceTarget) {
   const source = rows.find(row => row.id === from.rowId);
   const target = rows.find(row => row.id === to.rowId);

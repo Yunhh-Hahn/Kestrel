@@ -2,9 +2,6 @@ import Foundation
 import Vision
 import ImageIO
 
-// Read text locally using Apple Vision. Supports both legacy directory mode
-// (`ocr DIRECTORY [options]`) and persistent JSON-lines daemon mode
-// (`ocr --daemon [options]`) with native CGImageSource thumbnail decode.
 let rawArgs = Array(CommandLine.arguments.dropFirst())
 if rawArgs.first == "--help" || rawArgs.first == "-h" {
     print("""
@@ -122,9 +119,6 @@ func recognize(image: CGImage, orientation: CGImagePropertyOrientation, request:
 }
 
 func needsRotations(_ rows: [[String: Any]], width: Int, height: Int) -> Bool {
-    // Require two confident lines with at least three letters or digits each.
-    // A tall text box suggests sideways lettering even among good horizontal lines.
-    // Vision normalizes each axis separately, so compare dimensions in pixels.
     var usable = 0
     for row in rows {
         if let box = row["box_in_region"] as? [CGFloat],
@@ -165,7 +159,6 @@ func recognizeFile(_ url: URL, maxEdge: Int, start: Date) throws -> [String: Any
     let origW = swapsAxes ? rawH : rawW
     let origH = swapsAxes ? rawW : rawH
 
-    // Decode & downscale directly with EXIF transform applied (never upscales)
     let longEdge = max(origW, origH)
     let thumbOpts: [CFString: Any] = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -247,7 +240,6 @@ if daemonMode {
     exit(0)
 }
 
-// Legacy directory mode
 let files = FileManager.default.enumerator(at: directory!, includingPropertiesForKeys: nil)!
 let extensions = Set(["jpg", "jpeg", "png", "heic", "webp"])
 for case let url as URL in files {

@@ -1,4 +1,3 @@
-"""Canonical sponsor eligibility, evidence guardrails and export destinations."""
 from collections import Counter, defaultdict
 import re
 
@@ -15,7 +14,6 @@ INCIDENTAL_CUES = (
     'distant', 'blurry', 'faint', 'tiny', 'sticker', 'stickers',
 )
 
-# Plural people, trophies, and host apparel alone say nothing about sponsor count.
 _MULTI_SPONSOR_RE = re.compile(
     r'\b(?:multi[ -]?(?:sponsor|brand|logo)s?'
     r'|(?:sponsor|partner|brand|company|logo)s?[ -]+(?:wall|grid|list|lineup|collage|logos)'
@@ -26,8 +24,6 @@ _MULTI_SPONSOR_RE = re.compile(
     r'(?:(?:small|different|sponsor|company|brand)[ -]+)*(?:sponsors|logos|brands|companies)'
     r')\b', re.IGNORECASE,
 )
-# Require both multi-sponsor evidence and an explicit layout. A partial tier slide
-# with two named sponsors can still have two primaries.
 _GRID_LAYOUT_RE = re.compile(
     r'\b(?:grid|collage|(?:sponsor|partner|brand|company|logo)s?[ -]+wall|wall[ -]+of|all (?:the )?sponsors)\b',
     re.IGNORECASE,
@@ -56,12 +52,10 @@ _FAST_TRACK_VETO_RE = _compile_cue_re(INCIDENTAL_CUES + (
 _SHARED_GARMENT_RE = _compile_cue_re(SHARED_GARMENT_CUES)
 _PRIMARY_SUBJECT_RE = _compile_cue_re(_PRIMARY_SUBJECT_CUES)
 _INDIVIDUAL_SCENE_RE = _compile_cue_re(INDIVIDUAL_SCENE_CUES)
-# Meta fusion also checks substrings, including plural forms of each cue.
 _BACKGROUND_RE = re.compile('|'.join(map(re.escape, INCIDENTAL_CUES)), re.IGNORECASE)
 
 
 def has_guard_flags(row, *extra):
-    """Check the common attribution guards plus any exclusions specific to this pass."""
     return any(row.get(key) for key in GUARD_FLAGS + extra)
 
 
@@ -71,7 +65,6 @@ def has_incidental_cue(evidence):
 
 
 def can_promote_visible(row):
-    """An exemplar or face may corroborate a single high-confidence visible sponsor."""
     return (row.get('route') == 'sponsor' and len(row.get('primary_sponsors') or []) == 1
             and row.get('confidence') == 'high'
             and not any(row.get(k) for k in ('override_used', 'vgr_used', 'burst_only', 'collision'))
@@ -87,7 +80,6 @@ def _evidence_text(text):
 
 
 def _has_multi_sponsor_evidence(text, cctx):
-    """Match distinct complete names, taking the longest span when names overlap."""
     if _MULTI_SPONSOR_RE.search(text):
         return True
     hosts = _host_keys(cctx)
@@ -119,10 +111,6 @@ _SPECULATIVE_SPLIT_RE = re.compile(r'\b(?:likely|possibly|probably|appears\s+to\
 
 
 def _shared_prefix_guard_info(cctx):
-    """Identify tokens shared by >=2 sponsors or host_names, and each sponsor's distinctive tokens.
-
-    100% event-agnostic: derived purely from user-supplied context.json.
-    """
     sponsors = _roster_names(cctx)
     tok_counts = Counter()
     sp_tokens = {}
@@ -139,7 +127,6 @@ def _shared_prefix_guard_info(cctx):
 
     shared_toks = {t for t, c in tok_counts.items() if c >= 2} | host_toks
 
-    # Map aliases/products/projects/partners back to each sponsor as valid distinctive cues
     extra_by_sp = defaultdict(set)
     for mapping_key in _MAPPING_KINDS:
         for alias, target in (cctx.get(mapping_key) or {}).items():
@@ -174,14 +161,12 @@ def product_target_keys(context, canon_key_fn=canon_key):
 
 
 def needs_verification(row):
-    """Only uncorroborated named Review decisions can enter the 9B verifier."""
     return (row.get('route') == 'sponsor' and bool(row.get('primary_sponsors'))
             and row.get('family_count', 0) == 0
             and not row.get('vgr_used') and not row.get('override_used'))
 
 
 def verifier_evidence(packet, owner_key, canon_key_fn=canon_key):
-    """Use the same OCR and visual evidence to select checks and protect against false rejections."""
     has_ocr = any(canon_key_fn(h['owner']) == owner_key for h in packet.get('ocr_hits', []))
     vis_z = next((float(v.get('z_score', 0.0)) for v in packet.get('visual_top5', [])
                   if canon_key_fn(v['owner']) == owner_key), -9.0)
@@ -189,7 +174,6 @@ def verifier_evidence(packet, owner_key, canon_key_fn=canon_key):
 
 
 def _roster_names(ctx):
-    """Accept both original context entries and compact strings, in prompt order."""
     sponsors = []
     seen = set()
     for group in (ctx.get('sponsors') or [], ctx.get('partners') or []):
@@ -209,7 +193,6 @@ def _organizers(ctx):
 
 
 def compact_context(ctx):
-    """Extract only clean user-supplied event context fields (strip provenance/hashes/URLs)."""
     facts = []
     for f in ctx.get('event_facts', []):
         if isinstance(f, str):
@@ -247,7 +230,6 @@ def _host_keys(context):
 
 
 def _sponsor_roster(context):
-    """Build eligible destinations and block aliases in both directions."""
     blocked = _host_keys(context) | {'', 'everysponsor', 'companyunresolved'}
     blocked.update(canon_key(n) for n in context.get('opt_out_sponsors') or [])
     aliases = {canon_key(a): canon_key(n) for a, n in (context.get('name_equivalents') or {}).items()}
@@ -262,19 +244,16 @@ def _sponsor_roster(context):
 
 
 def allowed_sponsors(context) -> frozenset[str]:
-    """Canonical keys eligible for individual attribution."""
     roster, _ = _sponsor_roster(context)
     return frozenset(roster)
 
 
 def allowed_sponsor_names(context) -> frozenset[str]:
-    """Eligible destinations in their original spelling."""
     roster, _ = _sponsor_roster(context)
     return frozenset(roster.values())
 
 
 def make_resolver(cctx):
-    """Compile name, alias and product lookups against the eligible roster."""
     lookup, blocked = _sponsor_roster(cctx)
     for field in _MAPPING_KINDS:
         for alias, target in (cctx.get(field) or {}).items():
@@ -290,12 +269,10 @@ def make_resolver(cctx):
 
 
 def resolved_names(names, resolve):
-    """Resolve sponsor names once, dropping duplicates in first-seen order."""
     return list(dict.fromkeys(sp for name in names if (sp := resolve(name))))
 
 
 def _mapped_sponsors(evidence, mappings, resolve, min_length):
-    """Find complete project or partner names, preserving the context's owner order."""
     matches = []
     for name, owner in mappings.items():
         term = str(name).strip()
@@ -305,7 +282,6 @@ def _mapped_sponsors(evidence, mappings, resolve, min_length):
 
 
 def build_lexicon(cctx):
-    """Build normalized exact-match lexicon from user-supplied event context."""
     resolve = make_resolver(cctx)
     entries = []
     seen = set()
@@ -338,12 +314,10 @@ def _eligible_owner(owner, cctx):
 
 
 def apply_guardrails(parsed, packet, cctx):
-    """Apply deterministic post-VLM canonicalization, off-list rejection, host guard, safety floor, and tiering."""
     conf = 'low'
     host_guard = off_list_rejected = False
 
     def decision(tier, route, folder=None, *, primary=(), secondary=(), corroborated=False, **details):
-        # Read the final confidence and guard outcomes at the point of decision.
         return {
             'tier': tier,
             'route': route,
@@ -379,13 +353,10 @@ def apply_guardrails(parsed, packet, cctx):
     primary = resolved_names(raw_primary, resolve)
     secondary = [sp for sp in resolved_names(raw_secondary, resolve) if sp not in primary]
     rejected = {canon_key(name) for name in raw_primary + raw_secondary if not resolve(name)}
-    # A rejected secondary must not disqualify a valid primary as a Ready anchor.
     if not primary:
         host_guard = bool(rejected & _host_keys(cctx))
         off_list_rejected = bool(rejected)
 
-    # A full grid is a shared subject even when displayed on a slide or screen,
-    # unless a speaker/podium/workshop subject with one named sponsor takes precedence.
     has_speaker_subject = bool(re.search(r'\b(?:podium|speaker|presenter|workshop)\b', shared_text))
     if (route == 'sponsor' and has_multi and _GRID_LAYOUT_RE.search(shared_text)
             and not _PRIMARY_SUBJECT_RE.search(shared_text)
@@ -402,7 +373,6 @@ def apply_guardrails(parsed, packet, cctx):
     if route == 'sponsor' and not primary and not secondary and rejected:
         route = 'none'
 
-    # A shared prefix needs a distinctive cue in factual evidence or OCR.
     if route == 'sponsor' and primary:
         dist_info = _shared_prefix_guard_info(cctx)
         if dist_info:
@@ -425,7 +395,6 @@ def apply_guardrails(parsed, packet, cctx):
             if not primary and not secondary:
                 route = 'none'
 
-    # A shared reference corroborates host merchandise only with a visible brand.
     if (route == 'sponsor' and primary and _SHARED_GARMENT_RE.search(shared_text)
             and not _INDIVIDUAL_SCENE_RE.search(shared_text)):
         if has_multi:
@@ -445,7 +414,6 @@ def apply_guardrails(parsed, packet, cctx):
         route = 'uncertain'
         conf = 'low'
 
-    # Recover exact project names quoted in the visible evidence.
     if route in ('none', 'uncertain') and ev_low and cctx.get('project_mappings'):
         matched_proj_sponsors = _mapped_sponsors(ev_low, cctx['project_mappings'], resolve, min_length=5)
         if matched_proj_sponsors:
@@ -454,7 +422,6 @@ def apply_guardrails(parsed, packet, cctx):
             if conf == 'low':
                 conf = 'medium'
 
-    # Resolve a distinct partner display without inferring ownership from a sponsor grid.
     if (
         route in ('every_sponsor', 'none', 'uncertain')
         and ev_low
@@ -472,7 +439,6 @@ def apply_guardrails(parsed, packet, cctx):
                 route = 'sponsor'
                 primary = matched_partner_sponsors
 
-    # Keep exact Stage 1 OCR and strong product matches in Review.
     sf = packet.get('safety_floor', {})
     if route == 'none':
         sf_sp = resolved_names(sf.get('sponsors', []), resolve) if sf.get('eligible') else []
@@ -486,9 +452,6 @@ def apply_guardrails(parsed, packet, cctx):
         return decision(tier, route, 'Every sponsor', secondary=secondary, corroborated=corroborated)
 
     if route == 'sponsor' and primary:
-        # Uncertainty-aware consensus gating for high-trust auto_attributed tier:
-        # Gate on objective multi-signal family count F(top1), visual/product agreement,
-        # absence of multi-brand collision (X), background wording, or burst-only link (L).
         top_owner = primary[0]
         fam_counts = packet.get('family_counts')
         if fam_counts is not None:
@@ -530,11 +493,9 @@ def safe_folder_name(name):
 
 
 def sponsor_folders(row):
-    """Distinct destinations for one photo. Shared merchandise has a single destination."""
     primary = row.get('primary_sponsors') or []
     if (not primary and row.get('route') not in ('uncertain', 'every_sponsor', 'sponsor_incidental')
             and any(canon_key(row.get('folder')) == canon_key(sp) for sp in row.get('secondary_sponsors') or [])):
-        # Older manifests copied the first incidental mark into folder.
         return ['Company unresolved']
     if row.get('route') in ('sponsor', 'rep_face_match') and len(primary) > 1:
         return list(dict.fromkeys(primary))
@@ -542,5 +503,4 @@ def sponsor_folders(row):
 
 
 def folder_counts(rows):
-    """Count memberships. A photo in two folders still counts once in its tier."""
     return dict(Counter(name for row in rows for name in sponsor_folders(row)))

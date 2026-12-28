@@ -1,4 +1,4 @@
-"""Propose possible sponsor candidates from retrieval and OCR. No language model or photo export."""
+"""Sort event photos against sponsor reference images."""
 import argparse
 import copy
 import fcntl
@@ -35,7 +35,6 @@ def canonicalizer(context):
 
 
 def assemble(rows,rankings,ocr,context,top_k=3,threshold=.70):
-    """Keep all selected brands possible; shared merchandise remains unknown."""
     if type(top_k)is not int or top_k<1 or type(threshold)not in(int,float)or not math.isfinite(threshold):
         raise ValueError('Use positive top_k and a finite similarity threshold.')
     disabled=context.get('disabled_reference_sha256',[])
@@ -161,7 +160,6 @@ def check_evidence_rows(evidence,rows,sha_field):
 
 
 def load_preserved_candidates(path,rows):
-    """Read decisions from the exact original cohort, independent of its order."""
     path=Path(path).resolve();raw=path.read_bytes();prior=json.loads(raw)
     images=prior.get('images')if isinstance(prior,dict)else None
     if not isinstance(images,list):raise ValueError('Preserved candidate manifest needs images.')
@@ -205,7 +203,6 @@ def load_preserved_candidates(path,rows):
 
 
 def preserve_candidate_report(report,prior,source,context):
-    """Union prior positive proposals without promoting them to verified labels."""
     canonical=canonicalizer(context)
     for row in report['images']:
         saved=prior[row['id']];parsed=saved['final']
@@ -277,7 +274,6 @@ def run(inputs,gallery,context,output,rankings=None,ocr_candidates=None,ocr_read
             raise ValueError('Calibration model, preprocessing or crop settings differ.')
     if rankings:
         declared=json.loads(Path(rankings).read_text()).get('crop_settings')
-        # Historical full rankings may omit settings; coarse requires explicit evidence.
         if declared!=crop_settings and not(declared is None and crop_policy=='full'):
             raise ValueError('Cached rankings crop settings differ from selected crop policy.')
     started=time.perf_counter();output=Path(output).resolve()
@@ -493,7 +489,6 @@ def run(inputs,gallery,context,output,rankings=None,ocr_candidates=None,ocr_read
                 'adjusted_rankings_sha256':digest(output/'adjusted-rankings.json')if background_calibration else None,
                 'retrieval_mode':'cached'if rankings else'fresh','ocr_mode':'disabled'if skip_ocr else'cached'if ocr_candidates or ocr_readings else'fresh'},
                 excluded_reference_sources=excluded,timing=dict(stages,wall_seconds=time.perf_counter()-started))
-            # Paths in provenance are metadata only; no image materialization occurs.
             report['provenance']['cache_sources']={key:str(value)if value else None for key,value in evidence_paths.items()}
             if preservation:report['provenance']['preserve_candidates']=preservation
             if text_owner_provenance:report['provenance']['text_owner']=text_owner_provenance

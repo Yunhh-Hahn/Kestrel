@@ -1,4 +1,3 @@
-"""CPU-only calibration contracts over synthetic unlabeled rankings."""
 import copy
 import json
 from pathlib import Path

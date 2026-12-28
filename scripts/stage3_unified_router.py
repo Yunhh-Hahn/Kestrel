@@ -1,29 +1,3 @@
-"""Unified Stage 3 fusion & routing layer for Surge sponsor attribution.
-
-Consolidates all post-VLM decision logic into ONE single-pass router with ONE
-set of guardrails (eliminating sequential manifest-mutation bugs):
-  1) Best VLM judgment per photo (Pass 2C recall escalation > Pass 2A 4B; Pass 2B Lineup
-     VGR applied only when not escalated, not opted-out, and never letting Every sponsor
-     override a photo with named-sponsor OCR or visual z >= 1.5 evidence).
-  2) Optional 9B independent cascade verifier on uncorroborated (f==0) needs_review rows
-     (FrugalGPT / SCoOP): prunes 4B hallucinations when 9B outputs none, re-routes when 9B
-     confidently identifies a different sponsor, and auto-promotes non-product-hallucination
-     4B+9B consensus into auto_attributed.
-  3) 1-hop exemplar promotion (needs_review -> auto_attributed) strictly against >= 2
-     original verified auto_attributed anchors (tau_z >= 2.2, delta >= 0.8; no burst-only,
-     no collision, no 0-anchor cluster voting).
-  4) Independent scoped rep-face fusion (when enabled, min_anchor_appearances=3):
-     - Builds verified rep face centroids from original auto_attributed anchors only,
-       auto-excluding cross-sponsor organizers across auto_attributed + needs_review,
-       and never learning from Every sponsor.
-     - On needs_review rows with visible branding AND matching rep face (non-background,
-       non-collision, non-burst-only): auto-promotes to auto_attributed (two independent
-       modalities agreeing; face-only NEVER auto-attributes, respecting AGENTS.md).
-     - On rejected/deferred rows with zero visible sponsor evidence: routes verified rep
-       face matches strictly into needs_review/<S>/.
-  5) Same-camera burst & near-duplicate stack collapsing inside needs_review
-     (review_stack_id + review_stack_representative) to cut redundant human clicks.
-"""
 from collections import Counter
 from pathlib import Path
 import time
@@ -46,7 +20,6 @@ PRODUCT_MAX_PER_REF = 25
 
 
 def finalize_manifest(manifest, stage1_dir):
-    """Derive export counts and review stacks once, after all routing and warning passes."""
     manifest['folder_counts'] = {
         tier: folder_counts(manifest[tier]) for tier in ('auto_attributed', 'needs_review')
     }
@@ -64,7 +37,6 @@ def _group_tight_review_bursts(
     burst_sim=0.93,
     near_dup_sim=0.96,
 ):
-    """Complete-linkage grouping for near-identical review bursts (no transitive chaining)."""
     def matches(left, right):
         if destinations[left] != destinations[right]:
             return False
@@ -102,11 +74,6 @@ def _group_tight_review_bursts(
 
 
 def _assign_review_burst_stacks(review_rows, stage1_dir):
-    """Group same-folder tight burst / near-duplicate photos inside needs_review.
-
-    Assigns `review_stack_id` and `review_stack_representative` to each row in-place.
-    Returns count of unique review stacks.
-    """
     if not review_rows:
         return 0
 
@@ -184,7 +151,6 @@ def _burst_eligible(built, manifest, raw, blocked):
 
 
 def _burst_proposals(built, anchors, targets):
-    # Require both a global lead over rival sponsors and local support from the same camera.
     ids = sorted(anchors)
     if not targets or len(set(anchors.values())) < 2:
         return
@@ -216,14 +182,12 @@ def _burst_proposals(built, anchors, targets):
 
 
 def recover_bursts(built, manifest, raw, blocked):
-    """Single-hop same-camera burst suggestions (built into Stage 3, Review-only)."""
     start = time.monotonic()
     anchors, targets = _burst_eligible(built, manifest, raw, blocked)
     proposals = list(_burst_proposals(built, anchors, targets))
     used, added = set(), set()
     named = 0
     review = manifest['needs_review']
-    # Limit each source photo to one suggestion. Never learn from newly suggested photos.
     for hit in sorted(proposals, key=lambda h: (-h['similarity'], h['id'])):
         i, owner = hit['id'], hit['owner']
         row = targets[i][0]
@@ -257,11 +221,6 @@ def score_verified_product_z(
     secondary_z_threshold=PRODUCT_SECONDARY_Z_THRESHOLD,
     max_per_ref=PRODUCT_MAX_PER_REF,
 ):
-    """Compute plain per-reference album z-scores against verified product references.
-
-    Returns (hits_by_id, meta) where hits_by_id maps photo_id to a list of dicts:
-    {'sponsor', 'z', 'cos', 'crop', 'variant'}. Never mutates Stage 1 rankings or Stage 3 fusion.
-    """
     from deferred_recheck import verified_products
 
     start = time.monotonic()
@@ -279,7 +238,7 @@ def score_verified_product_z(
     rankings = read_json(rk_path)
     boxes_by_id = {r['id']: r.get('boxes', []) for r in rankings.get('images', [])}
     ids = list(embeddings)
-    gallery = np.stack(refs).astype(np.float32, copy=False).T  # (d, R)
+    gallery = np.stack(refs).astype(np.float32, copy=False).T
 
     n_photos = len(ids)
     n_refs = len(refs)
@@ -303,7 +262,6 @@ def score_verified_product_z(
         variant = variants[j]
         z_col = z_mat[:, j]
         s_col = scores[:, j]
-        # Strong tail capped at `cap` per ref; secondary hints (below z_threshold) also capped at `cap`.
         eligible = np.where((z_col >= min_z_keep) & (s_col >= cos_floor))[0]
         ranked_idx = sorted(eligible.tolist(), key=lambda i: (-float(z_col[i]), -float(s_col[i]), ids[i]))
         kept = Counter()
@@ -326,7 +284,6 @@ def score_verified_product_z(
                 'variant': variant,
             })
 
-    # Dedupe per photo+sponsor keeping highest (z, cos)
     deduped = {}
     for pid, rows in hits_by_id.items():
         best_by_sp = {}
@@ -360,11 +317,6 @@ def recover_product_z_review(
     cos_floor=PRODUCT_COS_FLOOR,
     max_per_ref=PRODUCT_MAX_PER_REF,
 ):
-    """Promote strong verified-product z-score hits strictly into Needs Review.
-
-    Never touches any auto_attributed (Ready) row, any already-named needs_review row,
-    or any row in `blocked` (verifier/VGR/failed-recheck rejections).
-    """
     blocked_ids = set(blocked or ())
     if hits_by_id is None:
         hits_by_id, meta = score_verified_product_z(
@@ -434,10 +386,6 @@ def attach_also_check_suggestions(
     secondary_z_threshold=PRODUCT_SECONDARY_Z_THRESHOLD,
     cos_floor=PRODUCT_COS_FLOOR,
 ):
-    """Attach non-destructive `also_check` suggestions on named Ready/Review photos.
-
-    Never modifies `tier`, `folder`, `primary_sponsors`, or `secondary_sponsors`.
-    """
     if not product_z_hits_by_id:
         return {'annotated': 0, 'suggestions': 0}
     canon_key_fn = canon_key_fn or canon_key
@@ -455,7 +403,6 @@ def attach_also_check_suggestions(
                 continue
             existing = {canon_key_fn(s) for s in (row.get('primary_sponsors') or []) if s}
             existing.add(canon_key_fn(folder))
-            # Fused runners-up are not necessarily secondary mentions by the model.
             secondaries = row.get('model_secondaries')
             if secondaries is None:
                 parsed = raw_by_id.get(row['id'], {}).get('parsed')
@@ -484,7 +431,6 @@ def attach_also_check_suggestions(
 
 
 def face_photos(packets, deferred_list):
-    """Include deferred photos in face matching but respect limited-run exclusions."""
     return {p['id']: p for p in packets + deferred_list if p.get('route') != 'stage2_skipped'}
 
 
@@ -510,7 +456,6 @@ def lineup_pick(record, packet, resolve):
 
 
 def shared_route(decision, packet, named_only):
-    """Shared merchandise is terminal, including when named-only suppresses it."""
     if named_only:
         return dict(decision, tier='rejected', route='none', folder=None, named_only_excluded=True,
                     primary_sponsors=[], secondary_sponsors=[], corroborated=False)
@@ -524,7 +469,6 @@ def routing_provenance(packet, *decisions):
     flags = {k: any(d.get(k) for d in guarded)
              for k in (*GUARD_FLAGS, 'burst_only')}
     flags['burst_only'] |= bool(packet.get('burst_only'))
-    # The guard caps deliberate co-primaries too. Only rival evidence is a conflict.
     flags['collision'] = any(
         d.get('collision') and (len(d['primary_sponsors']) <= 1 or any(
             sp not in d['primary_sponsors'] and int(n) >= 2
@@ -567,13 +511,6 @@ def route_and_fuse_album(
     apply_guardrails_fn=None,
     canon_key_fn=None,
 ):
-    """Single-pass Stage 3 fusion & routing over all Stage 1 + Stage 2 independent signals.
-
-    When fusion_mode == 'meta' (default), uses the single Level-2 L2-regularized
-    late-fusion meta-classifier + Conformal Risk Control thresholds (stage3_meta_fusion.py).
-    When fusion_mode == 'rules', runs the deterministic rule-based fallback.
-    Returns (manifest_dict, stage3_report_dict). Call finalize_manifest after recovery.
-    """
     if fusion_mode == 'meta':
         from stage3_meta_fusion import route_album_with_meta_fusion
         return route_album_with_meta_fusion(
@@ -690,14 +627,12 @@ def route_and_fuse_album(
             'escalated': False,
         })
 
-    # Snapshot original verified auto_attributed anchors BEFORE downstream promotions
     orig_auto_sponsor_rows = [
         r for r in auto_rows
         if r.get('route') == 'sponsor' and r.get('primary_sponsors')
         and not has_guard_flags(r)
     ]
 
-    # Signal 1b: Independent 9B Cascade Verifier on uncorroborated (f==0) needs_review slice
     verify_stats = verifier_stats()
     if verify_by_id and review_rows:
         next_rev = []
@@ -746,7 +681,6 @@ def route_and_fuse_album(
                         v_sp = v_prim[0]
                         is_bg = has_incidental_cue(v_ev) or has_incidental_cue(r.get('evidence'))
                         if canon_key_fn(v_sp) == orig_sp_k:
-                            # Check product-mapping hallucination guard before auto-promoting 4B+9B consensus
                             is_prod_target = orig_sp_k in prod_targets
                             vis_z = next(
                                 (float(v.get('z_score', 0.0)) for v in pkt.get('visual_top5', []) if v['owner'] == orig_sp),
@@ -794,7 +728,6 @@ def route_and_fuse_album(
             next_rev.append(r)
         review_rows = next_rev
 
-    # Signal 2: 1-hop exemplar promotion (strictly against >= min_anchors original anchors)
     exemplar_promoted_ids = []
     if enable_exemplar_promotion and stage1_dir is not None and review_rows and orig_auto_sponsor_rows:
         from stage25_exemplar_rescue import compute_exemplar_promotion_ids
@@ -817,7 +750,6 @@ def route_and_fuse_album(
                     next_rev.append(r)
             review_rows = next_rev
 
-    # Signal 3: Independent scoped rep-face fusion (never feeds VLM prompt; face-only never auto-attributes)
     rep_face_report = None
     if enable_rep_face_fusion:
         from rep_face_rescue import representative_matches

@@ -115,7 +115,6 @@
 .td-quiet-button { font-size: var(--text-sm); padding-inline: 8px; }
 .td-mode [role="alert"] { overflow-wrap: anywhere; font-size: var(--text-sm); }
 
-/* People, reference photos and scan controls */
 .td-rail, .td-results {
   display: flex;
   flex-direction: column;
@@ -298,7 +297,6 @@
 .td-progress { display: grid; gap: 6px; font-size: var(--text-sm); }
 .td-progress progress { width: 100%; height: 7px; accent-color: var(--primary-fill); }
 
-/* Contact sheet */
 .td-toolbar {
   position: sticky;
   top: 0;
@@ -491,7 +489,6 @@
 .td-quick button { width: 28px; height: 28px; padding: 0; border-radius: var(--radius-pill); }
 .td-tile:focus-within .td-quick { opacity: 1; pointer-events: auto; }
 
-/* Native dialogs */
 dialog.td-dialog:modal, dialog.td-dialog::backdrop { overscroll-behavior: contain; }
 dialog.td-dialog:modal { margin: auto; padding: 0; }
 dialog.td-dialog::backdrop { background: var(--scrim); }

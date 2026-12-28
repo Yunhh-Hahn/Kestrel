@@ -248,7 +248,6 @@ export function VendorTable({
                       autoComplete="off" aria-label={'Vendor name for ' + name}
                       onFocus={() => { naming.current = !row.name.trim(); }}
                       onKeyDown={event => {
-                        // Only shortcut Tab during initial naming. Ordinary editing keeps the normal tab order.
                         if (event.nativeEvent.isComposing || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
                         if (event.key !== 'Enter' && !(event.key === 'Tab' && naming.current && row.name.trim())) return;
                         const next = rows.slice(index + 1).find(item => !item.name.trim());

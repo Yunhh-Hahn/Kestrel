@@ -19,7 +19,6 @@ async function readEntry(entry: FileSystemEntry, files: File[]) {
   }
   if (!isDirectory(entry)) throw new Error(`Cannot read dropped entry: ${entry.name}`);
   const reader = entry.createReader();
-  // A directory can be returned in several pages, even for a single drop.
   for (;;) {
     const entries = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
     if (!entries.length) break;
@@ -29,7 +28,6 @@ async function readEntry(entry: FileSystemEntry, files: File[]) {
 
 async function selectedFiles(selection: ReferenceSelection) {
   if (Array.isArray(selection)) return selection;
-  // Capture all entries while the browser still grants access in the drop event.
   const roots = Array.from(selection.items, item => item.webkitGetAsEntry?.());
   if (!roots.some(entry => entry?.isDirectory)) return Array.from(selection.files);
   const files: File[] = [];
@@ -50,8 +48,6 @@ export async function referenceBatches(selection: ReferenceSelection) {
       skipped++;
       continue;
     }
-    // Leave room for multipart headers under the 512 MiB request ceiling.
-    // Large individual files get their own request. Folder size is unrestricted.
     if (batch.length && (batch.length >= 32 || bytes + file.size > 256 * 1024 * 1024)) {
       batches.push(batch);
       batch = [];
