@@ -48,13 +48,14 @@ True-cold benchmark across four event albums (`3,267` photos total) on an Apple 
 
 | Album | Photos | Cold runtime (min/1k) | Auto-sorted precision | Review stacks | Right folder / Known recall |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Event A (4-sponsor subset) | 361 | 11.0 min (30.4) | 90.5% (19/21) | 36 | 63.2% / 64.7% |
+| Event A† | 361 | 11.0 min (30.4) | 92.0% (23/25) | 50 | 69.8% / 79.4% |
 | Event B | 710 | 43.6 min (61.4) | 98.9% (94/95) | 126 | 77.4% / 83.7% |
 | Event C | 1,320 | 56.7 min (42.9) | 96.6% primary (86/89)* | 144 | 69.1% / 80.9% |
 | Event D (audited active set) | 876 | 29.6 min (33.8) | 89.2% (33/37) | 58 | audited active set |
-| **Total** | **3,267** | **140.8 min (43.1)** | **249 Ready (7.6%)** | **364 stacks** | — |
+| **Total** | **3,267** | **140.8 min (43.1)** | **253 Ready (7.7%)** | **378 stacks** | — |
 
-\*Event C reached 100.0% (89/89) including secondary marks; 7 Ready photos were uninspected.
+†Event A accuracy, stacks, and recall use the full 7-sponsor context replay (`54/68` known recall, `44/63` in-context right folder, face matching off). Its `11.0 min` cold time was measured on the 4-sponsor cold run.
+\*Event C reached 100.0% (89/89) including secondary marks. 7 Ready photos were uninspected.
 
 ## Requirements
 
@@ -83,16 +84,6 @@ python -m web.server
 ```
 
 Open [Kestrel](http://127.0.0.1:8765), download the models in **Setup**, then choose your album and add sponsor logos.
-
-#### Vendor images
-
-In **Vendors → Upload logos**, choose or drop files or folders. Kestrel reads images in all subfolders and ignores file and folder names when assigning vendors. Local OCR joins one to three clear lines with spaces. Kestrel assigns the logo only when the combined text exactly matches a single vendor’s name or short name. This also works if you paste the list or import notes after the logos. Each unmatched logo gets its own editable row. Enter a vendor name and press Tab to name the next row, or use the dropdown to assign an existing vendor.
-
-Use multiple logo variants for each vendor when available. Select files with **+**, use the folder button, or drop a folder directly on the vendor’s row to add all its logos together. Click any thumbnail to zoom, change its type or move it to another vendor. You can also drag a thumbnail to another vendor or drop it in a different reference section to change its type.
-
-Expand **References** on a row to add **Products & prizes**, **Booths** or **Headshots**. Each section accepts files and folders. Enter specific item names, such as “cup noodles”, under **Products & prizes**. Face-only matches stay in *To review*.
-
-Matching vendor names share a single entry for the run, ignoring capitalization and surrounding spaces. **Merge rows** combines manual duplicates in Setup. Kestrel keeps their aliases, products and distinct images. If any matching row has **Folder** unchecked, that vendor gets no export folder.
 
 ### CLI
 
