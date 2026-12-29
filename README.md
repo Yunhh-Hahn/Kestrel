@@ -37,17 +37,24 @@ sorted/
 
 ## Performance
 
-The default **Balanced** preset protects the top 25% of the ranked album, then checks strong sponsor evidence up to 52%. Allow about 54 minutes per 1,000 photos on the test Mac. **Thorough** has a planning rate of 90 minutes per 1,000 photos. Both modes use Qwen3.5-4B with the ORPO v2 adapter. See the [preset specification and measurements](docs/standard-web-preset.md) and [review and export notes](docs/album-pipeline.md#standard-web-preset-and-review-options).
+Two web presets share Qwen3.5-4B (MLX 4-bit) with the ORPO v2 adapter (`0.5`), SigLIP2 Base/16 (FP16 Core ML on Apple Neural Engine with MPS fallback), Apple Vision OCR (`2,400 px`), 12-feature meta-fusion (`t_auto = 0.73`, `t_review = 0.22`), product-Z review routing (`z >= 3.0`, `cos >= 0.65`), burst grouping, and optional InsightFace (`buffalo_l`) representative matching with consent.
 
-The earlier benchmark below used three event albums (2,368 photos total) on an Apple M2 Mac (16 GB RAM, ~2.2 h per 1,000 photos cold).
+- **Balanced (default, CLI: `balanced`):** Protects the top 25% of the ranked album, then judges strong sponsor evidence up to 52%, with sponsor yield, 3% exemplar rescue, and 1.5% deferred rechecks. Planning rate: **54 min / 1,000 photos**.
+- **Thorough (CLI: `high_recall`):** Judges the full 52% shortlist without early stopping. Planning rate: **90 min / 1,000 photos**.
 
-| Album | Size | Auto-sorted accuracy | Sponsor recall | Skipped from manual review |
-| --- | ---: | ---: | ---: | ---: |
-| Event A (unseen holdout) | 361 photos | 93% | 79% | 88% |
-| Event B | 710 photos | 95% | 85% | 85% |
-| Event C | 1,297 photos | 92% | 80% | 90% |
+See the [preset specification and measurements](docs/standard-web-preset.md) and [review and export notes](docs/album-pipeline.md#standard-web-preset-and-review-options).
 
-Visual audits of auto-sorted folders reached **98–100% accuracy** and **85–90% recall** on deliverable sponsor shots (most misses are distant, blurry, or unbranded background frames). Grouping bursts keeps manual review to **10–15%** of an album.
+True-cold benchmark across four event albums (`3,267` photos total) on an Apple M2 Mac (16 GB RAM, empty caches, `0` cache hits, `0` invalid rows, every album under 1 hour):
+
+| Album | Photos | Cold runtime (min/1k) | Auto-sorted precision | Review stacks | Right folder / Known recall |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Event A (4-sponsor subset) | 361 | 11.0 min (30.4) | 90.5% (19/21) | 36 | 63.2% / 64.7% |
+| Event B | 710 | 43.6 min (61.4) | 98.9% (94/95) | 126 | 77.4% / 83.7% |
+| Event C | 1,320 | 56.7 min (42.9) | 96.6% primary (86/89)* | 144 | 69.1% / 80.9% |
+| Event D (audited active set) | 876 | 29.6 min (33.8) | 89.2% (33/37) | 58 | audited active set |
+| **Total** | **3,267** | **140.8 min (43.1)** | **249 Ready (7.6%)** | **364 stacks** | — |
+
+\*Event C reached 100.0% (89/89) including secondary marks; 7 Ready photos were uninspected.
 
 ## Requirements
 
@@ -95,6 +102,8 @@ Use your album path, logo gallery, and event context. Pick new folders for the e
 swiftc -O scripts/ocr.swift -o scripts/ocr
 hf download google/siglip2-base-patch16-224 --revision 75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2
 hf download mlx-community/Qwen3.5-4B-MLX-4bit --local-dir ~/Models/Qwen3.5-4B
+# Recommended on macOS 15+ (~1.8x faster Stage 1, falls back to MPS if skipped):
+python scripts/siglip_coreml.py Results/models/siglip2-b1.mlpackage
 
 python scripts/sponsor_album_pipeline.py ~/Pictures/Event \
   --gallery gallery.json \

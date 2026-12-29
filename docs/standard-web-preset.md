@@ -1,6 +1,6 @@
 # Kestrel Standard Preset Specification
 
-Describes the two-mode preset contract (**Balanced**, **High Recall**) as of December 27, 2026.
+Describes the two-mode preset contract (**Balanced**, **Thorough**) as of December 27, 2026.
 
 ## 1. Two-mode preset contract
 
@@ -9,7 +9,7 @@ Shared by both modes: Qwen3.5-4B MLX 4-bit, ORPO v2 LoRA (`0.5`), `--enum-escape
 | Mode | CLI ID | Exact mode flags | Planning rate (`h/1k`) | Behavior |
 |---|---|---|---:|---|
 | **Balanced (default)** | `balanced` | `--prioritize-ready --ready-head-percent 25 --shortlist-fraction 0.52 --sponsor-yield --recheck-deferred --max-unresolved-fraction 0` | **0.9** (~54 min/1k) | Judges top 25%, then strong evidence to 52%; `Company unresolved` holds only genuine `vlm_uncertain` photos (`0–3`/album). |
-| **High Recall (overnight)** | `high_recall` | `--shortlist-fraction 0.52 --no-adaptive-stop --max-unresolved-fraction 0` | **1.5** (~90 min/1k) | Judges the full 52% shortlist with no early stopping and no automatic 9B escalation. |
+| **Thorough (overnight)** | `high_recall` | `--shortlist-fraction 0.52 --no-adaptive-stop --max-unresolved-fraction 0` | **1.5** (~90 min/1k) | Judges the full 52% shortlist with no early stopping and no automatic 9B escalation. |
 
 ## 2. Core pipeline configuration
 
